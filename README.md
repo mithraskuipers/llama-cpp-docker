@@ -1,0 +1,44 @@
+# llama.cpp with Docker
+
+Run the same `llama-server` project on Windows (Docker Desktop with Linux containers) or Linux (Docker Engine), without installing build tools on the host. Models and Hugging Face downloads stay in `models/` and `cache/` beside this project.
+
+## Requirements
+
+- Docker Desktop for Windows with WSL 2 / Linux containers, or Docker Engine on Linux.
+- Docker Compose v2 (`docker compose`, not legacy `docker-compose`).
+- Internet access for the first image build and Hugging Face downloads.
+- Several GB of free disk space for the build and model. RAM/VRAM needs depend on the chosen model.
+- Optional NVIDIA CUDA: supported NVIDIA driver, Linux GPU container support on Linux (NVIDIA Container Toolkit), or Docker Desktop WSL 2 GPU support on Windows. The CUDA image uses CUDA 12.6 runtime libraries. CPU mode works without NVIDIA.
+
+## Start (automatic backend selection)
+
+1. Extract the folder somewhere with adequate disk space.
+2. Double-click `start.bat` on Windows, or run `./start.sh` on Linux. If needed, run `chmod +x start.sh stop.sh` first.
+3. By default, the script checks for a working NVIDIA driver and verifies Docker can run an NVIDIA container. If both checks pass, it builds and starts the CUDA image. Otherwise, it explains what failed and asks before using CPU. Declining CPU fallback makes no project changes.
+4. On first start, it creates `.env` and persistent folders, validates Compose settings, then builds and starts the selected image. The initial source build can take several minutes.
+5. Open <http://localhost:8080>. The default model is downloaded from Hugging Face on first start; change `LLAMA_MODEL` in `.env` to select another repository or a local model.
+
+Use `start.bat --cpu` or `./start.sh --cpu` to force CPU. Use `--cuda` to require CUDA; that mode exits with setup guidance instead of falling back if GPU support is unavailable.
+
+To use the interactive picker, stop the detached service, leave `LLAMA_MODEL=` blank in `.env`, then run `docker compose run --rm --service-ports -it llama` (first call may build the image). It lists local GGUF files and suggested/custom Hugging Face repositories. Or set `LLAMA_MODEL` directly. For a local file, use `models/name.gguf` or `name.gguf` after placing it in `models/`. For gated Hugging Face repositories, set `HF_TOKEN` in `.env`.
+
+## NVIDIA CUDA
+
+- Windows: automatic detection is the default. Docker Desktop with WSL 2 GPU support and a current NVIDIA driver are required. You can also require GPU mode with `start.bat --cuda`.
+- Linux: automatic detection is the default. Install the NVIDIA Container Toolkit; `docker run --rm --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi` must work. You can also require GPU mode with `./start.sh --cuda`.
+
+CUDA startup checks the host driver and Docker GPU pass-through before building or starting the application. CUDA is opt-in. NVIDIA is the only GPU backend configured here; AMD/Intel Vulkan is not claimed.
+
+## Stop, logs, settings
+
+- Windows: `stop.bat`; Linux: `./stop.sh`. The launcher records the selected backend so stop uses the matching Compose configuration. You may pass `--cuda` to the stop script to override that record.
+- Logs: `docker compose logs -f llama`; for CUDA use `docker compose -f docker-compose.yml -f docker-compose.cuda.yml logs -f llama`.
+- Settings in `.env`: `LLAMA_PORT` (8080), `LLAMA_CTX` (8192), `LLAMA_MODEL`, `HF_TOKEN`, `LLAMA_NGL` (GPU layers), and `LLAMA_CPP_REF`.
+- Model files persist in `models/`; llama.cpp downloads persist under `cache/`.
+- `docker compose down` stops the CPU service without deleting model/cache data. Include both compose files as above for CUDA. `--rmi local` also removes the built image.
+
+## GPU/model notes
+
+The CUDA profile builds llama.cpp with `GGML_CUDA=ON`, uses NVIDIA CUDA 12.6 container libraries, and requests all GPUs through Compose `gpus: all`. The CPU profile compiles a CPU build. Driver compatibility and available VRAM depend on the host; scripts verify the container sees the NVIDIA GPU but cannot guarantee a particular model fits. CUDA defaults to 99 GPU layers, CPU to 0; set `LLAMA_NGL` in `.env` to adjust.
+
+The image build clones `LLAMA_CPP_REF` (default `master`) from the official llama.cpp repository. For repeatable builds, set this to a release tag or commit before building.

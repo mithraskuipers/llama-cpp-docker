@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+model="${LLAMA_MODEL:-}"
+port="${LLAMA_PORT:-8080}"
+ctx="${LLAMA_CTX:-8192}"
+ngl="${LLAMA_NGL:-0}"
+host="${LLAMA_HOST:-0.0.0.0}"
+if [[ -z "$model" && -t 0 ]]; then
+  echo "\nModels in /models:"
+  mapfile -t files < <(find /models -type f -iname '*.gguf' ! -iname 'mmproj*' | sort)
+  if ((${#files[@]})); then
+    for i in "${!files[@]}"; do printf '  %d) %s\n' "$((i+1))" "${files[$i]#/models/}"; done
+  else echo '  (no local GGUF models yet)'; fi
+  echo '  d) Download from Hugging Face'
+  read -r -p 'Choose a listed number or d [d]: ' choice || choice=d
+  choice="${choice:-d}"
+  if [[ "$choice" =~ ^[0-9]+$ ]] && ((choice >= 1 && choice <= ${#files[@]})); then
+    model="${files[$((choice-1))]}"
+  elif [[ "$choice" == d || "$choice" == D ]]; then
+    echo '  1) ggml-org/gemma-3-1b-it-GGUF (small)'
+    echo '  2) ggml-org/gemma-3-4b-it-GGUF'
+    echo '  3) bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M'
+    echo '  4) ggml-org/gemma-3-12b-it-GGUF (large)'
+    echo '  5) Enter repository (user/repo or user/repo:quant)'
+    read -r -p 'Model [2]: ' choice || choice=2
+    case "${choice:-2}" in
+      1) model=ggml-org/gemma-3-1b-it-GGUF ;;
+      2) model=ggml-org/gemma-3-4b-it-GGUF ;;
+      3) model=bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M ;;
+      4) model=ggml-org/gemma-3-12b-it-GGUF ;;
+      5) read -r -p 'Hugging Face repo: ' model ;;
+      *) echo 'Invalid model choice.' >&2; exit 2 ;;
+    esac
+  else echo 'Invalid selection.' >&2; exit 2; fi
+  read -r -p "Context size [$ctx]: " answer || true; ctx="${answer:-$ctx}"
+fi
+if [[ -z "$model" ]]; then echo 'No model configured. Set LLAMA_MODEL in .env.' >&2; exit 2; fi
+if [[ "$model" == *.gguf ]]; then
+  if [[ "$model" != /* ]]; then
+    model="${model#models/}"
+    model="/models/$model"
+  fi
+  [[ -f "$model" ]] || { echo "GGUF file not found: $model (put it in ./models)" >&2; exit 2; }
+  set -- -m "$model"
+elif [[ "$model" == */* ]]; then set -- -hf "$model"
+else echo "Model must be a GGUF path or Hugging Face repo: $model" >&2; exit 2; fi
+echo "Starting llama-server at http://localhost:${port} (context ${ctx})"
+exec llama-server "$@" --host "$host" --port "$port" --ctx-size "$ctx" --n-gpu-layers "$ngl"

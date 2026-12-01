@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+cd -- "$(dirname -- "$(readlink -f -- "$0")")"
+fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+command -v docker >/dev/null 2>&1 || fail 'Docker CLI is missing.'
+docker info >/dev/null 2>&1 || fail 'Docker daemon is unavailable. Start Docker Engine/Desktop, then retry.'
+docker compose version >/dev/null 2>&1 || fail 'Docker Compose v2 is missing.'
+[[ -f .env ]] || { echo 'Project is not configured (.env missing); nothing to stop.'; exit 0; }
+profile=cpu
+[[ -f .backend ]] && read -r profile < .backend
+[[ "${1:-}" == --cuda ]] && profile=cuda
+compose=(docker compose)
+[[ "$profile" == cuda ]] && compose+=( -f docker-compose.yml -f docker-compose.cuda.yml )
+"${compose[@]}" down || fail 'Could not stop the Compose project. Check Docker output.'
+rm -f .backend
+echo 'llama.cpp stopped. Models and cache were preserved.'
