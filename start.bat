@@ -17,7 +17,11 @@ if errorlevel 1 (
   set REASON=No NVIDIA GPU driver was detected.
   goto :askcpu
 )
-nvidia-smi >nul 2>nul
+echo.
+echo  ============================================================
+echo   NVIDIA GPU detection
+echo  ============================================================
+nvidia-smi -L
 if errorlevel 1 (
   set REASON=The NVIDIA driver is installed but is not responding.
   goto :askcpu
@@ -29,25 +33,38 @@ if errorlevel 1 (
 )
 docker run --rm --pull=missing --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi >nul 2>nul
 if errorlevel 1 (
-  set REASON=The NVIDIA GPU is visible to Windows, but Docker cannot access it.
+  set REASON=Windows sees the NVIDIA GPU, but Docker cannot access it. Check Docker Desktop WSL 2 GPU support.
   goto :askcpu
 )
 set PROFILE=cuda
 set COMPOSE=docker compose -f docker-compose.yml -f docker-compose.cuda.yml
 goto :ready
 :checkcuda
-where nvidia-smi >nul 2>nul || (echo ERROR: CUDA requested, but NVIDIA driver tools are missing. Install a current NVIDIA driver.& exit /b 1)
-nvidia-smi >nul 2>nul || (echo ERROR: NVIDIA driver is not responding. Update the driver and restart Windows.& exit /b 1)
+where nvidia-smi >nul 2>nul || (echo ERROR: NVIDIA driver tools are missing. Install a driver from https://www.nvidia.com/en-us/drivers/ and restart Windows.& exit /b 1)
+nvidia-smi -L || (echo ERROR: NVIDIA driver is not responding. Update the driver and restart Windows.& exit /b 1)
 docker compose -f docker-compose.yml -f docker-compose.cuda.yml config -q >nul 2>nul || (echo ERROR: Compose does not support the CUDA GPU setting. Update Docker Desktop.& exit /b 1)
-docker run --rm --pull=missing --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi >nul 2>nul || (echo ERROR: Docker cannot access the GPU. Enable WSL2 GPU support in Docker Desktop and update the NVIDIA driver.& exit /b 1)
+docker run --rm --pull=missing --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi >nul 2>nul || (echo ERROR: Docker cannot access the GPU. Enable WSL2 GPU support in Docker Desktop, update the NVIDIA driver, and see https://docs.docker.com/desktop/features/gpu/.& exit /b 1)
 set PROFILE=cuda
 set COMPOSE=docker compose -f docker-compose.yml -f docker-compose.cuda.yml
 goto :ready
 :askcpu
-echo %REASON%
+echo.
+echo  ============================================================
+echo   NVIDIA GPU setup
+echo  ============================================================
+echo   GPU detection details are shown above when available.
+if defined REASON echo   %REASON%
+if defined REASON echo.
+if defined REASON echo   NVIDIA driver downloads: https://www.nvidia.com/en-us/drivers/
+if defined REASON echo   Windows requires Docker Desktop with the WSL 2 backend.
+if defined REASON echo   After installing or updating the driver, restart Windows
+if defined REASON echo   and Docker Desktop, then run start.bat again.
+echo  ============================================================
+echo.
+if not defined REASON goto :choosecpu
 echo CUDA cannot be used on this setup.
 choice /C YN /N /M "Start the CPU version instead? [Y/N] "
-if errorlevel 2 (echo No changes made. You can install or configure NVIDIA GPU support and run start.bat again.& exit /b 0)
+if errorlevel 2 goto :declined
 :choosecpu
 set PROFILE=cpu
 set COMPOSE=docker compose
@@ -66,4 +83,13 @@ exit /b 0
 :help
 echo Usage: start.bat [--cpu ^| --cuda]
 echo Default: detect usable NVIDIA GPU; otherwise ask before starting CPU.
+exit /b 0
+:declined
+echo.
+echo No changes made. To enable CUDA:
+echo   1. Install/update your NVIDIA driver: https://www.nvidia.com/en-us/drivers/
+echo   2. Use Docker Desktop with the WSL 2 backend and GPU support enabled.
+echo   3. Restart Windows and Docker Desktop, then run start.bat again.
+echo   Docker Desktop GPU guidance: https://docs.docker.com/desktop/features/gpu/
+echo For CPU mode later, run: start.bat --cpu
 exit /b 0

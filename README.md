@@ -14,7 +14,7 @@ Run the same `llama-server` project on Windows (Docker Desktop with Linux contai
 
 1. Extract the folder somewhere with adequate disk space.
 2. Double-click `start.bat` on Windows, or run `./start.sh` on Linux. If needed, run `chmod +x start.sh stop.sh` first.
-3. By default, the script checks for a working NVIDIA driver and verifies Docker can run an NVIDIA container. If both checks pass, it builds and starts the CUDA image. Otherwise, it explains what failed and asks before using CPU. Declining CPU fallback makes no project changes.
+3. By default, the script shows detected NVIDIA GPU model names and verifies Docker can run an NVIDIA container. If both checks pass, it builds and starts the CUDA image. Otherwise, it explains what failed, provides setup links, and asks before using CPU. Declining CPU fallback makes no project changes and prints the next steps again.
 4. On first start, it creates `.env` and persistent folders, validates Compose settings, then builds and starts the selected image. The initial source build can take several minutes.
 5. Open <http://localhost:8080>. The default model is downloaded from Hugging Face on first start; change `LLAMA_MODEL` in `.env` to select another repository or a local model.
 
@@ -24,8 +24,8 @@ To use the interactive picker, stop the detached service, leave `LLAMA_MODEL=` b
 
 ## NVIDIA CUDA
 
-- Windows: automatic detection is the default. Docker Desktop with WSL 2 GPU support and a current NVIDIA driver are required. You can also require GPU mode with `start.bat --cuda`.
-- Linux: automatic detection is the default. Install the NVIDIA Container Toolkit; `docker run --rm --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi` must work. You can also require GPU mode with `./start.sh --cuda`.
+- Windows: automatic detection is the default. Install a current [NVIDIA driver](https://www.nvidia.com/en-us/drivers/) and use Docker Desktop with its WSL 2 backend and [GPU support](https://docs.docker.com/desktop/features/gpu/). You can also require GPU mode with `start.bat --cuda`.
+- Linux: automatic detection is the default. Install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html); `docker run --rm --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi` must work. You can also require GPU mode with `./start.sh --cuda`.
 
 CUDA startup checks the host driver and Docker GPU pass-through before building or starting the application. CUDA is opt-in. NVIDIA is the only GPU backend configured here; AMD/Intel Vulkan is not claimed.
 

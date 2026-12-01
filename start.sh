@@ -12,19 +12,34 @@ case "$mode" in --cpu|--cuda|--auto) ;; *) fail "Unknown option: $mode (use --cp
 profile=cpu; compose=(docker compose)
 if [[ "$mode" == --cuda || "$mode" == --auto ]]; then
   gpu_reason=''
-  if ! command -v nvidia-smi >/dev/null 2>&1 || ! nvidia-smi >/dev/null 2>&1; then
-    gpu_reason='No working NVIDIA driver/GPU was detected.'
+  gpu_names=''
+  if ! command -v nvidia-smi >/dev/null 2>&1; then
+    gpu_reason='NVIDIA driver tools were not found.'
+  elif ! gpu_names="$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null)" || [[ -z "$gpu_names" ]]; then
+    gpu_reason='The NVIDIA driver is installed but no working GPU was detected.'
+  elif ! nvidia-smi >/dev/null 2>&1; then
+    gpu_reason='The NVIDIA driver is installed but is not responding.'
   elif ! docker compose -f docker-compose.yml -f docker-compose.cuda.yml config -q >/dev/null 2>&1; then
     gpu_reason='Docker Compose does not support the CUDA GPU setting.'
   elif ! docker run --rm --pull=missing --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi >/dev/null 2>&1; then
     gpu_reason='The NVIDIA GPU is visible to Linux, but Docker cannot access it. Check NVIDIA Container Toolkit.'
   fi
+  printf '\n============================================================\n NVIDIA GPU setup\n============================================================\n'
+  if [[ -n "$gpu_names" ]]; then
+    printf ' Detected GPU(s):\n'
+    while IFS= read -r gpu; do printf '   %s\n' "$gpu"; done <<< "$gpu_names"
+  else
+    printf ' Detected GPU(s): none reported\n'
+  fi
   if [[ -n "$gpu_reason" ]]; then
-    if [[ "$mode" == --cuda ]]; then fail "$gpu_reason Install/configure NVIDIA container support, then retry."; fi
-    echo "$gpu_reason"
+    printf '\n CUDA unavailable: %s\n' "$gpu_reason"
+    printf ' NVIDIA driver downloads: https://www.nvidia.com/en-us/drivers/\n'
+    printf ' Linux container toolkit: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html\n'
+    printf ' After setup, restart Docker and run ./start.sh again.\n'
+    if [[ "$mode" == --cuda ]]; then fail 'Install/configure NVIDIA GPU support, then retry.'; fi
     if [[ ! -t 0 ]]; then fail 'Cannot ask about CPU fallback without an interactive terminal. Rerun with --cpu or --cuda.'; fi
     read -r -p 'Start the CPU version instead? [Y/n] ' answer
-    case "${answer:-Y}" in [Yy]|[Yy][Ee][Ss]) ;; *) echo 'No changes made. Configure NVIDIA support and rerun when ready.'; exit 0;; esac
+    case "${answer:-Y}" in [Yy]|[Yy][Ee][Ss]) ;; *) echo 'No changes made. For CPU mode later, run ./start.sh --cpu.'; exit 0;; esac
   else
     profile=cuda
     compose+=( -f docker-compose.yml -f docker-compose.cuda.yml )
