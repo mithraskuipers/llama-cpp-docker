@@ -26,7 +26,7 @@ if errorlevel 1 (
   set REASON=The NVIDIA driver is installed but is not responding.
   goto :askcpu
 )
-docker compose -f docker-compose.yml -f docker-compose.cuda.yml config -q >nul 2>nul
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.cuda.yml config -q >nul 2>nul
 if errorlevel 1 (
   set REASON=Your Docker Compose does not support the CUDA GPU setting.
   goto :askcpu
@@ -37,15 +37,15 @@ if errorlevel 1 (
   goto :askcpu
 )
 set PROFILE=cuda
-set COMPOSE=docker compose -f docker-compose.yml -f docker-compose.cuda.yml
+set COMPOSE=docker compose -f docker/docker-compose.yml -f docker/docker-compose.cuda.yml
 goto :ready
 :checkcuda
 where nvidia-smi >nul 2>nul || (echo ERROR: NVIDIA driver tools are missing. Install a driver from https://www.nvidia.com/en-us/drivers/ and restart Windows.& exit /b 1)
 nvidia-smi -L || (echo ERROR: NVIDIA driver is not responding. Update the driver and restart Windows.& exit /b 1)
-docker compose -f docker-compose.yml -f docker-compose.cuda.yml config -q >nul 2>nul || (echo ERROR: Compose does not support the CUDA GPU setting. Update Docker Desktop.& exit /b 1)
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.cuda.yml config -q >nul 2>nul || (echo ERROR: Compose does not support the CUDA GPU setting. Update Docker Desktop.& exit /b 1)
 docker run --rm --pull=missing --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi >nul 2>nul || (echo ERROR: Docker cannot access the GPU. Enable WSL2 GPU support in Docker Desktop, update the NVIDIA driver, and see https://docs.docker.com/desktop/features/gpu/.& exit /b 1)
 set PROFILE=cuda
-set COMPOSE=docker compose -f docker-compose.yml -f docker-compose.cuda.yml
+set COMPOSE=docker compose -f docker/docker-compose.yml -f docker/docker-compose.cuda.yml
 goto :ready
 :askcpu
 echo.
@@ -67,7 +67,7 @@ choice /C YN /N /M "Start the CPU version instead? [Y/N] "
 if errorlevel 2 goto :declined
 :choosecpu
 set PROFILE=cpu
-set COMPOSE=docker compose
+set COMPOSE=docker compose -f docker/docker-compose.yml
 goto :ready
 :ready
 %COMPOSE% config -q || (echo ERROR: Compose configuration is invalid. Check the project files and .env.& exit /b 1)

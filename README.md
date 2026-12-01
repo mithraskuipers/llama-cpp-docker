@@ -2,6 +2,14 @@
 
 Run the same `llama-server` project on Windows (Docker Desktop with Linux containers) or Linux (Docker Engine), without installing build tools on the host. Models and Hugging Face downloads stay in `models/` and `cache/` beside this project.
 
+## Repository layout
+
+- `docker/`: Dockerfile and CPU/CUDA Compose configurations.
+- `docker/launcher.sh`: container entrypoint.
+- `start.bat`, `start.sh`, `stop.bat`, and `stop.sh`: Windows and Linux launchers, kept at the project root for easy access.
+- `.env.example`: starting point for local settings; the launcher creates `.env` beside the project files.
+- `models/` and `cache/`: persistent model and download data, created on first start.
+
 ## Requirements
 
 - Docker Desktop for Windows with WSL 2 / Linux containers, or Docker Engine on Linux.
@@ -20,7 +28,7 @@ Run the same `llama-server` project on Windows (Docker Desktop with Linux contai
 
 Use `start.bat --cpu` or `./start.sh --cpu` to force CPU. Use `--cuda` to require CUDA; that mode exits with setup guidance instead of falling back if GPU support is unavailable.
 
-To use the interactive picker, stop the detached service, leave `LLAMA_MODEL=` blank in `.env`, then run `docker compose run --rm --service-ports -it llama` (first call may build the image). It lists local GGUF files and suggested/custom Hugging Face repositories. Or set `LLAMA_MODEL` directly. For a local file, use `models/name.gguf` or `name.gguf` after placing it in `models/`. For gated Hugging Face repositories, set `HF_TOKEN` in `.env`.
+To use the interactive picker, stop the detached service, leave `LLAMA_MODEL=` blank in `.env`, then run `docker compose -f docker/docker-compose.yml run --rm --service-ports -it llama` (first call may build the image). It lists local GGUF files and suggested/custom Hugging Face repositories. Or set `LLAMA_MODEL` directly. For a local file, use `models/name.gguf` or `name.gguf` after placing it in `models/`. For gated Hugging Face repositories, set `HF_TOKEN` in `.env`.
 
 ## NVIDIA CUDA
 
@@ -32,10 +40,10 @@ CUDA startup checks the host driver and Docker GPU pass-through before building 
 ## Stop, logs, settings
 
 - Windows: `stop.bat`; Linux: `./stop.sh`. The launcher records the selected backend so stop uses the matching Compose configuration. You may pass `--cuda` to the stop script to override that record.
-- Logs: `docker compose logs -f llama`; for CUDA use `docker compose -f docker-compose.yml -f docker-compose.cuda.yml logs -f llama`.
+- Logs: `docker compose -f docker/docker-compose.yml logs -f llama`; for CUDA use `docker compose -f docker/docker-compose.yml -f docker/docker-compose.cuda.yml logs -f llama`.
 - Settings in `.env`: `LLAMA_PORT` (8080), `LLAMA_CTX` (8192), `LLAMA_MODEL`, `HF_TOKEN`, `LLAMA_NGL` (GPU layers), and `LLAMA_CPP_REF`.
 - Model files persist in `models/`; llama.cpp downloads persist under `cache/`.
-- `docker compose down` stops the CPU service without deleting model/cache data. Include both compose files as above for CUDA. `--rmi local` also removes the built image.
+- `docker compose -f docker/docker-compose.yml down` stops the CPU service without deleting model/cache data. Include both compose files as above for CUDA. `--rmi local` also removes the built image.
 
 ## GPU/model notes
 

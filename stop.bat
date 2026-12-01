@@ -8,7 +8,7 @@ if not exist .env (echo Project has not been configured; nothing to stop.& exit 
 set PROFILE=cpu
 if exist .backend set /p PROFILE=<.backend
 if /i "%~1"=="--cuda" set PROFILE=cuda
-if /i "%PROFILE%"=="cuda" (docker compose -f docker-compose.yml -f docker-compose.cuda.yml down) else (docker compose down)
+if /i "%PROFILE%"=="cuda" (docker compose -f docker/docker-compose.yml -f docker/docker-compose.cuda.yml down) else (docker compose -f docker/docker-compose.yml down)
 if errorlevel 1 (echo ERROR: Could not stop the Compose project.& exit /b 1)
 if exist .backend del .backend
 echo llama.cpp stopped. Models and cache were preserved.

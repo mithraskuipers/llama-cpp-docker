@@ -9,7 +9,7 @@ docker compose version >/dev/null 2>&1 || fail 'Docker Compose v2 is missing. In
 if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then echo 'Usage: ./start.sh [--cpu | --cuda] (default: auto-detect GPU)'; exit 0; fi
 mode="${1:---auto}"
 case "$mode" in --cpu|--cuda|--auto) ;; *) fail "Unknown option: $mode (use --cpu, --cuda, or --help)";; esac
-profile=cpu; compose=(docker compose)
+profile=cpu; compose=(docker compose -f docker/docker-compose.yml)
 if [[ "$mode" == --cuda || "$mode" == --auto ]]; then
   gpu_reason=''
   gpu_names=''
@@ -19,7 +19,7 @@ if [[ "$mode" == --cuda || "$mode" == --auto ]]; then
     gpu_reason='The NVIDIA driver is installed but no working GPU was detected.'
   elif ! nvidia-smi >/dev/null 2>&1; then
     gpu_reason='The NVIDIA driver is installed but is not responding.'
-  elif ! docker compose -f docker-compose.yml -f docker-compose.cuda.yml config -q >/dev/null 2>&1; then
+  elif ! docker compose -f docker/docker-compose.yml -f docker/docker-compose.cuda.yml config -q >/dev/null 2>&1; then
     gpu_reason='Docker Compose does not support the CUDA GPU setting.'
   elif ! docker run --rm --pull=missing --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi >/dev/null 2>&1; then
     gpu_reason='The NVIDIA GPU is visible to Linux, but Docker cannot access it. Check NVIDIA Container Toolkit.'
@@ -42,7 +42,7 @@ if [[ "$mode" == --cuda || "$mode" == --auto ]]; then
     case "${answer:-Y}" in [Yy]|[Yy][Ee][Ss]) ;; *) echo 'No changes made. For CPU mode later, run ./start.sh --cpu.'; exit 0;; esac
   else
     profile=cuda
-    compose+=( -f docker-compose.yml -f docker-compose.cuda.yml )
+    compose=(docker compose -f docker/docker-compose.yml -f docker/docker-compose.cuda.yml)
   fi
 fi
 "${compose[@]}" config -q || fail 'Compose configuration is invalid. Check the Compose files and .env.'
@@ -51,4 +51,4 @@ mkdir -p models cache/huggingface || fail 'Unable to create models/ and cache/hu
 echo "Starting llama.cpp ($profile). The first start builds the image and may take several minutes."
 "${compose[@]}" up -d --build || fail 'Startup failed. Review Docker output above; check network access and free disk space.'
 printf '%s\n' "$profile" > .backend
-echo 'Ready at http://localhost:8080. View logs with docker compose logs -f llama; stop with ./stop.sh.'
+echo 'Ready at http://localhost:8080. View logs with docker compose -f docker/docker-compose.yml logs -f llama; stop with ./stop.sh.'

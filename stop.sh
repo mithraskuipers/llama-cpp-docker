@@ -9,8 +9,8 @@ docker compose version >/dev/null 2>&1 || fail 'Docker Compose v2 is missing.'
 profile=cpu
 [[ -f .backend ]] && read -r profile < .backend
 [[ "${1:-}" == --cuda ]] && profile=cuda
-compose=(docker compose)
-[[ "$profile" == cuda ]] && compose+=( -f docker-compose.yml -f docker-compose.cuda.yml )
+compose=(docker compose -f docker/docker-compose.yml)
+[[ "$profile" == cuda ]] && compose+=( -f docker/docker-compose.cuda.yml )
 "${compose[@]}" down || fail 'Could not stop the Compose project. Check Docker output.'
 rm -f .backend
 echo 'llama.cpp stopped. Models and cache were preserved.'
