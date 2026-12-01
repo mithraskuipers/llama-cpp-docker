@@ -22,6 +22,7 @@ Run the same `llama-server` project on Windows (Docker Desktop with Linux contai
 
 1. Extract the folder somewhere with adequate disk space.
 2. Double-click `start.bat` on Windows, or run `./start.sh` on Linux. If needed, run `chmod +x start.sh stop.sh` first.
+   The Windows launcher keeps its result on screen until you press a key, so startup errors remain visible when launched by double-clicking.
 3. By default, the script shows detected NVIDIA GPU model names and verifies Docker can run an NVIDIA container. If both checks pass, it builds and starts the CUDA image. Otherwise, it explains what failed, provides setup links, and asks before using CPU. Declining CPU fallback makes no project changes and prints the next steps again.
 4. On first start, it creates `.env` and persistent folders, validates Compose settings, then builds and starts the selected image. The initial source build can take several minutes.
 5. Open <http://localhost:8080>. The default model is downloaded from Hugging Face on first start; change `LLAMA_MODEL` in `.env` to select another repository or a local model.
