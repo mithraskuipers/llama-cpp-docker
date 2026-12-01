@@ -8,26 +8,28 @@ Run the same `llama-server` project on Windows (Docker Desktop with Linux contai
 - `docker/launcher.sh`: container entrypoint.
 - `start.bat`, `start.sh`, `stop.bat`, and `stop.sh`: Windows and Linux launchers, kept at the project root for easy access.
 - `.env.example`: starting point for local settings; the launcher creates `.env` beside the project files.
+- `.image-mode`: saved choice between the upstream prebuilt image and a local source build.
 - `models/` and `cache/`: persistent model and download data, created on first start.
 
 ## Requirements
 
 - Docker Desktop for Windows with WSL 2 / Linux containers, or Docker Engine on Linux.
 - Docker Compose v2 (`docker compose`, not legacy `docker-compose`).
-- Internet access for the first image build and Hugging Face downloads.
+- Internet access for the first image build or prebuilt image download, and Hugging Face downloads.
 - Several GB of free disk space for the build and model. RAM/VRAM needs depend on the chosen model.
-- Optional NVIDIA CUDA: supported NVIDIA driver, Linux GPU container support on Linux (NVIDIA Container Toolkit), or Docker Desktop WSL 2 GPU support on Windows. The CUDA image uses CUDA 12.6 runtime libraries. CPU mode works without NVIDIA.
+- Optional NVIDIA CUDA: supported NVIDIA driver, Linux GPU container support on Linux (NVIDIA Container Toolkit), or Docker Desktop WSL 2 GPU support on Windows. The source-built CUDA image uses CUDA 12.6 runtime libraries; prebuilt mode uses the upstream image's CUDA runtime. CPU mode works without NVIDIA.
 
 ## Start (automatic backend selection)
 
 1. Extract the folder somewhere with adequate disk space.
 2. Double-click `start.bat` on Windows, or run `./start.sh` on Linux. If needed, run `chmod +x start.sh stop.sh` first.
    The Windows launcher keeps its result on screen until you press a key, so startup errors remain visible when launched by double-clicking.
-3. By default, the script shows detected NVIDIA GPU model names and verifies Docker can run an NVIDIA container. If both checks pass, it builds and starts the CUDA image. Otherwise, it explains what failed, provides setup links, and asks before using CPU. Declining CPU fallback makes no project changes and prints the next steps again.
-4. On first start, it creates `.env` and persistent folders, validates Compose settings, then builds and starts the selected image. The initial source build can take several minutes.
-5. Open <http://localhost:8080>. The default model is downloaded from Hugging Face on first start; change `LLAMA_MODEL` in `.env` to select another repository or a local model.
+3. The script checks Docker and GPU availability. When it finds an NVIDIA GPU, it displays the model name and checks whether Docker can use it. If CUDA is unavailable, it explains the issue and asks before continuing with CPU.
+4. On each interactive start, the launcher scans Docker/GPU availability and reports whether the matching source-built and prebuilt images are already installed. It then offers a numbered choice: download the upstream prebuilt image or compile llama.cpp from source. Your choice is saved in `.image-mode` and shown on the next start. Pass `--prebuilt` or `--source` to skip the menu. For non-interactive use, choose a mode explicitly with one of those flags; Linux otherwise defaults to source mode.
+5. On first start, it creates `.env` and persistent folders, validates Compose settings, then builds and starts the selected image. The initial source build can take several minutes; prebuilt mode still downloads the upstream image on its first use.
+6. Open <http://localhost:8080>. The default model is downloaded from Hugging Face on first start; change `LLAMA_MODEL` in `.env` to select another repository or a local model.
 
-Use `start.bat --cpu` or `./start.sh --cpu` to force CPU. Use `--cuda` to require CUDA; that mode exits with setup guidance instead of falling back if GPU support is unavailable.
+Use `start.bat --cpu` or `./start.sh --cpu` to force CPU. Use `--cuda` to require CUDA; that mode exits with setup guidance instead of falling back if GPU support is unavailable. Use `--prebuilt` or `--source` to change the saved installation choice without opening the menu. Combine either with `--cuda` to select the CUDA variant.
 
 To use the interactive picker, stop the detached service, leave `LLAMA_MODEL=` blank in `.env`, then run `docker compose -f docker/docker-compose.yml run --rm --service-ports -it llama` (first call may build the image). It lists local GGUF files and suggested/custom Hugging Face repositories. Or set `LLAMA_MODEL` directly. For a local file, use `models/name.gguf` or `name.gguf` after placing it in `models/`. For gated Hugging Face repositories, set `HF_TOKEN` in `.env`.
 
@@ -37,6 +39,8 @@ To use the interactive picker, stop the detached service, leave `LLAMA_MODEL=` b
 - Linux: automatic detection is the default. Install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html); `docker run --rm --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi` must work. You can also require GPU mode with `./start.sh --cuda`.
 
 CUDA startup checks the host driver and Docker GPU pass-through before building or starting the application. CUDA is opt-in. NVIDIA is the only GPU backend configured here; AMD/Intel Vulkan is not claimed.
+
+The source-built images use the `LLAMA_CPP_REF` setting. Prebuilt mode uses the official `ghcr.io/ggml-org/llama.cpp:server` or `server-cuda` image and does not compile llama.cpp locally. The first prebuilt start downloads that image; only the small project launcher layer is built. Upstream prebuilt tags track upstream releases, and upstream notes that CUDA images are built but receive limited CI testing.
 
 ## Stop, logs, settings
 
@@ -48,6 +52,6 @@ CUDA startup checks the host driver and Docker GPU pass-through before building 
 
 ## GPU/model notes
 
-The CUDA profile builds llama.cpp with `GGML_CUDA=ON`, uses NVIDIA CUDA 12.6 container libraries, and requests all GPUs through Compose `gpus: all`. The CPU profile compiles a CPU build. Driver compatibility and available VRAM depend on the host; scripts verify the container sees the NVIDIA GPU but cannot guarantee a particular model fits. CUDA defaults to 99 GPU layers, CPU to 0; set `LLAMA_NGL` in `.env` to adjust.
+The source-built CUDA profile builds llama.cpp with `GGML_CUDA=ON` and uses NVIDIA CUDA 12.6 container libraries. The prebuilt CUDA profile uses the upstream CUDA-enabled server image. Both request all GPUs through Compose `gpus: all`. The CPU source profile compiles a CPU build. Driver compatibility and available VRAM depend on the host; scripts verify the container sees the NVIDIA GPU but cannot guarantee a particular model fits. CUDA defaults to 99 GPU layers, CPU to 0; set `LLAMA_NGL` in `.env` to adjust.
 
 The image build clones `LLAMA_CPP_REF` (default `master`) from the official llama.cpp repository. For repeatable builds, set this to a release tag or commit before building.

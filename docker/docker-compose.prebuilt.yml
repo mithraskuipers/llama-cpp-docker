@@ -1,0 +1,5 @@
+services:
+  llama:
+    build:
+      target: cpu-prebuilt
+    image: local/llama-cpp:cpu-prebuilt

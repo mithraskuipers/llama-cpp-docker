@@ -31,3 +31,19 @@ RUN chmod +x /usr/local/bin/llama-launcher && mkdir -p /models /cache/huggingfac
 ENV LLAMA_MODELS_DIR=/models LLAMA_CACHE=/cache/llama.cpp HF_HOME=/cache/huggingface LLAMA_HOST=0.0.0.0 LLAMA_PORT=8080 LLAMA_CTX=8192 LLAMA_NGL=99
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/llama-launcher"]
+
+# These targets reuse upstream prebuilt llama-server binaries. Only the small
+# project-specific launcher layer is built locally.
+FROM ghcr.io/ggml-org/llama.cpp:server AS cpu-prebuilt
+COPY docker/launcher.sh /usr/local/bin/llama-launcher
+RUN chmod +x /usr/local/bin/llama-launcher && mkdir -p /models /cache/huggingface
+ENV LLAMA_SERVER_BIN=/app/llama-server LLAMA_MODELS_DIR=/models LLAMA_CACHE=/cache/llama.cpp HF_HOME=/cache/huggingface LLAMA_HOST=0.0.0.0 LLAMA_PORT=8080 LLAMA_CTX=8192 LLAMA_NGL=0
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/llama-launcher"]
+
+FROM ghcr.io/ggml-org/llama.cpp:server-cuda AS cuda-prebuilt
+COPY docker/launcher.sh /usr/local/bin/llama-launcher
+RUN chmod +x /usr/local/bin/llama-launcher && mkdir -p /models /cache/huggingface
+ENV LLAMA_SERVER_BIN=/app/llama-server LLAMA_MODELS_DIR=/models LLAMA_CACHE=/cache/llama.cpp HF_HOME=/cache/huggingface LLAMA_HOST=0.0.0.0 LLAMA_PORT=8080 LLAMA_CTX=8192 LLAMA_NGL=99
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/llama-launcher"]

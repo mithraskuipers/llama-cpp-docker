@@ -1,6 +1,7 @@
 .git
 .env
 .backend
+.image-mode
 cache
 models
 outputs

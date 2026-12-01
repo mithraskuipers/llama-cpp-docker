@@ -5,6 +5,7 @@ port="${LLAMA_PORT:-8080}"
 ctx="${LLAMA_CTX:-8192}"
 ngl="${LLAMA_NGL:-0}"
 host="${LLAMA_HOST:-0.0.0.0}"
+server_bin="${LLAMA_SERVER_BIN:-llama-server}"
 if [[ -z "$model" && -t 0 ]]; then
   echo "\nModels in /models:"
   mapfile -t files < <(find /models -type f -iname '*.gguf' ! -iname 'mmproj*' | sort)
@@ -45,4 +46,4 @@ if [[ "$model" == *.gguf ]]; then
 elif [[ "$model" == */* ]]; then set -- -hf "$model"
 else echo "Model must be a GGUF path or Hugging Face repo: $model" >&2; exit 2; fi
 echo "Starting llama-server at http://localhost:${port} (context ${ctx})"
-exec llama-server "$@" --host "$host" --port "$port" --ctx-size "$ctx" --n-gpu-layers "$ngl"
+exec "$server_bin" "$@" --host "$host" --port "$port" --ctx-size "$ctx" --n-gpu-layers "$ngl"
