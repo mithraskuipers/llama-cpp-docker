@@ -33,7 +33,7 @@ To use the interactive picker, stop the detached service, leave `LLAMA_MODEL=` b
 
 ## NVIDIA CUDA
 
-- Windows: automatic detection is the default. Install a current [NVIDIA driver](https://www.nvidia.com/en-us/drivers/) and use Docker Desktop with its WSL 2 backend and [GPU support](https://docs.docker.com/desktop/features/gpu/). You can also require GPU mode with `start.bat --cuda`.
+- Windows: automatic detection is the default. Install a current [NVIDIA driver](https://www.nvidia.com/en-us/drivers/). In Docker Desktop, open **Settings > General**, select **Use WSL 2 based engine**, then select **Apply & restart**. Wait for Docker Desktop to start and require GPU mode with `start.bat --cuda` if desired. See Docker's [GPU support guide](https://docs.docker.com/desktop/features/gpu/).
 - Linux: automatic detection is the default. Install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html); `docker run --rm --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi` must work. You can also require GPU mode with `./start.sh --cuda`.
 
 CUDA startup checks the host driver and Docker GPU pass-through before building or starting the application. CUDA is opt-in. NVIDIA is the only GPU backend configured here; AMD/Intel Vulkan is not claimed.

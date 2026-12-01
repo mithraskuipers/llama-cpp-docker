@@ -34,8 +34,7 @@ if errorlevel 1 (
 )
 docker run --rm --pull=missing --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi >nul 2>nul
 if errorlevel 1 (
-  set REASON=Windows sees the NVIDIA GPU, but Docker cannot access it. Check Docker Desktop WSL 2 GPU support.
-  goto :askcpu
+  goto :dockerGpuSetup
 )
 set PROFILE=cuda
 set COMPOSE=docker compose -f docker/docker-compose.yml -f docker/docker-compose.cuda.yml
@@ -44,10 +43,25 @@ goto :ready
 where nvidia-smi >nul 2>nul || (echo ERROR: NVIDIA driver tools are missing. Install a driver from https://www.nvidia.com/en-us/drivers/ and restart Windows.& goto :failed)
 nvidia-smi -L || (echo ERROR: NVIDIA driver is not responding. Update the driver and restart Windows.& goto :failed)
 docker compose -f docker/docker-compose.yml -f docker/docker-compose.cuda.yml config -q >nul 2>nul || (echo ERROR: Compose does not support the CUDA GPU setting. Update Docker Desktop.& goto :failed)
-docker run --rm --pull=missing --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi >nul 2>nul || (echo ERROR: Docker cannot access the GPU. Enable WSL2 GPU support in Docker Desktop, update the NVIDIA driver, and see https://docs.docker.com/desktop/features/gpu/.& goto :failed)
+docker run --rm --pull=missing --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi >nul 2>nul
+if errorlevel 1 goto :dockerGpuSetup
 set PROFILE=cuda
 set COMPOSE=docker compose -f docker/docker-compose.yml -f docker/docker-compose.cuda.yml
 goto :ready
+:dockerGpuSetup
+echo.
+echo Docker Desktop GPU access is not enabled. To turn on WSL 2 GPU support:
+echo   1. Start Docker Desktop from the Windows Start menu.
+echo   2. Open Settings, then select General.
+echo   3. Select "Use WSL 2 based engine".
+echo   4. Select Apply ^& restart and wait for Docker Desktop to start.
+echo Make sure the Windows NVIDIA driver is installed and current:
+echo   https://www.nvidia.com/en-us/drivers/
+echo Docker Desktop GPU guidance:
+echo   https://docs.docker.com/desktop/features/gpu/
+set REASON=Windows sees the NVIDIA GPU, but Docker cannot access it.
+if /i "%MODE%"=="cuda" goto :failed
+goto :askcpu
 :askcpu
 echo.
 echo  ============================================================
