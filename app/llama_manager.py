@@ -720,7 +720,7 @@ class Manager:
         return profile, mode
 
     def install(self, profile: str | None = None, mode: str | None = None) -> bool:
-        chosen = self.choose_install(profile, mode, require_cuda=profile == "cuda")
+        chosen = self.choose_install(profile, mode)
         if not chosen:
             return False
         profile, mode = chosen
@@ -1270,6 +1270,10 @@ def main() -> int:
         return 130
     except (OSError, RuntimeError) as exc:
         manager.say(f"ERROR: {exc}", "red")
+        return 1
+    except Exception as exc:
+        manager.say(f"Unexpected manager error: {exc}", "red")
+        manager.say("The manager could not complete this action. Please share this message when reporting the issue.", "yellow")
         return 1
 
 
