@@ -47,9 +47,12 @@ print_dashboard() {
   printf '+------------------------+------------------+------------------------------------------------------------------------+\n\n'
 }
 wait_for_ready() {
-  local attempt=0 container_id state health
-  printf 'Waiting for llama-server to finish model download/loading and pass its health check (up to 10 minutes)...\n'
+  local attempt=0 container_id state health recent_logs elapsed
+  printf 'Waiting for llama-server to finish model download/loading and pass its health check (up to 10 minutes).\n'
+  printf 'Every 10 seconds, startup progress and recent server logs will be shown below.\n'
   while (( attempt < 300 )); do
+    state=waiting
+    health=starting
     container_id="$("${compose[@]}" ps -aq llama 2>/dev/null | head -n 1)"
     if [[ -n "$container_id" ]]; then
       state="$(docker inspect --format='{{.State.Status}}' "$container_id" 2>/dev/null || true)"
@@ -65,7 +68,17 @@ wait_for_ready() {
     fi
     sleep 2
     ((attempt+=1))
-    if (( attempt % 5 == 0 )); then printf '  Still starting (%d seconds)...\n' "$((attempt * 2))"; fi
+    if (( attempt % 5 == 0 )); then
+      elapsed=$((attempt * 2))
+      printf '\n  Startup status after %d seconds: container %s, health %s.\n' "$elapsed" "${state:-waiting}" "${health:-starting}"
+      if [[ -n "$container_id" ]]; then
+        recent_logs="$(docker logs --since 10s --tail 40 "$container_id" 2>&1 || true)"
+        if [[ -n "$recent_logs" ]]; then printf '  Recent llama-server output:\n%s\n' "$recent_logs"
+        else printf '  No new server log lines in the last 10 seconds; model transfer or loading may be quiet.\n'; fi
+      else
+        printf '  Waiting for Docker to create the container.\n'
+      fi
+    fi
   done
   printf '\nERROR: The container did not become healthy within 10 minutes. It may still be downloading/loading the model. Recent logs:\n' >&2
   "${compose[@]}" ps -a >&2 || true

@@ -220,13 +220,14 @@ echo   4. Select Apply ^& restart and wait for Docker Desktop to start.
 exit /b 0
 :waitForReady
 set /a WAIT_COUNT=0
-echo Waiting for llama-server to finish model download/loading and pass its health check (up to 10 minutes)...
+echo Waiting for llama-server to finish model download/loading and pass its health check (up to 10 minutes).
+echo Every 10 seconds, the current container state and recent server output will be shown.
 :waitForReadyLoop
 set "CONTAINER_ID="
+set "CONTAINER_STATE=waiting"
+set "CONTAINER_HEALTH=starting"
 for /f %%I in ('%COMPOSE% ps -aq llama 2^>nul') do set "CONTAINER_ID=%%I"
 if defined CONTAINER_ID (
-  set "CONTAINER_STATE="
-  set "CONTAINER_HEALTH="
   for /f %%S in ('docker inspect --format "{{.State.Status}}" !CONTAINER_ID! 2^>nul') do set "CONTAINER_STATE=%%S"
   if /i "!CONTAINER_STATE!"=="exited" goto :waitForReadyFailed
   if /i "!CONTAINER_STATE!"=="dead" goto :waitForReadyFailed
@@ -238,8 +239,18 @@ if defined CONTAINER_ID (
 set /a WAIT_COUNT+=1
 if !WAIT_COUNT! GEQ 300 goto :waitForReadyTimeout
 set /a WAIT_REMAINDER=WAIT_COUNT %% 5
-if !WAIT_REMAINDER! EQU 0 set /a WAIT_SECONDS=WAIT_COUNT*2
-if !WAIT_REMAINDER! EQU 0 echo   Still starting (!WAIT_SECONDS! seconds)...
+if !WAIT_REMAINDER! EQU 0 (
+  set /a WAIT_SECONDS=WAIT_COUNT*2
+  echo.
+  echo   Startup status after !WAIT_SECONDS! seconds: container !CONTAINER_STATE!, health !CONTAINER_HEALTH!.
+  if defined CONTAINER_ID (
+    echo   Recent llama-server output from the last 10 seconds:
+    echo   If no log lines appear, the download or model loading may be quiet.
+    docker logs --since 10s --tail 40 !CONTAINER_ID!
+  ) else (
+    echo   Waiting for Docker to create the container.
+  )
+)
 timeout /t 2 /nobreak >nul
 goto :waitForReadyLoop
 :waitForReadyFailed
