@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 
-$suggestedModel = 'ggml-org/gemma-3-1b-it-GGUF'
+$suggestedModel = 'mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF'
 $envPath = Join-Path (Get-Location) '.env'
 $modelsPath = Join-Path (Get-Location) 'models'
 $llamaCachePath = Join-Path (Get-Location) 'cache/llama.cpp'
@@ -175,9 +175,15 @@ Write-Host ''
 Write-Host 'Model setup' -ForegroundColor Cyan
 Write-Host 'Model files can take significant time and disk space to download.' -ForegroundColor Yellow
 Write-Host 'Downloads are stored in .\cache and remain there for later starts.' -ForegroundColor DarkGray
-if ($cached) { Write-Host "Configured model: $displayModel [cached locally]" -ForegroundColor Green }
-else { Write-Host "Configured model: $displayModel [not cached; selecting it downloads model files]" -ForegroundColor Yellow }
-Write-Host '  1. Use this model'
+if ($configuredModel) {
+    if ($cached) { Write-Host "Configured model: $displayModel [cached locally]" -ForegroundColor Green }
+    else { Write-Host "Configured model: $displayModel [not cached; selecting it downloads model files]" -ForegroundColor Yellow }
+    Write-Host '  1. Use this model'
+} else {
+    if ($cached) { Write-Host "Suggested starter model: $displayModel [cached locally]" -ForegroundColor Green }
+    else { Write-Host "Suggested starter model: $displayModel [not cached; selecting it downloads model files]" -ForegroundColor Yellow }
+    Write-Host '  1. Use this suggested starter'
+}
 Write-Host '  2. Choose a different Hugging Face model'
 if ($localModels.Count -gt 0) { Write-Host '  3. Use a local GGUF file' -ForegroundColor Green }
 else { Write-Host '  3. Use a local GGUF file [none found in .\models]' -ForegroundColor DarkGray }

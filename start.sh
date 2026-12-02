@@ -266,7 +266,7 @@ select_model() {
     elif [[ "$configured_model" == \'*\' ]]; then configured_model="${configured_model:1:${#configured_model}-2}"; fi
   fi
   model="$configured_model"
-  [[ -n "$model" ]] || model='ggml-org/gemma-3-1b-it-GGUF'
+  [[ -n "$model" ]] || model='mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF'
   if [[ "${model,,}" == *.gguf ]]; then
     model_path="${model#/models/}"
     model_path="${model_path#models/}"
@@ -290,13 +290,16 @@ select_model() {
   printf '%sModel files can take significant time and disk space to download.%s\n' "$color_yellow" "$color_reset"
   printf 'Downloads are stored in ./cache and remain there for later starts.\n'
   if (( model_cached )); then
-    printf '%sConfigured model: %s [cached locally]\n' "$color_green" "$model"
+    if [[ -n "$configured_model" ]]; then printf '%sConfigured model: %s [cached locally]\n' "$color_green" "$model"
+    else printf '%sSuggested starter model: %s [cached locally]\n' "$color_green" "$model"; fi
     default_choice=1
   else
-    printf '%sConfigured model: %s [not cached; selecting it downloads model files]\n' "$color_yellow" "$model"
+    if [[ -n "$configured_model" ]]; then printf '%sConfigured model: %s [not cached; selecting it downloads model files]\n' "$color_yellow" "$model"
+    else printf '%sSuggested starter model: %s [not cached; selecting it downloads model files]\n' "$color_yellow" "$model"; fi
     default_choice=4
   fi
-  printf '  1. Use this model%s\n' "$([[ $model_cached == 1 ]] && printf ' [cached]' || printf ' [download required]')"
+  if [[ -n "$configured_model" ]]; then printf '  1. Use this model%s\n' "$([[ $model_cached == 1 ]] && printf ' [cached]' || printf ' [download required]')"
+  else printf '  1. Use this suggested starter%s\n' "$([[ $model_cached == 1 ]] && printf ' [cached]' || printf ' [download required]')"; fi
   printf '  2. Choose a different Hugging Face model\n'
   if ((${#local_models[@]})); then printf '  3. Use a local GGUF file [available]\n'
   else printf '  3. Use a local GGUF file [none found in ./models]\n'; fi
