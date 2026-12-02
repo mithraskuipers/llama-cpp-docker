@@ -75,7 +75,7 @@ function Start-Searxng {
     if (-not (Test-Path -LiteralPath $envPath)) { Copy-Item (Join-Path $root '.env.example') $envPath }
     Ensure-SearxngConfig
     Write-Host 'Starting the private SearXNG container...' -ForegroundColor Cyan
-    $result = Invoke-NativeCapture 'docker' @('compose','--env-file','.env','-f','docker/docker-compose.searxng.yml','up','-d')
+    $result = Invoke-NativeCapture 'docker' @('compose','--project-name','llama-cpp-websearch','--env-file','.env','-f','docker/docker-compose.searxng.yml','up','-d')
     if ($result.ExitCode -ne 0) { Write-Host $result.Output -ForegroundColor Red; return $false }
     Write-Host $result.Output
     $port = Get-EnvValue 'SEARXNG_PORT' '8888'
@@ -210,6 +210,6 @@ if ($choice -in @('1','2')) {
 }
 switch ($choice) {
     '3' { if (-not (Start-Searxng)) { exit 1 } }
-    '4' { docker compose --env-file .env -f docker/docker-compose.searxng.yml stop searxng }
+    '4' { docker compose --project-name llama-cpp-websearch --env-file .env -f docker/docker-compose.searxng.yml stop searxng }
     '5' { $answer=Read-Host 'Remove the SearXNG container? Its config, data, and image will be kept. [y/N]'; if($answer -match '^(?i:y|yes)$'){docker rm -f llama-cpp-searxng 2>$null | Out-Null; Write-Host 'Container removed. .data/searxng was kept.' -ForegroundColor Green}else{Write-Host 'Cancelled.'} }
 }

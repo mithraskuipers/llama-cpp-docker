@@ -46,7 +46,7 @@ EOF
   fi
   [[ "$port" == "$(service_port)" ]] || save_env_value SEARXNG_PORT "$port"
 }
-compose() { docker compose --env-file .env -f docker/docker-compose.searxng.yml "$@"; }
+compose() { docker compose --project-name llama-cpp-websearch --env-file .env -f docker/docker-compose.searxng.yml "$@"; }
 start_service() {
   [[ -f .env ]] || cp .env.example .env
   ensure_service_config || return 1
