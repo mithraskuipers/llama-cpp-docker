@@ -100,7 +100,7 @@ function Undo-WslPlugin([string]$Directory, [string]$Distro) {
     $command = 'set -eu; config="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins"; target="$config"; plugin="$target/llama-cpp-discovery.ts"; settings="$target/llama-cpp-discovery.settings.json"; manifest="$target/llama-cpp-docker.manifest"; if [ -f "$manifest" ]; then grep -qx "APP_ID=llama-cpp-docker" "$manifest" || exit 4; expected_plugin=$(sed -n "s/^PLUGIN_SHA256=//p" "$manifest"); expected_settings=$(sed -n "s/^SETTINGS_SHA256=//p" "$manifest"); if [ -f "$plugin" ]; then [ "$(sha256sum "$plugin" | cut -d" " -f1)" = "$expected_plugin" ] || exit 5; rm "$plugin"; fi; if [ -f "$settings" ]; then [ "$(sha256sum "$settings" | cut -d" " -f1)" = "$expected_settings" ] || exit 5; rm "$settings"; fi; rm "$manifest"; echo removed; elif [ -f "$plugin" ] && [ "$(sha256sum "$plugin" | cut -d" " -f1)" = "' + $sourceHash + '" ]; then rm "$plugin"; if [ -f "$settings" ] && grep -q "\\\"baseURL\\\"" "$settings" && grep -q "\\\"context\\\"" "$settings" && grep -q "\\\"routerMode\\\"" "$settings" && ! grep -q "\\\"managedBy\\\"" "$settings"; then rm "$settings"; fi; echo legacy; else echo absent; fi'
     $result = Invoke-Wsl $command $Distro
     if ($result.ExitCode -ne 0) { Write-Host 'WSL plugin files were customized or failed ownership checks, so they were kept.' -ForegroundColor Yellow; return $false }
-    if ($result.Output -match '^(removed|legacy)') { Write-Host "Removed the llama.cpp model discovery plugin from $Directory" -ForegroundColor Green; return $true }
+    if ($result.Output -match '^(removed|legacy)') { Write-Host "Removed the llama.cpp model discovery plugin from WSL: $Distro" -ForegroundColor Green; return $true }
     return ($result.Output -match '^absent')
 }
 
@@ -201,49 +201,70 @@ if ($script:wslCommand) {
 }
 
 Write-Host ''
-Write-Host 'OPENCODE CONNECTION SETUP' -ForegroundColor Cyan
-Write-Host 'This installs a local OpenCode plugin that refreshes its model list from llama.cpp.' -ForegroundColor Gray
-$rows = @(
-    [pscustomobject]@{ Environment = 'Windows'; OpenCode = if ($windowsCommand) { 'Installed: ' + (& $windowsCommand.Source --version 2>$null | Select-Object -First 1) } elseif (Test-Path $windowsConfig) { 'Config found' } else { 'Not detected' }; llamaCpp = if ($windowsPluginPresent) { 'Configured' } else { 'Not configured' } }
-)
+$targets = @()
+$windowsStatus = if ($windowsCommand) { 'Installed: ' + (& $windowsCommand.Source --version 2>$null | Select-Object -First 1) } elseif (Test-Path $windowsConfig) { 'Config found' } else { 'Not detected' }
+if ($windowsAvailable) { $targets += [pscustomobject]@{ Label = 'Windows'; Id = 'windows'; Distro = ''; Configured = $windowsPluginPresent } }
 foreach ($profile in $wslProfiles) {
-    $rows += [pscustomobject]@{ Environment = "WSL: $($profile.Distro)"; OpenCode = if ($profile.Available) { if ($profile.Version) { 'Installed: ' + $profile.Version } else { 'Config found' } } else { 'Not detected' }; llamaCpp = if ($profile.Configured) { 'Configured' } else { 'Not configured' } }
+    if ($profile.Available) { $targets += [pscustomobject]@{ Label = "WSL: $($profile.Distro)"; Id = "wsl:$($profile.Distro)"; Distro = $profile.Distro; Configured = $profile.Configured } }
 }
+$rows = @()
+$choiceNumber = 0
+if ($windowsAvailable) { $choiceNumber++; $windowsChoice = [string]$choiceNumber } else { $windowsChoice = '-' }
+$rows += [pscustomobject]@{ Choice = $windowsChoice; Environment = 'Windows'; OpenCode = $windowsStatus; llamaCpp = if ($windowsPluginPresent) { 'Configured' } else { 'Not configured' } }
+foreach ($profile in $wslProfiles) {
+    $openCodeStatus = if ($profile.Available) { if ($profile.Version) { 'Installed: ' + $profile.Version } else { 'Config found' } } else { 'Not detected' }
+    $llamaStatus = if ($profile.Configured) { 'Configured' } else { 'Not configured' }
+    $profileChoice = '-'
+    if ($profile.Available) { $choiceNumber++; $profileChoice = [string]$choiceNumber }
+    $rows += [pscustomobject]@{ Choice = $profileChoice; Environment = "WSL: $($profile.Distro)"; OpenCode = $openCodeStatus; llamaCpp = $llamaStatus }
+}
+Write-Host 'OPENCODE ENVIRONMENTS' -ForegroundColor Cyan
+Write-Host 'Select a detected OpenCode environment to configure it or undo its setup.' -ForegroundColor Gray
 $rows | Format-Table -AutoSize | Out-Host
 Write-Host ''
-Write-Host 'OPENCODE SETUP' -ForegroundColor Cyan
-Write-Host '  1. Configure or update the llama.cpp connection'
-Write-Host '  2. Undo this app''s OpenCode changes'
+if ($targets.Count -eq 0) {
+    Write-Host 'No OpenCode installation or configuration was found in Windows or the registered WSL distributions.' -ForegroundColor Yellow
+    exit 0
+}
 while ($true) {
-    $action = Read-Host 'Choose [1/2], or Q to cancel'
+    $targetChoice = Read-Host "Choose an environment [1-$($targets.Count)], or Q to cancel"
+    if ($targetChoice -match '^(?i:q)$') { Write-Host 'No changes made.'; exit 0 }
+    if ($targetChoice -match '^\d+$' -and [int]$targetChoice -ge 1 -and [int]$targetChoice -le $targets.Count) { break }
+    Write-Host 'Choose one of the numbered environments, or Q.' -ForegroundColor Yellow
+}
+$selectedTarget = $targets[[int]$targetChoice - 1]
+Write-Host ''
+Write-Host "Selected environment: $($selectedTarget.Label)" -ForegroundColor Cyan
+Write-Host ('llama.cpp connection: ' + $(if ($selectedTarget.Configured) { 'Configured' } else { 'Not configured' }))
+Write-Host ''
+Write-Host '  1. Configure or update llama.cpp model discovery'
+Write-Host '  2. Undo this app''s OpenCode changes in this environment'
+while ($true) {
+    $action = Read-Host 'Choose [1/2], or Q to go back'
     if ($action -match '^(?i:q)$') { Write-Host 'No changes made.'; exit 0 }
     if ($action -in @('1','2')) { break }
     Write-Host 'Choose 1, 2, or Q.' -ForegroundColor Yellow
 }
 if ($action -eq '2') {
-    $state = Read-SetupState
-    $removedTargets = @()
-    $candidateWindows = $windowsPluginPresent -or (($state.TARGETS -split ',') -contains 'windows')
-    $stateTargets = @($state.TARGETS -split ',' | Where-Object { $_ })
-    if ($candidateWindows -and (Undo-WindowsPlugin $windowsPluginDirectory)) { $removedTargets += 'windows' }
-    $wslUndoTargets = @($stateTargets | Where-Object { $_ -like 'wsl:*' } | ForEach-Object { $_.Substring(4) })
-    if ($stateTargets -contains 'wsl' -and $wslDefaultDistro) { $wslUndoTargets += $wslDefaultDistro }
-    foreach ($profile in $wslProfiles) { if ($profile.Configured -and $wslUndoTargets -notcontains $profile.Distro) { $wslUndoTargets += $profile.Distro } }
-    foreach ($distro in @($wslUndoTargets | Select-Object -Unique)) {
-        if ($script:wslCommand -and (Undo-WslPlugin $null $distro)) { $removedTargets += "wsl:$distro"; if ($stateTargets -contains 'wsl') { $removedTargets += 'wsl' } }
-    }
-    if ($state.APP_ID -eq 'llama-cpp-docker') {
-        $remainingTargets = @($state.TARGETS -split ',' | Where-Object { $_ -and $_ -notin $removedTargets })
-        $state.TARGETS = $remainingTargets -join ','
-        if ($remainingTargets.Count -eq 0) {
-            Restore-PreviousRouterSettings $state
-            Remove-Item -LiteralPath $statePath -Force -ErrorAction SilentlyContinue
-            Write-Host 'Restored the llama.cpp settings that existed before OpenCode setup, where they were unchanged.' -ForegroundColor Green
-            Write-Host 'Restart llama.cpp from the manager menu if its router setting was restored. Restart OpenCode to apply plugin removal.' -ForegroundColor Cyan
-        } else { Write-SetupState $state; Write-Host ('Setup is still active in: ' + ($remainingTargets -join ', ')) -ForegroundColor Yellow }
-    } elseif ($removedTargets.Count -gt 0) {
-        Write-Host 'The legacy setup did not save its previous router setting, so .env was left unchanged.' -ForegroundColor Yellow
-    } else { Write-Host 'No app-managed OpenCode setup was found. No files were changed.' -ForegroundColor Yellow }
+    $removed = $false
+    if ($selectedTarget.Id -eq 'windows') { $removed = Undo-WindowsPlugin $windowsPluginDirectory }
+    else { $removed = Undo-WslPlugin $null $selectedTarget.Distro }
+    if ($removed) {
+        $state = Read-SetupState
+        if ($state.APP_ID -eq 'llama-cpp-docker') {
+            $stateTargets = @($state.TARGETS -split ',' | Where-Object { $_ })
+            $removeId = $selectedTarget.Id
+            if ($removeId -like 'wsl:*' -and $stateTargets -contains 'wsl') { $removeId = 'wsl' }
+            $remainingTargets = @($stateTargets | Where-Object { $_ -ne $selectedTarget.Id -and $_ -ne $removeId })
+            $state.TARGETS = $remainingTargets -join ','
+            if ($remainingTargets.Count -eq 0) {
+                Restore-PreviousRouterSettings $state
+                Remove-Item -LiteralPath $statePath -Force -ErrorAction SilentlyContinue
+                Write-Host 'Restored prior llama.cpp settings where they were unchanged.' -ForegroundColor Green
+            } else { Write-SetupState $state }
+        }
+        Write-Host 'Restart OpenCode in this environment to apply plugin removal.' -ForegroundColor Cyan
+    } elseif (-not $selectedTarget.Configured) { Write-Host 'No llama.cpp plugin setup was found in this environment.' -ForegroundColor Yellow }
     exit 0
 }
 $health = $false
@@ -268,34 +289,9 @@ while ($true) {
     Write-Host 'Choose 1, 2, or Q.' -ForegroundColor Yellow
 }
 $enableRouter = $choice -eq '2'
-if (-not $windowsAvailable -and @($wslProfiles | Where-Object Available).Count -eq 0) {
-    Write-Host 'OpenCode was not detected in Windows or WSL. Install it first, then choose this option again.' -ForegroundColor Yellow
-    exit 0
-}
-$targets = @()
-if ($windowsAvailable) { $targets += [pscustomobject]@{ Label = 'Windows OpenCode'; Id = 'windows'; Distro = '' } }
-foreach ($profile in $wslProfiles | Where-Object Available) { $targets += [pscustomobject]@{ Label = "WSL: $($profile.Distro)"; Id = "wsl:$($profile.Distro)"; Distro = $profile.Distro } }
-Write-Host ''
-Write-Host 'Choose where to configure OpenCode:' -ForegroundColor Cyan
-for ($index=0; $index -lt $targets.Count; $index++) { Write-Host ('  {0}. {1}' -f ($index+1),$targets[$index].Label) }
-if ($targets.Count -gt 1) { Write-Host ('  {0}. All listed environments' -f ($targets.Count+1)) }
-Write-Host '  0. Cancel'
-while ($true) {
-    $targetChoice = Read-Host ('Choose [0-' + ($targets.Count + [int]($targets.Count -gt 1)) + ']')
-    if ($targetChoice -eq '0') { Write-Host 'No plugin installed.'; exit 0 }
-    if ($targetChoice -match '^\d+$' -and [int]$targetChoice -ge 1 -and [int]$targetChoice -le ($targets.Count + [int]($targets.Count -gt 1))) { break }
-    Write-Host 'Choose one of the listed numbers.' -ForegroundColor Yellow
-}
-$installWindows = $false
+$installWindows = $selectedTarget.Id -eq 'windows'
 $installWslProfiles = @()
-if ([int]$targetChoice -le $targets.Count) {
-    $selectedTarget = $targets[[int]$targetChoice - 1]
-    $installWindows = $selectedTarget.Id -eq 'windows'
-    if ($selectedTarget.Distro) { $installWslProfiles += $selectedTarget }
-} else {
-    $installWindows = @($targets | Where-Object Id -eq 'windows').Count -gt 0
-    $installWslProfiles = @($targets | Where-Object { $_.Id -like 'wsl:*' })
-}
+if ($selectedTarget.Distro) { $installWslProfiles += $selectedTarget }
 $state = Read-SetupState
 if ($state.APP_ID -ne 'llama-cpp-docker') {
     $routerBeforePresent = [bool](Get-Content -LiteralPath $envPath | Where-Object { $_ -match '^\s*LLAMA_ROUTER_MODE\s*=' } | Select-Object -Last 1)
