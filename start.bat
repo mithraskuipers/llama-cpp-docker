@@ -66,14 +66,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\manager-menu.ps
 set "MENU_ACTION=!ERRORLEVEL!"
 if "!MENU_ACTION!"=="21" goto :menuStart
 if "!MENU_ACTION!"=="22" goto :menuStop
-if "!MENU_ACTION!"=="23" goto :menuStatus
-if "!MENU_ACTION!"=="24" goto :installationFlow
-if "!MENU_ACTION!"=="25" goto :menuUninstall
-if "!MENU_ACTION!"=="26" goto :finish
-if "!MENU_ACTION!"=="27" goto :menuModels
-if "!MENU_ACTION!"=="28" goto :menuConfigure
-if "!MENU_ACTION!"=="29" goto :menuCache
-if "!MENU_ACTION!"=="30" goto :menuHfToken
+if "!MENU_ACTION!"=="23" goto :menuRestart
+if "!MENU_ACTION!"=="24" goto :menuStatus
+if "!MENU_ACTION!"=="25" goto :installationFlow
+if "!MENU_ACTION!"=="26" goto :menuUninstall
+if "!MENU_ACTION!"=="27" goto :finish
+if "!MENU_ACTION!"=="28" goto :menuModels
+if "!MENU_ACTION!"=="29" goto :menuConfigure
+if "!MENU_ACTION!"=="30" goto :menuCache
+if "!MENU_ACTION!"=="31" goto :menuHfToken
+if "!MENU_ACTION!"=="32" goto :menuOpenCode
 echo ERROR: The main menu could not read your selection.
 goto :failed
 :installationFlow
@@ -242,7 +244,7 @@ set "FORCE_RECREATE=1"
 goto :startSavedConfiguration
 :menuStop
 if not defined EXISTING_SERVICE_STATE (
-  echo llama.cpp is not installed yet. Choose Install or reinstall from the main menu.
+  echo llama.cpp is not installed yet. Choose 5 to install or reinstall.
   goto :mainMenu
 )
 if /i "!EXISTING_SERVICE_STATE!"=="exited" (
@@ -255,11 +257,23 @@ if /i "!EXISTING_SERVICE_STATE!"=="created" (
 )
 docker stop llama-cpp
 if errorlevel 1 (echo ERROR: Could not stop llama.cpp.& goto :failed)
-echo llama.cpp is stopped. Choose 1 in the main menu to start it again.
+echo llama.cpp is stopped. Choose 1 to start it again.
 goto :mainMenu
+:menuRestart
+if not defined EXISTING_SERVICE_STATE if not exist .backend if not exist .image-mode (
+  echo llama.cpp is not installed yet. Choose 5 to install or reinstall.
+  goto :mainMenu
+)
+if /i "!EXISTING_SERVICE_STATE!"=="running" (
+  echo Stopping llama.cpp cleanly before restart...
+  docker stop --time 10 llama-cpp >nul
+  if errorlevel 1 (echo ERROR: Could not stop llama.cpp for restart.& goto :failed)
+  set "EXISTING_SERVICE_STATE=exited"
+) else echo The service is stopped. Starting it with the saved configuration...
+goto :menuStart
 :menuStatus
 if not defined EXISTING_SERVICE_STATE (
-  echo No llama.cpp container is installed. Choose 4 to install it.
+  echo No llama.cpp container is installed. Choose 5 to install it.
   goto :mainMenu
 )
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\startup-progress.ps1" -Existing
@@ -281,6 +295,13 @@ if not defined EXISTING_SERVICE_STATE if not exist .backend if not exist .image-
   goto :mainMenu
 )
 if not exist .env copy .env.example .env >nul
+findstr /i /r /c:"^[ ]*LLAMA_ROUTER_MODE[ ]*=[ ]*true[ ]*$" .env >nul
+if not errorlevel 1 (
+  echo The service is in multi-model router mode.
+  echo Add models through the llama.cpp model picker or download them in single-model mode first.
+  echo Router mode exposes models already in the llama.cpp cache and models\manual.
+  goto :mainMenu
+)
 if not exist models\manual mkdir models\manual
 if not exist models\downloaded\llama.cpp mkdir models\downloaded\llama.cpp
 if not exist models\downloaded\huggingface mkdir models\downloaded\huggingface
@@ -310,21 +331,27 @@ goto :mainMenu
 if not exist .env copy .env.example .env >nul
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\hf-token.ps1"
 goto :mainMenu
+:menuOpenCode
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\opencode-configure.ps1"
+goto :mainMenu
 :startSavedConfiguration
 if not defined EXISTING_SERVICE_STATE if not exist .backend if not exist .image-mode (
   echo No saved installation configuration was found.
-  echo Choose 4 in the main menu to install or reinstall llama.cpp.
+  echo Choose 5 in the main menu to install or reinstall llama.cpp.
   goto :mainMenu
 )
 if not exist .env copy .env.example .env >nul
-findstr /r /c:"^[ ]*LLAMA_MODEL[ ]*=[ ]*[^ ]" .env >nul
+findstr /i /r /c:"^[ ]*LLAMA_ROUTER_MODE[ ]*=[ ]*true[ ]*$" .env >nul
 if errorlevel 1 (
+  findstr /r /c:"^[ ]*LLAMA_MODEL[ ]*=[ ]*[^ ]" .env >nul
+  if errorlevel 1 (
   echo No model is configured. Choose one before starting the service.
   powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\model-choice.ps1"
   set "MODEL_SETUP_RESULT=!ERRORLEVEL!"
   if "!MODEL_SETUP_RESULT!"=="10" goto :mainMenu
   if not "!MODEL_SETUP_RESULT!"=="0" goto :failed
   set "FORCE_RECREATE=1"
+  )
 )
 set "START_BACKEND="
 if exist .backend set /p START_BACKEND=<.backend

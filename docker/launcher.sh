@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 model="${LLAMA_MODEL:-}"
+router_mode="${LLAMA_ROUTER_MODE:-false}"
 port="${LLAMA_PORT:-8080}"
 ctx="${LLAMA_CTX:-8192}"
 context_shift="${LLAMA_CONTEXT_SHIFT:-false}"
 ngl="${LLAMA_NGL:-0}"
 host="${LLAMA_HOST:-0.0.0.0}"
 server_bin="${LLAMA_SERVER_BIN:-llama-server}"
-if [[ -z "$model" && -t 0 ]]; then
+if [[ -z "$model" && "${router_mode,,}" != true && -t 0 ]]; then
   echo "\nModels in /models:"
   mapfile -t files < <(find /models/manual -type f -iname '*.gguf' ! -iname 'mmproj*' 2>/dev/null | sort; find /models -maxdepth 1 -type f -iname '*.gguf' ! -iname 'mmproj*' | sort)
   if ((${#files[@]})); then
@@ -38,8 +39,12 @@ if [[ -z "$model" && -t 0 ]]; then
   else echo 'Invalid selection.' >&2; exit 2; fi
   read -r -p "Context size [$ctx]: " answer || true; ctx="${answer:-$ctx}"
 fi
-if [[ -z "$model" ]]; then echo 'No model configured. Set LLAMA_MODEL in .env.' >&2; exit 2; fi
-if [[ "${model,,}" == *.gguf ]]; then
+if [[ "${router_mode,,}" == true || "${router_mode,,}" == yes || "$router_mode" == 1 || "${router_mode,,}" == on ]]; then
+  models_dir="${LLAMA_MODELS_DIR:-/models/manual}"
+  models_max="${LLAMA_MODELS_MAX:-1}"
+  set -- --models-dir "$models_dir" --models-max "$models_max"
+elif [[ -z "$model" ]]; then echo 'No model configured. Set LLAMA_MODEL in .env or enable LLAMA_ROUTER_MODE.' >&2; exit 2
+elif [[ "${model,,}" == *.gguf ]]; then
   if [[ "$model" != /* ]]; then
     model="${model#models/}"
     model="/models/$model"
@@ -51,5 +56,9 @@ else echo "Model must be a GGUF path or Hugging Face repo: $model" >&2; exit 2; 
 if [[ "${context_shift,,}" == true || "${context_shift,,}" == yes || "$context_shift" == 1 || "${context_shift,,}" == on ]]; then
   set -- "$@" --context-shift
 fi
-echo "Starting llama-server at http://localhost:${port} (context ${ctx}; context shifting ${context_shift})"
+if [[ "${router_mode,,}" == true || "${router_mode,,}" == yes || "$router_mode" == 1 || "${router_mode,,}" == on ]]; then
+  echo "Starting llama-server multi-model router at http://localhost:${port} (maximum loaded models: ${models_max})"
+else
+  echo "Starting llama-server at http://localhost:${port} (context ${ctx}; context shifting ${context_shift})"
+fi
 exec "$server_bin" "$@" --host "$host" --port "$port" --ctx-size "$ctx" --n-gpu-layers "$ngl"

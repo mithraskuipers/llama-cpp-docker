@@ -117,6 +117,14 @@ if (Test-Path -LiteralPath $envPath) {
 }
 $env:LLAMA_CTX = $contextText
 $env:LLAMA_CONTEXT_SHIFT = $contextShiftText
+$env:LLAMA_ROUTER_MODE = 'false'
+$env:LLAMA_MODELS_MAX = '1'
+if (Test-Path -LiteralPath $envPath) {
+    $routerLine = Get-Content -LiteralPath $envPath | Where-Object { $_ -match '^\s*LLAMA_ROUTER_MODE\s*=' } | Select-Object -Last 1
+    if ($routerLine -match '^\s*LLAMA_ROUTER_MODE\s*=\s*(.*)$') { $env:LLAMA_ROUTER_MODE = $matches[1].Trim().Trim('"').Trim("'") }
+    $modelsMaxLine = Get-Content -LiteralPath $envPath | Where-Object { $_ -match '^\s*LLAMA_MODELS_MAX\s*=' } | Select-Object -Last 1
+    if ($modelsMaxLine -match '^\s*LLAMA_MODELS_MAX\s*=\s*(.*)$') { $env:LLAMA_MODELS_MAX = $matches[1].Trim().Trim('"').Trim("'") }
+}
 $tempLog = Join-Path $env:TEMP ('llama-compose-start-' + [guid]::NewGuid().ToString('N') + '.log')
 $existingState = (& docker inspect --format '{{.State.Status}}' llama-cpp 2>$null | Select-Object -First 1)
 $existingPort = (& docker port llama-cpp 8080/tcp 2>$null | Select-Object -First 1)

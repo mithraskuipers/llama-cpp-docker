@@ -25,6 +25,7 @@ if ($LASTEXITCODE -ne 0) { $gpuNames = @() }
 $configuredModel = ''
 $configuredContext = '8192'
 $configuredShift = 'false'
+$configuredRouterMode = 'false'
 $envPath = Join-Path (Get-Location) '.env'
 if (Test-Path -LiteralPath $envPath) {
     $modelLine = Get-Content -LiteralPath $envPath | Where-Object { $_ -match '^\s*LLAMA_MODEL\s*=' } | Select-Object -Last 1
@@ -33,6 +34,8 @@ if (Test-Path -LiteralPath $envPath) {
     if ($contextLine -match '^\s*LLAMA_CTX\s*=\s*(.*)$') { $configuredContext = $matches[1].Trim().Trim('"').Trim("'") }
     $shiftLine = Get-Content -LiteralPath $envPath | Where-Object { $_ -match '^\s*LLAMA_CONTEXT_SHIFT\s*=' } | Select-Object -Last 1
     if ($shiftLine -match '^\s*LLAMA_CONTEXT_SHIFT\s*=\s*(.*)$') { $configuredShift = $matches[1].Trim().Trim('"').Trim("'") }
+    $routerLine = Get-Content -LiteralPath $envPath | Where-Object { $_ -match '^\s*LLAMA_ROUTER_MODE\s*=' } | Select-Object -Last 1
+    if ($routerLine -match '^\s*LLAMA_ROUTER_MODE\s*=\s*(.*)$') { $configuredRouterMode = $matches[1].Trim().Trim('"').Trim("'") }
 }
 
 Write-Host ''
@@ -60,16 +63,18 @@ else { Write-Host 'Configured model: none (use Add or switch model)' -Foreground
 Write-Host 'Downloaded models: .\models\downloaded    |    Your own GGUF files: .\models\manual' -ForegroundColor DarkGray
 $shiftLabel = if ($configuredShift -match '^(?i:true|yes|1|on)$') { 'ON' } else { 'OFF' }
 Write-Host "Context window: $configuredContext tokens | Context shifting: $shiftLabel" -ForegroundColor Cyan
+if ($configuredRouterMode -match '^(?i:true|yes|1|on)$') { Write-Host 'Model service: multi-model router (models load on demand)' -ForegroundColor Green }
 
 Write-Host ''
 Write-Host 'SERVICE AND ACCESS' -ForegroundColor Cyan
 Write-Host '  1. Start service / show its address'
 Write-Host '  2. Stop service'
-Write-Host '  3. Show status and connection instructions'
+Write-Host '  3. Restart service'
+Write-Host '  4. Show status and connection instructions'
 Write-Host ''
 Write-Host 'INSTALLATION' -ForegroundColor Cyan
-Write-Host '  4. Install or reinstall llama.cpp'
-Write-Host '  5. Uninstall llama.cpp images and container (keeps all files under models)'
+Write-Host '  5. Install or reinstall llama.cpp'
+Write-Host '  6. Uninstall llama.cpp images and container (keeps all files under models)'
 Write-Host ''
 Write-Host 'MODELS' -ForegroundColor Cyan
 Write-Host '  7. Add or switch model (downloads if needed and starts the service)'
@@ -85,23 +90,27 @@ $tokenLine = Get-Content -LiteralPath $envPath -ErrorAction SilentlyContinue | W
 if ($tokenLine -match '^\s*HF_TOKEN\s*=\s*.+$') { Write-Host 'Token: saved (hidden)' -ForegroundColor Green } else { Write-Host 'Token: not set' -ForegroundColor DarkGray }
 Write-Host '  10. Set or remove Hugging Face token'
 Write-Host ''
-Write-Host 'Q. Quit (or enter 6)' -ForegroundColor Gray
+Write-Host 'OPENCODE' -ForegroundColor Cyan
+Write-Host '  11. Configure OpenCode for llama.cpp model discovery'
+Write-Host ''
+Write-Host 'Q. Quit' -ForegroundColor Gray
 Write-Host ''
 
 while ($true) {
-    $selection = Read-Host 'Choose [1-10, Q to quit]'
+    $selection = Read-Host 'Choose [1-11, Q to quit]'
     switch ($selection) {
-        { $_ -match '^(?i:q)$' } { exit 26 }
+        { $_ -match '^(?i:q)$' } { exit 27 }
         '1' { exit 21 }
         '2' { exit 22 }
         '3' { exit 23 }
         '4' { exit 24 }
         '5' { exit 25 }
         '6' { exit 26 }
-        '7' { exit 27 }
-        '8' { exit 28 }
-        '9' { exit 29 }
-        '10' { exit 30 }
-        default { Write-Host 'Enter a number from 1 to 10, or Q to quit.' -ForegroundColor Yellow }
+        '7' { exit 28 }
+        '8' { exit 29 }
+        '9' { exit 30 }
+        '10' { exit 31 }
+        '11' { exit 32 }
+        default { Write-Host 'Enter a number from 1 to 11, or Q to quit.' -ForegroundColor Yellow }
     }
 }

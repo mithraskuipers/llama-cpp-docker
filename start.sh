@@ -532,15 +532,18 @@ prepare_model_folders() {
 }
 start_compose_with_port() {
   local operation="${1:-install}" port_from_environment=0 port_line starting_port candidate attempt attempt_log compose_status failure_text next_port
-  local configured_ctx configured_context_shift saved_hf_token
+  local configured_ctx configured_context_shift saved_hf_token configured_router_mode configured_models_max
   prepare_model_folders
   configured_ctx="$(sed -n 's/^[[:space:]]*LLAMA_CTX[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d '[:space:]')"
   configured_context_shift="$(sed -n 's/^[[:space:]]*LLAMA_CONTEXT_SHIFT[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d '[:space:]')"
   saved_hf_token="$(sed -n 's/^[[:space:]]*HF_TOKEN[[:space:]]*=[[:space:]]*//p' .env 2>/dev/null | tail -n 1 | tr -d '\r' | sed -E 's/^"(.*)"$/\1/; s/^\x27(.*)\x27$/\1/')"
+  configured_router_mode="$(sed -n 's/^[[:space:]]*LLAMA_ROUTER_MODE[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d '[:space:]')"
+  configured_models_max="$(sed -n 's/^[[:space:]]*LLAMA_MODELS_MAX[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d '[:space:]')"
   [[ "$configured_ctx" =~ ^[0-9]+$ ]] || configured_ctx=8192
   [[ -n "$configured_context_shift" ]] || configured_context_shift=false
   export LLAMA_CTX="$configured_ctx" LLAMA_CONTEXT_SHIFT="$configured_context_shift"
   if [[ -n "$saved_hf_token" ]]; then export HF_TOKEN="$saved_hf_token"; else export HF_TOKEN="${HF_TOKEN:-}"; fi
+  export LLAMA_ROUTER_MODE="${configured_router_mode:-false}" LLAMA_MODELS_MAX="${configured_models_max:-1}"
   if [[ -n "${LLAMA_PORT:-}" ]]; then
     starting_port="$LLAMA_PORT"
     port_from_environment=1
@@ -620,10 +623,11 @@ print_main_menu() {
   printf '\n%sSERVICE AND ACCESS%s\n' "$color_cyan" "$color_reset"
   printf '  1. Start service / show its address\n'
   printf '  2. Stop service\n'
-  printf '  3. Show status and connection instructions\n'
+  printf '  3. Restart service\n'
+  printf '  4. Show status and connection instructions\n'
   printf '\n%sINSTALLATION%s\n' "$color_cyan" "$color_reset"
-  printf '  4. Install or reinstall llama.cpp\n'
-  printf '  5. Uninstall llama.cpp images and container (keeps all files under models/)\n'
+  printf '  5. Install or reinstall llama.cpp\n'
+  printf '  6. Uninstall llama.cpp images and container (keeps all files under models/)\n'
   printf '\n%sMODELS%s\n' "$color_cyan" "$color_reset"
   printf '  7. Add or switch model (downloads if needed and starts the service)\n'
   printf '\n%sCONFIGURATION%s\n' "$color_cyan" "$color_reset"
@@ -634,7 +638,9 @@ print_main_menu() {
   token_status="$(sed -n 's/^[[:space:]]*HF_TOKEN[[:space:]]*=[[:space:]]*//p' .env 2>/dev/null | tail -n 1)"
   if [[ -n "$token_status" ]]; then printf '%sToken: saved (hidden)%s\n' "$color_green" "$color_reset"; else printf '%sToken: not set%s\n' "$color_yellow" "$color_reset"; fi
   printf '  10. Set or remove Hugging Face token\n'
-  printf '\n%sQ. Quit%s (or enter 6)\n' "$color_cyan" "$color_reset"
+  printf '\n%sOPENCODE%s\n' "$color_cyan" "$color_reset"
+  printf '  11. Configure OpenCode for llama.cpp model discovery\n'
+  printf '\n%sQ. Quit%s\n' "$color_cyan" "$color_reset"
 }
 menu_hf_token() {
   local token confirm
@@ -754,17 +760,18 @@ load_saved_configuration() {
   fi
 }
 menu_start_service() {
-  local state="$existing_container_state"
+  local state="$existing_container_state" router_mode
   if [[ "$state" == running && "$existing_container_health" != unhealthy ]]; then
     print_existing_service "$state" "$existing_container_health" "$existing_container_port" "$existing_container_image"
     return 0
   fi
   if [[ -z "$state" && ! -f .backend && ! -f .image-mode ]]; then
-    echo 'No saved installation configuration was found. Choose 4 to install or reinstall llama.cpp.'
+    echo 'No saved installation configuration was found. Choose 5 to install or reinstall llama.cpp.'
     return 0
   fi
   [[ -f .env ]] || cp .env.example .env || fail 'Could not create .env.'
-  if ! grep -Eq '^[[:space:]]*LLAMA_MODEL[[:space:]]*=[[:space:]]*[^[:space:]]' .env; then
+  router_mode="$(sed -n 's/^[[:space:]]*LLAMA_ROUTER_MODE[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d '[:space:]')"
+  if [[ ! "$router_mode" =~ ^([Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|1|[Oo][Nn])$ ]] && ! grep -Eq '^[[:space:]]*LLAMA_MODEL[[:space:]]*=[[:space:]]*[^[:space:]]' .env; then
     echo 'No model is configured. Choose one before starting the service.'
     select_model
   fi
@@ -777,12 +784,12 @@ menu_start_service() {
     print_ready "$ready_elapsed" "${compose[*]} logs -f llama"
     return 0
   else
-    if [[ ! -f .backend && ! -f .image-mode ]]; then echo 'No installed image or saved installation. Choose 4 to install llama.cpp.'; return 0; fi
+    if [[ ! -f .backend && ! -f .image-mode ]]; then echo 'No installed image or saved installation. Choose 5 to install llama.cpp.'; return 0; fi
     local expected_image='local/llama-cpp:cpu'
     if [[ "$profile" == cuda && "$image_mode" == prebuilt ]]; then expected_image=local/llama-cpp:cuda-prebuilt
     elif [[ "$profile" == cuda ]]; then expected_image=local/llama-cpp:cuda
     elif [[ "$image_mode" == prebuilt ]]; then expected_image=local/llama-cpp:cpu-prebuilt; fi
-    if ! docker image inspect "$expected_image" >/dev/null 2>&1; then echo "The saved image $expected_image is not installed. Choose 4 to install or reinstall llama.cpp."; return 0; fi
+    if ! docker image inspect "$expected_image" >/dev/null 2>&1; then echo "The saved image $expected_image is not installed. Choose 5 to install or reinstall llama.cpp."; return 0; fi
     [[ -f .env ]] || cp .env.example .env || fail 'Could not create .env.'
     mkdir -p models/manual models/downloaded/llama.cpp models/downloaded/huggingface
     select_model
@@ -796,12 +803,30 @@ menu_start_service() {
 }
 menu_stop_service() {
   if [[ "$existing_container_state" != running ]]; then
-    [[ -n "$existing_container_state" ]] && echo 'llama.cpp is already stopped. Its container and image are preserved.' || echo 'llama.cpp is not installed yet. Choose 4 to install it.'
+    [[ -n "$existing_container_state" ]] && echo 'llama.cpp is already stopped. Its container and image are preserved.' || echo 'llama.cpp is not installed yet. Choose 5 to install it.'
     return 0
   fi
   docker stop llama-cpp || fail 'Could not stop llama.cpp. Check Docker output.'
-  echo 'llama.cpp is stopped. Run ./start.sh and choose 1 to start it again. Downloaded and local models were preserved.'
+  echo 'llama.cpp is stopped. Choose 1 to start it again. Downloaded and local models were preserved.'
   return 0
+}
+menu_restart_service() {
+  if [[ -z "$existing_container_state" && ! -f .backend && ! -f .image-mode ]]; then
+    echo 'llama.cpp is not installed yet. Choose 5 to install it.'
+    return 0
+  fi
+  if [[ "$existing_container_state" == running ]]; then
+    printf 'Stopping llama.cpp cleanly before restart...\n'
+    docker stop --time 10 llama-cpp >/dev/null || fail 'Could not stop llama.cpp for restart.'
+    existing_container_state=exited
+    existing_container_health='not available'
+  else
+    echo 'The service is already stopped. Starting it with the saved configuration.'
+  fi
+  menu_start_service
+}
+menu_opencode() {
+  bash docker/opencode-configure.sh || printf '%sOpenCode setup did not complete. Review the message above.%s\n' "$color_yellow" "$color_reset"
 }
 menu_uninstall() {
   local answer
@@ -820,6 +845,10 @@ menu_manage_models() {
     return 0
   fi
   [[ -f .env ]] || cp .env.example .env || fail 'Could not create .env.'
+  if grep -Eiq '^[[:space:]]*LLAMA_ROUTER_MODE[[:space:]]*=[[:space:]]*(true|yes|1|on)[[:space:]]*$' .env; then
+    printf 'The service is in multi-model router mode. Add models through the llama.cpp model picker or download them in single-model mode first; router mode exposes models already in the llama.cpp cache and ./models/manual.\n'
+    return 0
+  fi
   mkdir -p models/manual models/downloaded/llama.cpp models/downloaded/huggingface || fail 'Unable to create the model folders.'
   select_model
   load_saved_configuration
@@ -927,22 +956,23 @@ run_main_menu() {
     fi
     print_main_menu
     printf '\n'
-    if ! read -r -p 'Choose [1-10, Q to quit]: ' choice; then echo 'No changes made.'; exit 0; fi
+    if ! read -r -p 'Choose [1-11, Q to quit]: ' choice; then echo 'No changes made.'; exit 0; fi
     case "$choice" in
       q|Q) echo 'Goodbye.'; exit 0 ;;
       1) menu_start_service ;;
       2) menu_stop_service ;;
-      3)
+      3) menu_restart_service ;;
+      4)
         if [[ -n "$existing_container_state" ]]; then print_existing_service "$existing_container_state" "$existing_container_health" "$existing_container_port" "$existing_container_image"
-        else echo 'llama.cpp is not installed yet. Choose 4 to install it.'; fi ;;
-      4) main_menu_action=install; return 0 ;;
-      5) menu_uninstall ;;
-      6) echo 'No changes made.'; exit 0 ;;
+        else echo 'llama.cpp is not installed yet. Choose 5 to install it.'; fi ;;
+      5) main_menu_action=install; return 0 ;;
+      6) menu_uninstall ;;
       7) menu_manage_models ;;
       8) menu_configure ;;
       9) menu_model_cache ;;
       10) menu_hf_token ;;
-      *) echo 'Choose a number from 1 to 10, or Q to quit.' >&2 ;;
+      11) menu_opencode ;;
+      *) echo 'Choose a number from 1 to 11, or Q to quit.' >&2 ;;
     esac
     printf '\n'
   done
