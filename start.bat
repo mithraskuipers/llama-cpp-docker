@@ -1,11 +1,16 @@
 @echo off
-setlocal EnableExtensions
+setlocal EnableExtensions EnableDelayedExpansion
 cd /d "%~dp0"
 set RESULT=0
 set MODE=auto
 set IMAGE_MODE=source
 set IMAGE_MODE_SELECTED=0
-set GPU_STATUS=not checked
+set GPU_STATUS=NOT DETECTED
+set CUDA_STATUS=NOT CHECKED
+set CUDA_DETAILS=GPU container test has not run
+set GPU_NAMES=No NVIDIA GPU detected
+set GPU_DRIVER=
+set STATUS_SHOWN=0
 :parseArgs
 if "%~1"=="" goto :argsDone
 if /i "%~1"=="--help" goto :help
@@ -20,20 +25,23 @@ goto :failed
 where docker >nul 2>nul || (echo ERROR: Docker CLI is missing. Install Docker Desktop with Linux containers enabled.& goto :failed)
 docker info >nul 2>nul || (echo ERROR: Docker daemon is unavailable. Start Docker Desktop and wait until it reports Running.& goto :failed)
 docker compose version >nul 2>nul || (echo ERROR: Docker Compose v2 is missing or disabled. Update Docker Desktop.& goto :failed)
+where nvidia-smi >nul 2>nul
+if not errorlevel 1 (
+  set "GPU_NAMES="
+  for /f "delims=" %%G in ('nvidia-smi --query-gpu^=name --format^=csv^,noheader 2^>nul') do (if defined GPU_NAMES (set "GPU_NAMES=!GPU_NAMES!; %%G") else set "GPU_NAMES=%%G")
+  for /f "delims=" %%D in ('nvidia-smi --query-gpu^=driver_version --format^=csv^,noheader 2^>nul') do if not defined GPU_DRIVER set "GPU_DRIVER=%%D"
+  if defined GPU_NAMES (set GPU_STATUS=DETECTED) else set GPU_NAMES=NVIDIA tools found, but no GPU was reported
+)
 if "%MODE%"=="cpu" goto :choosecpu
 if "%MODE%"=="cuda" goto :checkcuda
-where nvidia-smi >nul 2>nul
-if errorlevel 1 (
+if /i not "%GPU_STATUS%"=="DETECTED" (
   set REASON=No NVIDIA GPU driver was detected.
   goto :askcpu
 )
-echo.
-echo  ============================================================
-echo   NVIDIA GPU detection
-echo  ============================================================
-nvidia-smi -L
+nvidia-smi >nul 2>nul
 if errorlevel 1 (
   set REASON=The NVIDIA driver is installed but is not responding.
+  set CUDA_STATUS=ERROR
   goto :askcpu
 )
 docker compose -f docker/docker-compose.yml -f docker/docker-compose.cuda.yml config -q >nul 2>nul
@@ -42,76 +50,46 @@ if errorlevel 1 (
   goto :askcpu
 )
 echo Checking Docker GPU access. The first check may download an NVIDIA test image.
-docker run --rm --pull=missing --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi -L
+docker run --rm --pull=missing --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi -L >nul
 if errorlevel 1 (
   goto :dockerGpuSetup
 )
-set GPU_STATUS=available to Docker
+set CUDA_STATUS=AVAILABLE
+set CUDA_DETAILS=CUDA test container detected the GPU
 set PROFILE=cuda
+set BACKEND_DETAILS=GPU detected and passed through to Docker
 goto :ready
 :checkcuda
-where nvidia-smi >nul 2>nul || (echo ERROR: NVIDIA driver tools are missing. Install a driver from https://www.nvidia.com/en-us/drivers/ and restart Windows.& goto :failed)
-nvidia-smi -L || (echo ERROR: NVIDIA driver is not responding. Update the driver and restart Windows.& goto :failed)
-docker compose -f docker/docker-compose.yml -f docker/docker-compose.cuda.yml config -q >nul 2>nul || (echo ERROR: Compose does not support the CUDA GPU setting. Update Docker Desktop.& goto :failed)
+if /i not "%GPU_STATUS%"=="DETECTED" (set REASON=NVIDIA driver tools or GPU were not found.& set CUDA_STATUS=NOT DETECTED& goto :dockerGpuSetup)
+nvidia-smi >nul 2>nul || (set REASON=NVIDIA driver is not responding.& set CUDA_STATUS=ERROR& goto :dockerGpuSetup)
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.cuda.yml config -q >nul 2>nul || (set REASON=Docker Compose does not support the CUDA GPU setting. Update Docker Desktop.& set CUDA_STATUS=UNAVAILABLE& set CUDA_DETAILS=Update Docker Desktop or Docker Compose v2& goto :dockerGpuSetup)
 echo Checking Docker GPU access. The first check may download an NVIDIA test image.
-docker run --rm --pull=missing --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi -L
-if errorlevel 1 goto :dockerGpuSetup
-set GPU_STATUS=available to Docker
+docker run --rm --pull=missing --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi -L >nul
+if errorlevel 1 (set REASON=Windows sees the NVIDIA GPU, but Docker cannot access it.& set CUDA_STATUS=UNAVAILABLE& goto :dockerGpuSetup)
+set CUDA_STATUS=AVAILABLE
+set CUDA_DETAILS=CUDA test container detected the GPU
 set PROFILE=cuda
+set BACKEND_DETAILS=CUDA required by --cuda; GPU passed through
 goto :ready
 :dockerGpuSetup
-echo.
-echo Docker Desktop GPU access is not enabled. To turn on WSL 2 GPU support:
-echo   1. Start Docker Desktop from the Windows Start menu.
-echo   2. Open Settings, then select General.
-echo   3. Select "Use WSL 2 based engine".
-echo   4. Select Apply ^& restart and wait for Docker Desktop to start.
-echo Make sure the Windows NVIDIA driver is installed and current:
-echo   https://www.nvidia.com/en-us/drivers/
-echo Docker Desktop GPU guidance:
-echo   https://docs.docker.com/desktop/features/gpu/
-set REASON=Windows sees the NVIDIA GPU, but Docker cannot access it.
-set GPU_STATUS=not available to Docker
-if /i "%MODE%"=="cuda" goto :failed
+if not defined REASON set REASON=Windows sees the NVIDIA GPU, but Docker cannot access it.
+if not defined CUDA_DETAILS set CUDA_DETAILS=Check Docker Desktop WSL 2 GPU support
+if /i "%MODE%"=="cuda" (set PROFILE=cuda& set BACKEND_DETAILS=CUDA required by --cuda& call :showDashboard& call :printGpuHelp& goto :failed)
 goto :askcpu
 :askcpu
-set GPU_STATUS=unavailable
-echo.
-echo  ============================================================
-echo   NVIDIA GPU setup
-echo  ============================================================
-echo   GPU detection details are shown above when available.
-if defined REASON echo   %REASON%
-if defined REASON echo.
-if defined REASON echo   NVIDIA driver downloads: https://www.nvidia.com/en-us/drivers/
-if defined REASON echo   Windows requires Docker Desktop with the WSL 2 backend.
-if defined REASON echo   After installing or updating the driver, restart Windows
-if defined REASON echo   and Docker Desktop, then run start.bat again.
-echo  ============================================================
-echo.
-if not defined REASON goto :choosecpu
+set PROFILE=cpu
+set BACKEND_DETAILS=CPU fallback because CUDA is unavailable
+call :showDashboard
+call :printGpuHelp
 echo CUDA cannot be used on this setup.
 choice /C YN /N /M "Start the CPU version instead? [Y/N] "
 if errorlevel 2 goto :declined
 :choosecpu
 set PROFILE=cpu
+set BACKEND_DETAILS=CPU selected
 goto :ready
 :ready
-echo.
-echo  ============================================================
-echo   Startup status
-echo  ============================================================
-echo   Docker Engine: running
-echo   Docker Compose v2: available
-echo   Backend selected: %PROFILE%
-echo   NVIDIA GPU access: %GPU_STATUS%
-if /i "%PROFILE%"=="cuda" (
-  docker image inspect local/llama-cpp:cuda >nul 2>nul && echo   Source-built CUDA image: already installed || echo   Source-built CUDA image: not installed
-  docker image inspect local/llama-cpp:cuda-prebuilt >nul 2>nul && echo   Prebuilt CUDA image: already installed || echo   Prebuilt CUDA image: not installed
-) else (
-  docker image inspect local/llama-cpp:cpu >nul 2>nul && echo   Source-built CPU image: already installed || echo   Source-built CPU image: not installed
-  docker image inspect local/llama-cpp:cpu-prebuilt >nul 2>nul && echo   Prebuilt CPU image: already installed || echo   Prebuilt CPU image: not installed
-)
+if not "%STATUS_SHOWN%"=="1" call :showDashboard
 if not "%IMAGE_MODE_SELECTED%"=="1" if exist .image-mode set /p IMAGE_MODE=<.image-mode
 if not "%IMAGE_MODE_SELECTED%"=="1" if /i not "%IMAGE_MODE%"=="prebuilt" if /i not "%IMAGE_MODE%"=="source" goto :chooseInstall
 if not "%IMAGE_MODE_SELECTED%"=="1" goto :chooseInstall
@@ -119,9 +97,18 @@ goto :installModeReady
 :chooseInstall
 echo.
 echo How would you like to install llama.cpp?
-echo   1. Use the official prebuilt image (recommended, avoids compiling llama.cpp)
-echo   2. Build llama.cpp from source (slower, supports LLAMA_CPP_REF)
+if /i "%APP_PREBUILT_IMAGE%"=="INSTALLED" (
+  powershell -NoProfile -Command "Write-Host '  1. Use the official prebuilt image (recommended) [already installed]' -ForegroundColor Green"
+) else (
+  powershell -NoProfile -Command "Write-Host '  1. Use the official prebuilt image (recommended) [will download]' -ForegroundColor Yellow"
+)
+if /i "%APP_SOURCE_IMAGE%"=="INSTALLED" (
+  powershell -NoProfile -Command "Write-Host '  2. Build llama.cpp from source [already installed; rebuilds from source]' -ForegroundColor Green"
+) else (
+  powershell -NoProfile -Command "Write-Host '  2. Build llama.cpp from source [will build locally; supports LLAMA_CPP_REF]' -ForegroundColor Yellow"
+)
 echo   3. Exit without starting
+echo Selecting either option again is allowed. Compose rebuilds/recreates the selected service as needed.
 if exist .image-mode if /i "%IMAGE_MODE%"=="prebuilt" echo   Saved choice: 1 (prebuilt)
 if exist .image-mode if /i "%IMAGE_MODE%"=="source" echo   Saved choice: 2 (source build)
 if not exist .image-mode echo   Recommended first choice: 1 (prebuilt)
@@ -140,6 +127,12 @@ if not exist .image-mode set IMAGE_MODE=prebuilt
 if /i not "%IMAGE_MODE%"=="prebuilt" if /i not "%IMAGE_MODE%"=="source" set IMAGE_MODE=source
 :installModeReady
 echo   Install method selected: %IMAGE_MODE%
+if /i "%PROFILE%"=="cuda" if /i "%IMAGE_MODE%"=="prebuilt" if /i not "%APP_CUDA_COMPAT%"=="COMPATIBLE" (
+  echo ERROR: The prebuilt CUDA image needs NVIDIA driver 572.61 or newer on Windows.
+  echo Your reported driver is %GPU_DRIVER%. Update it or choose source mode with: start.bat --cuda --source
+  echo NVIDIA CUDA 12.8.1 release notes: https://docs.nvidia.com/cuda/archive/12.8.1/cuda-toolkit-release-notes/index.html
+  goto :failed
+)
 set COMPOSE=docker compose -f docker/docker-compose.yml
 if /i "%PROFILE%"=="cuda" set COMPOSE=%COMPOSE% -f docker/docker-compose.cuda.yml
 if /i "%IMAGE_MODE%"=="prebuilt" if /i "%PROFILE%"=="cpu" set COMPOSE=%COMPOSE% -f docker/docker-compose.prebuilt.yml
@@ -152,6 +145,8 @@ echo %IMAGE_MODE%>.image-mode
 echo Starting llama.cpp (%PROFILE%, %IMAGE_MODE% image). The first source build may take several minutes; prebuilt mode downloads the upstream image instead.
 %COMPOSE% up -d --build || (echo ERROR: Startup failed. Check Docker output, network access and free disk space.& goto :failed)
 echo %PROFILE%-%IMAGE_MODE%>.backend
+call :waitForReady
+if errorlevel 1 goto :failed
 echo Ready at http://localhost:8080. View logs with: %COMPOSE% logs -f llama
 echo Stop with stop.bat
 goto :finish
@@ -175,6 +170,90 @@ goto :finish
 :cancelled
 echo No llama.cpp container was started. Run start.bat again when you are ready.
 goto :finish
+:showDashboard
+set "APP_DOCKER_ENGINE=RUNNING"
+set "APP_DOCKER_COMPOSE=AVAILABLE"
+set "APP_GPU_STATUS=%GPU_STATUS%"
+set "APP_GPU_DETAILS=%GPU_NAMES%"
+if defined GPU_DRIVER set "APP_GPU_DETAILS=%APP_GPU_DETAILS%; driver %GPU_DRIVER%"
+set "APP_CUDA_STATUS=%CUDA_STATUS%"
+set "APP_CUDA_DETAILS=%CUDA_DETAILS%"
+set "APP_BACKEND=%PROFILE%"
+set "APP_BACKEND_DETAILS=%BACKEND_DETAILS%"
+set "APP_CUDA_COMPAT=UNKNOWN"
+set "APP_CUDA_COMPAT_DETAILS=Upstream prebuilt CUDA image uses CUDA 12.8.1"
+if /i "%PROFILE%"=="cuda" if defined GPU_DRIVER (
+  powershell -NoProfile -Command "if ([version]'%GPU_DRIVER%' -ge [version]'572.61') { exit 0 } else { exit 1 }" >nul 2>nul
+  if errorlevel 1 (set "APP_CUDA_COMPAT=INCOMPATIBLE"& set "APP_CUDA_COMPAT_DETAILS=Windows CUDA 12.8.1 needs driver 572.61 or newer") else (set "APP_CUDA_COMPAT=COMPATIBLE"& set "APP_CUDA_COMPAT_DETAILS=Driver %GPU_DRIVER% meets CUDA 12.8.1 minimum 572.61")
+)
+if /i not "%PROFILE%"=="cuda" (
+  set "APP_CUDA_COMPAT=NOT APPLICABLE"
+  set "APP_CUDA_COMPAT_DETAILS=CPU backend does not need an NVIDIA driver"
+)
+if /i "%PROFILE%"=="cuda" (
+  docker image inspect local/llama-cpp:cuda >nul 2>nul && set "APP_SOURCE_IMAGE=INSTALLED" || set "APP_SOURCE_IMAGE=NOT INSTALLED"
+  docker image inspect local/llama-cpp:cuda-prebuilt >nul 2>nul && set "APP_PREBUILT_IMAGE=INSTALLED" || set "APP_PREBUILT_IMAGE=NOT INSTALLED"
+) else (
+  docker image inspect local/llama-cpp:cpu >nul 2>nul && set "APP_SOURCE_IMAGE=INSTALLED" || set "APP_SOURCE_IMAGE=NOT INSTALLED"
+  docker image inspect local/llama-cpp:cpu-prebuilt >nul 2>nul && set "APP_PREBUILT_IMAGE=INSTALLED" || set "APP_PREBUILT_IMAGE=NOT INSTALLED"
+)
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\status.ps1"
+if errorlevel 1 (
+  echo.
+  echo Startup status: Docker Engine RUNNING, Compose AVAILABLE, GPU %GPU_STATUS%, CUDA %CUDA_STATUS%.
+  echo GPU: %GPU_NAMES%  Driver: %GPU_DRIVER%
+  echo Source image: %APP_SOURCE_IMAGE%  Prebuilt image: %APP_PREBUILT_IMAGE%
+)
+set STATUS_SHOWN=1
+exit /b 0
+:printGpuHelp
+echo.
+echo CUDA unavailable: %REASON%
+echo NVIDIA driver downloads: https://www.nvidia.com/en-us/drivers/
+echo Windows requires Docker Desktop with the WSL 2 backend.
+echo Docker Desktop GPU guidance: https://docs.docker.com/desktop/features/gpu/
+echo To enable WSL 2 GPU support:
+echo   1. Start Docker Desktop from the Windows Start menu.
+echo   2. Open Settings, then select General.
+echo   3. Select "Use WSL 2 based engine".
+echo   4. Select Apply ^& restart and wait for Docker Desktop to start.
+exit /b 0
+:waitForReady
+set /a WAIT_COUNT=0
+echo Waiting for llama-server to finish model download/loading and pass its health check (up to 10 minutes)...
+:waitForReadyLoop
+set "CONTAINER_ID="
+for /f %%I in ('%COMPOSE% ps -aq llama 2^>nul') do set "CONTAINER_ID=%%I"
+if defined CONTAINER_ID (
+  set "CONTAINER_STATE="
+  set "CONTAINER_HEALTH="
+  for /f %%S in ('docker inspect --format "{{.State.Status}}" !CONTAINER_ID! 2^>nul') do set "CONTAINER_STATE=%%S"
+  if /i "!CONTAINER_STATE!"=="exited" goto :waitForReadyFailed
+  if /i "!CONTAINER_STATE!"=="dead" goto :waitForReadyFailed
+  if /i "!CONTAINER_STATE!"=="running" (
+    for /f %%H in ('docker inspect --format "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}" !CONTAINER_ID! 2^>nul') do set "CONTAINER_HEALTH=%%H"
+    if /i "!CONTAINER_HEALTH!"=="healthy" exit /b 0
+  )
+)
+set /a WAIT_COUNT+=1
+if !WAIT_COUNT! GEQ 300 goto :waitForReadyTimeout
+set /a WAIT_REMAINDER=WAIT_COUNT %% 5
+if !WAIT_REMAINDER! EQU 0 set /a WAIT_SECONDS=WAIT_COUNT*2
+if !WAIT_REMAINDER! EQU 0 echo   Still starting (!WAIT_SECONDS! seconds)...
+timeout /t 2 /nobreak >nul
+goto :waitForReadyLoop
+:waitForReadyFailed
+echo.
+echo ERROR: The container stopped or failed its health check before llama-server was ready.
+goto :waitForReadyDiagnostics
+:waitForReadyTimeout
+echo.
+echo ERROR: llama-server did not pass its health check within 10 minutes.
+echo The model may still be downloading or loading. Recent status and logs:
+:waitForReadyDiagnostics
+%COMPOSE% ps -a
+%COMPOSE% logs --tail=100 llama
+exit /b 1
 :failed
 set RESULT=1
 :finish

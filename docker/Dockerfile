@@ -7,7 +7,7 @@ RUN git clone --depth 1 --branch "${LLAMA_CPP_REF}" https://github.com/ggml-org/
 RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=ON -DLLAMA_OPENSSL=ON && cmake --build build --config Release --target llama-server -j "$(nproc)"
 
 FROM ubuntu:24.04 AS cpu
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libgomp1 libcurl4 libssl3 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libgomp1 libcurl4 libssl3 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/build/bin/llama-server /usr/local/bin/llama-server
 COPY docker/launcher.sh /usr/local/bin/llama-launcher
 RUN chmod +x /usr/local/bin/llama-launcher && mkdir -p /models /cache/huggingface
@@ -24,7 +24,7 @@ RUN git clone --depth 1 --branch "${LLAMA_CPP_REF}" https://github.com/ggml-org/
 RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=ON -DLLAMA_OPENSSL=ON -DGGML_CUDA=ON && cmake --build build --config Release --target llama-server -j "$(nproc)"
 
 FROM nvidia/cuda:12.6.3-runtime-ubuntu22.04 AS cuda
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libcurl4 libssl3 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libcurl4 libssl3 && rm -rf /var/lib/apt/lists/*
 COPY --from=cuda-build /src/build/bin/llama-server /usr/local/bin/llama-server
 COPY docker/launcher.sh /usr/local/bin/llama-launcher
 RUN chmod +x /usr/local/bin/llama-launcher && mkdir -p /models /cache/huggingface

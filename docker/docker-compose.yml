@@ -9,6 +9,12 @@ services:
     image: local/llama-cpp:cpu
     container_name: llama-cpp
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     ports:
       - "${LLAMA_PORT:-8080}:8080"
     environment:
