@@ -5,8 +5,9 @@ Run the same `llama-server` project on Windows (Docker Desktop with Linux contai
 ## Repository layout
 
 - `docker/`: Dockerfile and CPU/CUDA Compose configurations.
+- `app/`: shared cross-platform Python manager.
 - `docker/launcher.sh`: container entrypoint.
-- `start.bat`, `start.sh`, `stop.bat`, and `stop.sh`: Windows and Linux launchers, kept at the project root for easy access.
+- `start.bat`, `start.sh`, `stop.bat`, and `stop.sh`: small Windows and Linux launchers, kept at the project root for easy access. They start the shared Python manager and handle its private `.venv` automatically.
 - `.env.example`: starting point for local settings; the launcher creates `.env` beside the project files.
 - `.image-mode`: saved choice between the upstream prebuilt image and a local source build.
 - `models/downloaded/`: models downloaded by llama.cpp through the tool.
@@ -15,6 +16,7 @@ Run the same `llama-server` project on Windows (Docker Desktop with Linux contai
 
 ## Requirements
 
+- Python 3.10 or later. The launch scripts create and use a project-local `.venv` automatically; users do not activate it manually. The manager currently uses only Python's standard library, so no additional Python packages need to be downloaded.
 - Docker Desktop for Windows with WSL 2 / Linux containers, or Docker Engine on Linux.
 - Docker Compose v2 (`docker compose`, not legacy `docker-compose`).
 - Internet access for the first image build or prebuilt image download, and Hugging Face downloads.
@@ -24,7 +26,7 @@ Run the same `llama-server` project on Windows (Docker Desktop with Linux contai
 ## Main menu and setup
 
 1. Extract the folder somewhere with adequate disk space.
-2. Double-click `start.bat` on Windows, or run `./start.sh` on Linux. If needed, run `chmod +x start.sh stop.sh` first. The launcher opens the same numbered manager menu on both platforms.
+2. Double-click `start.bat` on Windows, or run `./start.sh` on Linux. If needed, run `chmod +x start.sh stop.sh` first. Both launchers use the same Python manager and numbered menu.
 3. On startup, a Git checkout checks its configured `origin` for newer project commits. If updates are available, it shows the number of commits and latest change, then asks before updating. An update is applied only when it can safely fast-forward without overwriting local changes; the launcher restarts with the updated files. Choosing No, a network failure, or a ZIP download continues with the current version. ZIP downloads show the project page for manual updates.
 4. **SERVICE AND ACCESS** contains **1. Start service / show its address**, **2. Stop service**, **3. Restart service**, and **4. Show status and connection instructions**. Restart reboots the existing container in place, keeping its configuration and persistent model files. If the container is stopped, choose 1 to start it. The launcher reuses the installed container and image, waits for health, then shows the address. Stop preserves the container, installation, and model files so the next start does not need a rebuild.
 5. **INSTALLATION** contains **5. Install or reinstall llama.cpp** and **6. Uninstall llama.cpp**. Reinstall opens the GPU and image choices. Uninstall removes the service container and project images after confirmation, while keeping `.env` and all files under `models/`.

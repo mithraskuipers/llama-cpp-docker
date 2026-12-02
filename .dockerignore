@@ -1,4 +1,6 @@
 .git
+.venv
+app
 .env
 .backend
 .image-mode

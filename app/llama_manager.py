@@ -1,0 +1,1169 @@
+#!/usr/bin/env python3
+"""Cross-platform command-line manager for the llama.cpp Docker service."""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import json
+import os
+import queue
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import threading
+from getpass import getpass
+from pathlib import Path
+from typing import Any
+
+
+ROOT = Path(__file__).resolve().parent.parent
+ENV_FILE = ROOT / ".env"
+IMAGE_TAGS = {
+    "cpu-source": "local/llama-cpp:cpu",
+    "cuda-source": "local/llama-cpp:cuda",
+    "cpu-prebuilt": "local/llama-cpp:cpu-prebuilt",
+    "cuda-prebuilt": "local/llama-cpp:cuda-prebuilt",
+}
+SUGGESTIONS = [
+    ("DeepSeek R1 Distill Qwen 1.5B Abliterated, text, Q4_K_M", "mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF:Q4_K_M", 1_200_000_000),
+    ("Huihui Qwen3 VL 8B Abliterated, image + text, Q4_K_M", "noctrex/Huihui-Qwen3-VL-8B-Instruct-abliterated-GGUF:Q4_K_M", 5_800_000_000),
+]
+
+
+class Manager:
+    def __init__(self) -> None:
+        self.windows = os.name == "nt"
+        self.color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+        self.colors = {"cyan": "\033[36m", "green": "\033[32m", "yellow": "\033[33m", "red": "\033[31m", "gray": "\033[90m", "reset": "\033[0m"}
+        if self.windows and self.color:
+            os.system("")  # Enable ANSI colors in modern Windows terminals.
+        self.cli_args: tuple[str | None, str | None] | None = None
+        self.gpu_cache: tuple[list[dict[str, str]], str] | None = None
+
+    def paint(self, value: str, color: str) -> str:
+        return f"{self.colors[color]}{value}{self.colors['reset']}" if self.color else value
+
+    def say(self, value: str = "", color: str | None = None) -> None:
+        print(self.paint(value, color) if color else value)
+
+    def ask(self, prompt: str, default: str = "") -> str:
+        try:
+            answer = input(prompt).strip()
+        except EOFError:
+            return default
+        return answer if answer else default
+
+    @staticmethod
+    def read_key() -> str:
+        if not sys.stdin.isatty():
+            return ""
+        if os.name == "nt":
+            import msvcrt  # type: ignore[import-not-found]
+            return msvcrt.getwch() if msvcrt.kbhit() else ""
+        import select
+        import termios
+        import tty
+        descriptor = sys.stdin.fileno()
+        previous = termios.tcgetattr(descriptor)
+        try:
+            tty.setcbreak(descriptor)
+            ready, _, _ = select.select([descriptor], [], [], 0)
+            return sys.stdin.read(1) if ready else ""
+        finally:
+            termios.tcsetattr(descriptor, termios.TCSADRAIN, previous)
+
+    def run(self, args: list[str], *, capture: bool = False, quiet: bool = False, timeout: int | None = None) -> subprocess.CompletedProcess[str]:
+        try:
+            return subprocess.run(
+                args,
+                cwd=ROOT,
+                text=True,
+                stdout=subprocess.PIPE if capture or quiet else None,
+                stderr=subprocess.STDOUT if capture else (subprocess.DEVNULL if quiet else None),
+                timeout=timeout,
+                check=False,
+            )
+        except FileNotFoundError:
+            return subprocess.CompletedProcess(args, 127, "Command not found: " + args[0] if capture else "", "")
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(args, 124, "Command timed out" if capture else "", "")
+
+    def docker(self, *args: str, capture: bool = True, quiet: bool = False) -> subprocess.CompletedProcess[str]:
+        return self.run(["docker", *args], capture=capture, quiet=quiet)
+
+    @staticmethod
+    def parse_env_value(raw: str) -> str:
+        value = raw.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        return value
+
+    def env(self) -> dict[str, str]:
+        values: dict[str, str] = {}
+        if ENV_FILE.exists():
+            for line in ENV_FILE.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+                match = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$", line)
+                if match and not match.group(1).startswith("#"):
+                    values[match.group(1)] = self.parse_env_value(match.group(2).split(" #", 1)[0])
+        return values
+
+    def set_env(self, updates: dict[str, str]) -> None:
+        self.ensure_env()
+        lines = ENV_FILE.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+        pending = dict(updates)
+        output: list[str] = []
+        for line in lines:
+            match = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=", line)
+            if match and match.group(1) in pending:
+                name = match.group(1)
+                output.append(f"{name}={pending.pop(name)}")
+            else:
+                output.append(line)
+        output.extend(f"{name}={value}" for name, value in pending.items())
+        ENV_FILE.write_text("\n".join(output) + "\n", encoding="utf-8")
+
+    def ensure_env(self) -> None:
+        if not ENV_FILE.exists():
+            example = ROOT / ".env.example"
+            if not example.exists():
+                raise RuntimeError(".env.example is missing from this project folder.")
+            shutil.copyfile(example, ENV_FILE)
+
+    def ensure_model_dirs(self) -> None:
+        for path in (ROOT / "models/manual", ROOT / "models/downloaded/llama.cpp", ROOT / "models/downloaded/huggingface"):
+            path.mkdir(parents=True, exist_ok=True)
+
+    def inspect(self) -> dict[str, Any] | None:
+        result = self.docker("inspect", "llama-cpp")
+        if result.returncode:
+            return None
+        try:
+            data = json.loads(result.stdout)
+            return data[0] if data else None
+        except (json.JSONDecodeError, TypeError):
+            return None
+
+    def installed_images(self) -> list[str]:
+        return [tag for tag in IMAGE_TAGS.values() if self.docker("image", "inspect", tag, quiet=True).returncode == 0]
+
+    def image_for(self, profile: str, mode: str) -> str:
+        return IMAGE_TAGS[f"{profile}-{mode}"]
+
+    def backend(self, container: dict[str, Any] | None = None) -> tuple[str, str]:
+        image = ((container or {}).get("Config") or {}).get("Image", "")
+        for key, tag in IMAGE_TAGS.items():
+            if image == tag:
+                profile, mode = key.split("-", 1)
+                return profile, mode
+        saved = (ROOT / ".backend").read_text(encoding="utf-8", errors="ignore").strip() if (ROOT / ".backend").exists() else ""
+        if saved in IMAGE_TAGS:
+            return tuple(saved.split("-", 1))  # type: ignore[return-value]
+        if saved in ("cpu", "cuda"):
+            return saved, "source"
+        mode = "prebuilt"
+        mode_file = ROOT / ".image-mode"
+        if mode_file.exists() and mode_file.read_text(encoding="utf-8", errors="ignore").strip() == "source":
+            mode = "source"
+        for profile in ("cuda", "cpu"):
+            if self.docker("image", "inspect", self.image_for(profile, mode), quiet=True).returncode == 0:
+                return profile, mode
+        for profile in ("cuda", "cpu"):
+            for fallback_mode in ("prebuilt", "source"):
+                if self.docker("image", "inspect", self.image_for(profile, fallback_mode), quiet=True).returncode == 0:
+                    return profile, fallback_mode
+        return "cpu", mode
+
+    def container_port(self, container: dict[str, Any] | None = None) -> str:
+        ports = (((container or self.inspect() or {}).get("NetworkSettings") or {}).get("Ports") or {}).get("8080/tcp") or []
+        return str(ports[0].get("HostPort", "")) if ports else ""
+
+    def docker_ready(self) -> bool:
+        if shutil.which("docker") is None:
+            self.say("Docker CLI is not installed. Install Docker Desktop (Windows) or Docker Engine (Linux).", "red")
+            return False
+        if self.docker("info", quiet=True).returncode:
+            self.say("Docker Engine is unavailable. Start Docker Desktop or Docker Engine, then try again.", "red")
+            return False
+        if self.docker("compose", "version", quiet=True).returncode:
+            self.say("Docker Compose v2 is unavailable. Update Docker Desktop or install the Compose plugin.", "red")
+            return False
+        return True
+
+    def nvidia(self, *, check_docker: bool = True) -> tuple[list[dict[str, str]], str]:
+        if check_docker and self.gpu_cache is not None:
+            return self.gpu_cache
+        result = self.run(["nvidia-smi", "--query-gpu=name,driver_version,memory.total,memory.free", "--format=csv,noheader,nounits"], capture=True, quiet=True)
+        gpus: list[dict[str, str]] = []
+        if result.returncode == 0:
+            for line in result.stdout.splitlines():
+                parts = [part.strip() for part in line.split(",")]
+                if len(parts) >= 4:
+                    gpus.append({"name": parts[0], "driver": parts[1], "total": parts[2], "free": parts[3]})
+        if not gpus:
+            found = ([], "nvidia-smi not available")
+            if check_docker:
+                self.gpu_cache = found
+            return found
+        if not check_docker:
+            return gpus, "not checked"
+        self.say("Checking Docker GPU access. The first check may download an NVIDIA test image...", "gray")
+        test = self.docker("run", "--rm", "--pull=missing", "--gpus", "all", "nvidia/cuda:12.6.3-base-ubuntu22.04", "nvidia-smi", "-L", capture=True)
+        found = (gpus, "available" if test.returncode == 0 else "unavailable")
+        self.gpu_cache = found
+        return found
+
+    def dashboard(self, profile: str) -> None:
+        container = self.inspect()
+        images = self.installed_images()
+        gpus, gpu_access = self.nvidia()
+        env = self.env()
+        state = (container or {}).get("State", {})
+        health = (state.get("Health") or {}).get("Status", "not available")
+        rows = [
+            ("Docker Engine", "RUNNING", "daemon connection"),
+            ("Docker Compose v2", "AVAILABLE", "Compose plugin"),
+            ("NVIDIA GPU", "DETECTED" if gpus else "NOT DETECTED", "; ".join(f"{g['name']} (driver {g['driver']})" for g in gpus) or "CPU mode remains available"),
+            ("Docker GPU access", gpu_access.upper(), "CUDA test container"),
+            ("llama.cpp service", str(state.get("Status", "NOT INSTALLED")).upper(), f"health: {health}"),
+            ("Backend selected", profile, "GPU passthrough available" if gpu_access == "available" else "CPU fallback or selected"),
+            ("Source image", "INSTALLED" if self.image_for(profile, "source") in images else "NOT INSTALLED", self.image_for(profile, "source")),
+            ("Prebuilt image", "INSTALLED" if self.image_for(profile, "prebuilt") in images else "NOT INSTALLED", self.image_for(profile, "prebuilt")),
+        ]
+        if profile == "cuda" and gpus:
+            driver = next((gpu.get("driver", "") for gpu in gpus), "")
+            numbers = tuple(int(part) for part in re.findall(r"\d+", driver)[:2])
+            compatibility = "COMPATIBLE" if numbers >= (572, 61) else "OLDER DRIVER" if numbers else "UNKNOWN"
+            rows.append(("Prebuilt CUDA driver", compatibility, f"Detected {driver or 'driver version unavailable'}; 572.61 or newer recommended"))
+        self.say("\nSTARTUP STATUS", "cyan")
+        self.say("+----------------------+----------------+--------------------------------------------------+")
+        self.say("| Check                | Status         | Details                                          |")
+        self.say("+----------------------+----------------+--------------------------------------------------+")
+        for label, status, details in rows:
+            color = "green" if status in ("RUNNING", "AVAILABLE", "DETECTED", "INSTALLED") else "yellow" if status in ("STARTING", "NOT INSTALLED") else "red"
+            colored_status = self.paint(status, color) + (" " * max(0, 16 - len(status)))
+            self.say(f"| {label:<20} | {colored_status} | {details[:48]:<48} |")
+        self.say("+----------------------+----------------+--------------------------------------------------+\n")
+        for index, gpu in enumerate(gpus):
+            self.say(f"GPU {index}: {gpu['name']} (driver {gpu['driver']})", "green")
+        if gpus and gpu_access != "available":
+            self.say("Windows: In Docker Desktop, open Settings > General, enable 'Use WSL 2 based engine', then Apply & restart.", "yellow")
+            self.say("Linux: install NVIDIA Container Toolkit and configure the Docker runtime.", "yellow")
+
+    def compose(self, profile: str, mode: str) -> list[str]:
+        files = ["docker/docker-compose.yml"]
+        if profile == "cuda":
+            files.append("docker/docker-compose.cuda.yml")
+        if mode == "prebuilt":
+            files.append(f"docker/docker-compose.prebuilt{'.cuda' if profile == 'cuda' else ''}.yml")
+        args = ["docker", "compose", "--env-file", ".env"]
+        for file in files:
+            args.extend(("-f", file))
+        return args
+
+    def port_in_use(self, port: int) -> bool:
+        for container in self.docker("ps", "--filter", f"publish={port}", "--format", "{{.Names}}").stdout.splitlines():
+            if container.strip() and container.strip() != "llama-cpp":
+                return True
+        try:
+            with socket.socket() as sock:
+                sock.settimeout(0.25)
+                return sock.connect_ex(("127.0.0.1", port)) == 0
+        except OSError:
+            return False
+
+    def prepare_legacy_cache(self) -> None:
+        self.ensure_model_dirs()
+        running = self.inspect()
+        if running and (running.get("State") or {}).get("Running") and any((ROOT / path).exists() for path in ("cache/llama.cpp", "cache/huggingface")):
+            self.say("Stopping llama.cpp briefly to organize existing downloads under ./models...")
+            self.docker("stop", "--time", "10", "llama-cpp", capture=False)
+        for source, target in ((ROOT / "cache/llama.cpp", ROOT / "models/downloaded/llama.cpp"), (ROOT / "cache/huggingface", ROOT / "models/downloaded/huggingface")):
+            if not source.exists():
+                continue
+            target.mkdir(parents=True, exist_ok=True)
+            for item in source.iterdir():
+                destination = target / item.name
+                if not destination.exists():
+                    shutil.move(str(item), str(destination))
+                elif item.is_dir() and destination.is_dir():
+                    shutil.copytree(item, destination, dirs_exist_ok=True)
+                    shutil.rmtree(item)
+                elif item.is_file() and destination.is_file() and item.stat().st_size == destination.stat().st_size:
+                    item.unlink()
+                else:
+                    self.say(f"Kept conflicting legacy cache item at {item}.", "yellow")
+            try:
+                source.rmdir()
+            except OSError:
+                pass
+
+    def start_compose(self, profile: str, mode: str, *, build: bool) -> bool:
+        self.prepare_legacy_cache()
+        env = self.env()
+        try:
+            preferred = int(os.environ.get("LLAMA_PORT") or env.get("LLAMA_PORT") or "8080")
+        except ValueError:
+            self.say("LLAMA_PORT must be a number from 1 to 65535.", "red")
+            return False
+        if not 1 <= preferred <= 65535:
+            self.say("LLAMA_PORT must be a number from 1 to 65535.", "red")
+            return False
+        command = self.compose(profile, mode)
+        port_overridden = bool(os.environ.get("LLAMA_PORT"))
+        router = self.env().get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on")
+        for offset in range(25):
+            port = (preferred - 1 + offset) % 65535 + 1
+            if self.port_in_use(port):
+                self.say(f"Port {port} is already in use. Trying {port + 1 if port < 65535 else 1}...", "yellow")
+                continue
+            os.environ["LLAMA_PORT"] = str(port)
+            if router:
+                os.environ["LLAMA_ROUTER_MODE"] = "true"
+                os.environ["LLAMA_MODEL"] = ""
+                os.environ["LLAMA_ARG_HF_FILE"] = ""
+            self.say(f"Starting llama.cpp on host port {port}...", "cyan")
+            args = [*command, "up", "-d", "--force-recreate"]
+            args.append("--build" if build else "--no-build")
+            result = self.run(args, capture=True)
+            if result.stdout:
+                print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
+            if result.returncode == 0:
+                actual = self.container_port()
+                if not actual.isdigit():
+                    self.say("Docker started the container but did not publish container port 8080 to the host.", "red")
+                    self.say("The service cannot be reached from Windows, Linux, or WSL. Review the resolved Compose port mapping.", "yellow")
+                    return False
+                if port != preferred:
+                    if port_overridden:
+                        self.say(f"Using host port {port} for this start.", "yellow")
+                    else:
+                        self.set_env({"LLAMA_PORT": str(port)})
+                        self.say(f"Port {port} saved in .env for future starts.", "green")
+                profile_mode = f"{profile}-{mode}"
+                (ROOT / ".backend").write_text(profile_mode + "\n", encoding="utf-8")
+                (ROOT / ".image-mode").write_text(mode + "\n", encoding="utf-8")
+                return True
+            output = result.stdout or ""
+            if re.search(r"port is already allocated|address already in use|ports are not available|failed to bind host port|only one usage of each socket address", output, re.I):
+                self.say(f"Docker could not bind port {port}. Trying another port...", "yellow")
+                continue
+            self.say(f"Docker Compose could not start llama.cpp on port {port} (exit code {result.returncode}).", "red")
+            return False
+        self.say(f"Could not find an available host port after 25 attempts starting at {preferred}.", "red")
+        return False
+
+    def model_cached(self, model: str) -> bool:
+        if model.lower().endswith(".gguf"):
+            relative = model.removeprefix("/models/").removeprefix("models/")
+            return (ROOT / "models" / relative).is_file()
+        repo = model.split(":", 1)[0]
+        cache_key = "models--" + repo.replace("/", "--")
+        roots = [ROOT / "models/downloaded/huggingface/hub" / cache_key, ROOT / "cache/huggingface/hub" / cache_key]
+        if any(path.exists() and any(path.rglob("*.gguf")) for path in roots):
+            return True
+        prefix = repo.replace("/", "_") + "_"
+        return any((ROOT / path).exists() and any((ROOT / path).glob(prefix + "*.gguf")) for path in ("models/downloaded/llama.cpp", "cache/llama.cpp"))
+
+    def local_models(self) -> list[Path]:
+        paths = list((ROOT / "models/manual").rglob("*.gguf")) if (ROOT / "models/manual").exists() else []
+        paths += list((ROOT / "models").glob("*.gguf"))
+        return sorted((p for p in paths if not p.name.lower().startswith("mmproj")), key=lambda p: str(p).lower())
+
+    def hf_variants(self, repo: str) -> list[dict[str, Any]]:
+        url = f"https://huggingface.co/api/models/{repo}/tree/main?recursive=true&expand=true"
+        request = urllib.request.Request(url)
+        token = self.env().get("HF_TOKEN", "")
+        if token:
+            request.add_header("Authorization", f"Bearer {token}")
+        with urllib.request.urlopen(request, timeout=30) as response:
+            entries = json.load(response)
+        files = {str(item.get("path", "")): int(item.get("size") or 0) for item in entries if isinstance(item, dict) and item.get("path")}
+        result = []
+        for path, size in files.items():
+            parts = path.split("/")
+            low = path.lower()
+            if not low.endswith(".gguf") or "mmproj" in low or any(re.match(r"(?i)^(maya|strata|unsloth|patch.*)$", part) for part in parts[:-1]):
+                continue
+            shard = re.search(r"-(\d{5})-of-(\d{5})\.gguf$", path, re.I)
+            if shard:
+                if shard.group(1) != "00001":
+                    continue
+                stem, count = path[: -len(shard.group(0))], int(shard.group(2))
+                prefix = re.compile(re.escape(stem) + rf"-\d{{5}}-of-{count:05d}\.gguf$", re.I)
+                siblings = [(name, amount) for name, amount in files.items() if prefix.fullmatch(name)]
+                if len(siblings) != count:
+                    continue
+                size = sum(amount for _, amount in siblings)
+                name = Path(stem).name
+                if repo.lower() == "huihui-ai/huihui-deepseek-v4.1-flash-1017-abliterated-gguf":
+                    name = parts[0]
+                count_label = count
+            else:
+                name, count_label = Path(path).stem, 1
+            result.append({"name": name, "path": path, "size": size, "parts": count_label})
+        result.sort(key=lambda row: (0 if row["name"] == "UD-IQ1_S" else 1 if row["name"] == "UD-IQ1_M" else 2, row["name"].lower()))
+        return result[:80]
+
+    @staticmethod
+    def format_size(size: int) -> str:
+        if size >= 1024**3:
+            return f"{size / 1024**3:.1f} GB"
+        if size >= 1024**2:
+            return f"{size / 1024**2:.0f} MB"
+        return "unknown size" if size == 0 else f"{size / 1024:.0f} KB"
+
+    def choose_variant(self, repo: str) -> tuple[str, str] | None:
+        self.say(f"\nAvailable standalone GGUF variants for {repo}", "cyan")
+        try:
+            variants = self.hf_variants(repo)
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
+            self.say(f"Could not load the Hugging Face file list: {exc}", "yellow")
+            tag = self.ask("Enter a quantization tag (for example Q4_K_M), or leave blank to cancel: ")
+            return (":" + tag.lstrip(":"), "") if tag else None
+        if not variants:
+            self.say("No complete standalone GGUF files were found. Patch files and auxiliary projectors are excluded.", "yellow")
+            return None
+        self.say(f"  {'No.':>3}  {'MODEL VARIANT':<42} {'DOWNLOAD SIZE':>13} {'FILES':>8}", "cyan")
+        self.say(f"  {'---':>3}  {'-'*42} {'-'*13} {'-'*8}", "gray")
+        for index, row in enumerate(variants, 1):
+            count = f"{row['parts']} parts" if row["parts"] > 1 else "1 file"
+            self.say(f"  {index:3}. {row['name'][:42]:<42} {self.format_size(row['size']):>13} {count:>8}")
+        if repo.lower() == "huihui-ai/huihui-deepseek-v4.1-flash-1017-abliterated-gguf":
+            self.say("These quantizations belong to the same very large model, not different parameter sizes.", "yellow")
+        answer = self.ask("Choose a model number, enter a quantization tag, or 0 to cancel: ")
+        if answer == "0" or not answer:
+            return None
+        if answer.isdigit() and 1 <= int(answer) <= len(variants):
+            selected = variants[int(answer) - 1]
+            self.say(f"Selected {selected['name']}, {self.format_size(selected['size'])} total.", "green")
+            return "", selected["path"]
+        if re.fullmatch(r"[A-Za-z0-9_.-]+", answer):
+            return ":" + answer.lstrip(":"), ""
+        self.say("Enter a listed number or a quantization tag such as Q4_K_M.", "yellow")
+        return None
+
+    def choose_model(self, *, router: bool = False) -> str | None:
+        self.ensure_env()
+        env = self.env()
+        configured = env.get("LLAMA_MODEL", "")
+        local = self.local_models()
+        self.ensure_model_dirs()
+        self.say("\nMODEL SETUP", "cyan")
+        self.say("Model files can take significant time and disk space to download.", "yellow")
+        self.say("Downloaded models: ./models/downloaded | Your own GGUF files: ./models/manual")
+        if router:
+            self.say("Router mode stays enabled. The selected model will download into its cache and become available automatically.", "cyan")
+        for index, (label, model, size) in enumerate(SUGGESTIONS, 1):
+            cache = "cached locally" if self.model_cached(model) else f"download required, about {self.format_size(size)}"
+            self.say(f"  {index}. {label} [{cache}]\n     {model}")
+        options: list[tuple[str, str]] = [("1", "Use suggested DeepSeek text model"), ("2", "Use suggested Qwen vision model")]
+        if configured:
+            cache = "cached locally" if self.model_cached(configured) else "selecting it downloads model files"
+            self.say(f"Configured model: {configured} [{cache}]")
+            options.append((str(len(options) + 1), "Use currently configured model"))
+        custom = str(len(options) + 1); options.append((custom, "Enter a different Hugging Face model"))
+        local_choice = str(len(options) + 1); options.append((local_choice, f"Use a local GGUF file [{len(local)} found]"))
+        defer = str(len(options) + 1); options.append((defer, "Defer setup and exit without starting"))
+        for number, label in options:
+            self.say(f"  {number}. {label}")
+        default = "3" if configured and self.model_cached(configured) else ("1" if self.model_cached(SUGGESTIONS[0][1]) else defer)
+        choice = self.ask(f"Choose [1-{defer}] (default {default}): ", default)
+        hf_file = ""
+        if choice == "1":
+            model = SUGGESTIONS[0][1]
+        elif choice == "2":
+            model = SUGGESTIONS[1][1]
+        elif configured and choice == "3":
+            model = configured
+        elif choice == custom:
+            model = self.ask("Hugging Face model (user/model or user/model:quantization): ")
+            if not re.fullmatch(r"[^/\s]+/[^/\s]+(?::[^/\s]+)?", model):
+                self.say("Enter a model in the form user/model or user/model:quantization.", "yellow")
+                return None
+            if router and ":" not in model:
+                tag = self.ask("Quantization tag [Q4_K_M]: ", "Q4_K_M")
+                model += ":" + tag.lstrip(":")
+            elif ":" not in model:
+                variant = self.choose_variant(model)
+                if not variant:
+                    return None
+                tag, hf_file = variant
+                model += tag
+        elif choice == local_choice:
+            if not local:
+                self.say("No local GGUF files found. Add one under ./models/manual first.", "yellow")
+                return None
+            for index, path in enumerate(local, 1):
+                self.say(f"  {index}. {path.relative_to(ROOT).as_posix()}")
+            selected = self.ask("Select a local model number: ")
+            if not selected.isdigit() or not 1 <= int(selected) <= len(local):
+                self.say("That model number is not in the list.", "yellow")
+                return None
+            model = local[int(selected) - 1].relative_to(ROOT).as_posix()
+            hf_file = ""
+        elif choice == defer:
+            self.say("Model setup deferred. No model was downloaded and no service was started.", "yellow")
+            return None
+        else:
+            self.say(f"Choose a number from 1 to {defer}.", "yellow")
+            return None
+        if router:
+            self.set_env({"LLAMA_ROUTER_MODE": "true", "LLAMA_ARG_HF_FILE": ""})
+        elif configured and choice == "3":
+            hf_file = env.get("LLAMA_ARG_HF_FILE", "")
+        self.set_env({"LLAMA_MODEL": model, "LLAMA_ARG_HF_FILE": hf_file})
+        self.say(f"Selected model: {model}", "green")
+        if not self.model_cached(model):
+            self.say("Model files will download during the first server start.", "yellow")
+        return model
+
+    def wait_ready(self, *, max_seconds: int = 600) -> bool:
+        self.say("\n[ STARTING ]", "yellow")
+        self.say("Waiting for llama.cpp to load. Press X to cancel and stop the service.")
+        container = self.inspect()
+        container_id = str((container or {}).get("Id", "llama-cpp"))
+        started = time.monotonic()
+        next_report = started + 10
+        while time.monotonic() - started < max_seconds:
+            container = self.inspect()
+            state = (container or {}).get("State", {})
+            status = state.get("Status", "missing")
+            health = (state.get("Health") or {}).get("Status", "starting")
+            if status in ("exited", "dead", "restarting"):
+                self.say("\nThe llama.cpp container stopped before becoming ready. Recent output:", "red")
+                self.docker("logs", "--tail=100", "llama-cpp", capture=False)
+                return False
+            if status == "running" and health == "healthy":
+                self.say("\nLLAMA.CPP IS READY", "green")
+                port = self.container_port(container) or self.env().get("LLAMA_PORT", "8080")
+                self.say(f"Service: running and healthy\nAddress: http://localhost:{port}\nAPI: http://localhost:{port}/v1\nModels: http://localhost:{port}/v1/models\nLogs: docker logs -f llama-cpp\nStop: stop.bat / ./stop.sh", "green")
+                return True
+            now = time.monotonic()
+            if now >= next_report:
+                elapsed = int(now - started)
+                self.say(f"\nStill starting after {elapsed}s. Container: {status}; health: {health}.", "yellow")
+                output = self.docker("logs", "--since", "10s", "--tail=30", container_id).stdout.strip()
+                if output:
+                    self.say("SERVER ACTIVITY", "cyan")
+                    print(output)
+                progress = self.docker("exec", container_id, "curl", "-fsSN", "--max-time", "1", "http://127.0.0.1:8080/models/sse").stdout
+                event = next((line for line in reversed(progress.splitlines()) if '"event":"download_progress"' in line.replace(" ", "")), "")
+                if event:
+                    try:
+                        payload = json.loads(event[event.find("{"):])
+                        counters = payload.get("data", {}).get("progress", payload.get("progress", {})) if isinstance(payload.get("data", {}), dict) else payload.get("data", [])
+                        if isinstance(counters, dict):
+                            counters = list(counters.values())
+                        done = sum(int(item.get("done", 0)) for item in counters if isinstance(item, dict))
+                        total = sum(int(item.get("total", 0)) for item in counters if isinstance(item, dict))
+                        if total > 0:
+                            percent = min(100, done * 100 // total)
+                            filled = percent * 24 // 100
+                            self.say(f"MODEL DOWNLOAD  [{'#' * filled}{'.' * (24 - filled)}] {percent}% ({self.format_size(done)} / {self.format_size(total)})", "cyan")
+                    except (ValueError, TypeError, json.JSONDecodeError):
+                        pass
+                next_report = now + 10
+            cancel = self.read_key().lower() == "x"
+            if not sys.stdin.isatty():
+                time.sleep(2)
+            else:
+                time.sleep(0.1)
+            if cancel:
+                self.say("Cancelling startup and stopping the service. Downloaded files remain in ./models/downloaded.", "yellow")
+                self.docker("stop", "--time", "10", "llama-cpp", capture=False)
+                return False
+        self.say("Startup timed out. The container may still be loading. Recent output:", "red")
+        self.docker("ps", "-a", capture=False)
+        self.docker("logs", "--tail=100", "llama-cpp", capture=False)
+        return False
+
+    def choose_install(self, profile: str | None = None, mode: str | None = None) -> tuple[str, str] | None:
+        self.ensure_env()
+        if profile is None:
+            gpus, gpu_access = self.nvidia()
+            if gpus and gpu_access == "available":
+                profile = "cuda"
+            elif gpus:
+                self.say("NVIDIA GPU detected, but Docker cannot access it.", "yellow")
+                if self.windows:
+                    self.say("Docker Desktop: Settings > General > Use WSL 2 based engine > Apply & restart.", "yellow")
+                else:
+                    self.say("Linux: install NVIDIA Container Toolkit, configure Docker, then restart Docker Engine.", "yellow")
+                    self.say("Guide: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html", "cyan")
+                if self.ask("Continue with CPU mode? [Y/n] ", "Y").lower() in ("n", "no"):
+                    return None
+                profile = "cpu"
+            else:
+                self.say("No NVIDIA GPU was detected. CPU mode will be used.", "yellow")
+                profile = "cpu"
+        elif profile == "cuda":
+            gpus, gpu_access = self.nvidia()
+            if not gpus or gpu_access != "available":
+                self.say("CUDA was requested, but Docker cannot access an NVIDIA GPU.", "red")
+                if gpus and self.windows:
+                    self.say("Docker Desktop: Settings > General > Use WSL 2 based engine > Apply & restart.", "yellow")
+                elif gpus:
+                    self.say("Linux: install NVIDIA Container Toolkit, configure Docker, then restart Docker Engine.", "yellow")
+                    self.say("Guide: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html", "cyan")
+                return None
+        if mode is None:
+            images = self.installed_images()
+            preferred = (ROOT / ".image-mode").read_text(encoding="utf-8", errors="ignore").strip() if (ROOT / ".image-mode").exists() else "prebuilt"
+            self.say("\nHow would you like to install llama.cpp?", "cyan")
+            for number, item in (("1", "prebuilt"), ("2", "source")):
+                status = "already installed" if self.image_for(profile, item) in images else "will download/build"
+                self.say(f"  {number}. {'Official prebuilt image' if item == 'prebuilt' else 'Build from source'} [{status}]" + (" (saved choice)" if preferred == item else ""))
+            self.say("  3. Cancel and return to the menu")
+            choice = self.ask("Choose [1/2/3]: ", "1" if preferred == "prebuilt" else "2")
+            if choice == "1": mode = "prebuilt"
+            elif choice == "2": mode = "source"
+            else: return None
+        if profile == "cuda" and mode == "prebuilt":
+            gpus, _ = self.nvidia(check_docker=False)
+            driver = next((gpu.get("driver", "") for gpu in gpus if gpu.get("driver")), "")
+            numbers = tuple(int(part) for part in re.findall(r"\d+", driver)[:2])
+            if numbers and numbers < (572, 61):
+                self.say(f"The prebuilt CUDA image needs NVIDIA driver 572.61 or newer. Detected: {driver}.", "red")
+                self.say("The source-built CUDA image uses CUDA 12.6 and may work with this driver.", "yellow")
+                if self.ask("Switch to the source build? [Y/n] ", "Y").lower() in ("n", "no"):
+                    return None
+                mode = "source"
+        self.dashboard(profile)
+        return profile, mode
+
+    def install(self, profile: str | None = None, mode: str | None = None) -> bool:
+        chosen = self.choose_install(profile, mode, require_cuda=profile == "cuda")
+        if not chosen:
+            return False
+        profile, mode = chosen
+        model = self.choose_model(router=self.env().get("LLAMA_ROUTER_MODE", "false").lower() == "true")
+        if not model and not (self.env().get("LLAMA_ROUTER_MODE", "false").lower() == "true" and self.env().get("LLAMA_MODEL")):
+            return False
+        if not self.start_compose(profile, mode, build=True):
+            return False
+        if not self.wait_ready():
+            return False
+        if self.env().get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on"):
+            return self.download_router_model(model)
+        return True
+
+    def start_service(self, *, restart: bool = False, force: bool = False) -> bool:
+        self.ensure_env()
+        container = self.inspect()
+        state = (container or {}).get("State", {})
+        if container and state.get("Status") == "running" and self.container_port(container) and not force and not restart:
+            self.show_status()
+            return True
+        profile, mode = self.backend(container)
+        expected = self.image_for(profile, mode)
+        if self.docker("image", "inspect", expected, quiet=True).returncode:
+            if self.installed_images():
+                self.say(f"The selected image {expected} is not installed. Choose option 5 to install it.", "yellow")
+                return False
+            self.say("llama.cpp is not installed yet. Choose option 5 to install it.", "yellow")
+            return False
+        env = self.env()
+        router = env.get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on")
+        if not router and not env.get("LLAMA_MODEL"):
+            model = self.choose_model()
+            if not model:
+                return False
+            force = True
+        if restart and container and self.container_port(container) and not force:
+            self.say("Restarting the existing container; model files remain in ./models/downloaded.")
+            result = self.docker("restart", "--time", "10", "llama-cpp")
+            if result.returncode == 0:
+                return self.wait_ready()
+        elif container and state.get("Status") in ("exited", "created") and self.container_port(container) and not force:
+            result = self.docker("start", "llama-cpp")
+            if result.returncode == 0:
+                return self.wait_ready()
+        if not self.start_compose(profile, mode, build=False):
+            return False
+        return self.wait_ready()
+
+    def stop_service(self) -> bool:
+        container = self.inspect()
+        if not container:
+            self.say("llama.cpp is not installed; nothing to stop.", "yellow")
+            return True
+        if not (container.get("State") or {}).get("Running"):
+            self.say("llama.cpp is already stopped. Its container and image are preserved.", "yellow")
+            return True
+        result = self.docker("stop", "--time", "10", "llama-cpp", capture=False)
+        if result.returncode:
+            self.say("Could not stop llama.cpp. Check Docker output.", "red")
+            return False
+        self.say("llama.cpp stopped. Models and image are preserved.", "green")
+        return True
+
+    def show_status(self) -> None:
+        container = self.inspect()
+        if not container:
+            self.say("llama.cpp is not installed. Choose option 5 to install it.", "yellow")
+        else:
+            state = container.get("State", {})
+            health = (state.get("Health") or {}).get("Status", "not available")
+            port = self.container_port(container)
+            self.say(f"Service: {state.get('Status', 'unknown')} ({health})", "green" if health == "healthy" else "yellow")
+            if port:
+                self.say(f"Address: http://localhost:{port}\nAPI: http://localhost:{port}/v1\nModel list: http://localhost:{port}/v1/models")
+                self.say("WSL NAT clients may need the Windows host IP; mirrored networking can use localhost.")
+            else:
+                self.say("No host port is published for container port 8080.", "red")
+            self.say(f"Image: {container.get('Config', {}).get('Image', 'unknown')}")
+        env = self.env()
+        self.say(f"Configured model: {env.get('LLAMA_MODEL') or 'none'}")
+        self.say(f"Installed images: {', '.join(self.installed_images()) or 'none'}")
+        gpus, _ = self.nvidia(check_docker=False)
+        self.say("NVIDIA GPU: " + (", ".join(g["name"] for g in gpus) if gpus else "not detected"))
+
+    def configure_context(self) -> None:
+        env = self.env()
+        current = env.get("LLAMA_CTX", "8192")
+        try:
+            total_ram = self.system_ram_gib()
+        except Exception:
+            total_ram = 0
+        gpus, _ = self.nvidia(check_docker=False)
+        free_gpu = max((int(g["free"]) for g in gpus if g["free"].isdigit()), default=0)
+        backend, _ = self.backend(self.inspect())
+        basis = f"system RAM ({total_ram} GiB)"
+        suggested = 4096
+        if backend == "cuda" and free_gpu:
+            basis = f"free NVIDIA GPU memory ({free_gpu / 1024:.1f} GiB)"
+            suggested = 32768 if free_gpu >= 24576 else 16384 if free_gpu >= 12288 else 8192 if free_gpu >= 8192 else 4096
+        else:
+            suggested = 32768 if total_ram >= 96 else 16384 if total_ram >= 48 else 8192 if total_ram >= 24 else 4096
+        self.say("\nLLAMA.CPP CONFIGURATION", "cyan")
+        self.say(f"Current context: {current} tokens | Suggested: {suggested}, based on {basis}.", "green")
+        self.say("Larger windows consume more memory; model architecture and GPU offload also matter.", "yellow")
+        presets = [4096, 8192, 16384, 32768, 65536]
+        for number, value in enumerate(presets, 1):
+            marker = (" [suggested]" if value == suggested else "") + (" [current]" if str(value) == current else "")
+            self.say(f"  {number}. {value:,} tokens{marker}")
+        self.say("  6. Enter a custom value\n")
+        choice = self.ask("Choose [1-6]: ")
+        if choice in ("1", "2", "3", "4", "5"):
+            context = str(presets[int(choice) - 1])
+        elif choice == "6":
+            context = self.ask("Custom context size [512 to 1048576]: ")
+            if not context.isdigit() or not 512 <= int(context) <= 1048576:
+                self.say("Invalid context size. No settings changed.", "yellow")
+                return
+        else:
+            self.say("No settings changed.", "yellow")
+            return
+        self.say("Context shifting can discard old tokens; it does not enlarge or preserve the context.", "yellow")
+        shift = self.ask(f"Enable context shifting? [y/N] (current {env.get('LLAMA_CONTEXT_SHIFT', 'false')}): ", env.get("LLAMA_CONTEXT_SHIFT", "false"))
+        enabled = shift.lower() in ("y", "yes", "true", "1", "on")
+        self.set_env({"LLAMA_CTX": context, "LLAMA_CONTEXT_SHIFT": "true" if enabled else "false"})
+        self.say(f"Saved context window {context}; context shifting {'enabled' if enabled else 'disabled'}.", "green")
+        if (self.inspect() or {}).get("State", {}).get("Running") and self.ask("Restart the service now to apply the settings? [Y/n] ", "Y").lower() not in ("n", "no"):
+            self.start_service(restart=True, force=True)
+
+    def configure_token(self) -> None:
+        env = self.env()
+        existing = env.get("HF_TOKEN", "")
+        self.say("The token is stored in .env, which is excluded from Git. Input is hidden.", "gray")
+        if existing:
+            action = self.ask("A token is saved. [R]eplace, [D]elete, or [C]ancel? ", "C").lower()
+            if action == "d":
+                self.set_env({"HF_TOKEN": ""})
+                self.say("Hugging Face token removed.", "green")
+                return
+            if action != "r":
+                return
+        token = getpass("Hugging Face token (hidden): ")
+        if not token:
+            self.say("No token entered; nothing changed.", "yellow")
+        elif not re.fullmatch(r"[A-Za-z0-9._-]+", token):
+            self.say("That token contains characters that cannot be safely stored in the Compose .env file.", "red")
+        else:
+            self.set_env({"HF_TOKEN": token})
+            self.say("Token saved. llama.cpp will use it for authenticated downloads.", "green")
+
+    def model_cache(self) -> None:
+        if (self.inspect() or {}).get("State", {}).get("Running"):
+            self.say("Stop llama.cpp before deleting cached model files.", "yellow")
+            return
+        items: list[tuple[Path, str, int]] = []
+        for root in (ROOT / "models/downloaded/huggingface/hub", ROOT / "cache/huggingface/hub"):
+            if root.exists():
+                for path in root.glob("models--*"):
+                    if path.is_dir() and not path.is_symlink():
+                        size = sum(f.stat().st_size for f in path.rglob("*") if f.is_file() and not f.is_symlink())
+                        items.append((path, path.name.removeprefix("models--").replace("--", "/"), size))
+        for root in (ROOT / "models/downloaded/llama.cpp", ROOT / "cache/llama.cpp"):
+            if root.exists():
+                for path in root.glob("*.gguf"):
+                    if path.is_file() and not path.is_symlink():
+                        items.append((path, path.name, path.stat().st_size))
+        self.say("\nDOWNLOADED MODEL CACHE", "cyan")
+        self.say("Manual models under models/manual are never listed for deletion.")
+        if not items:
+            self.say("No tool-downloaded model data found.", "yellow")
+            return
+        for index, (_, name, size) in enumerate(items, 1):
+            self.say(f"  {index}. {name:<60.60} {self.format_size(size)}")
+        self.say("  0. Return to menu")
+        answer = self.ask("Choose a model to delete: ")
+        if not answer.isdigit() or int(answer) == 0:
+            return
+        if not 1 <= int(answer) <= len(items):
+            self.say("Choose a number from the list.", "yellow")
+            return
+        path, name, size = items[int(answer) - 1]
+        self.say(f"Selected {name} ({self.format_size(size)}).", "yellow")
+        if self.ask("Delete this downloaded model? [y/N] ").lower() not in ("y", "yes"):
+            self.say("Deletion cancelled.")
+            return
+        allowed_roots = [ROOT / "models/downloaded", ROOT / "cache"]
+        if not any(path.resolve().is_relative_to(root.resolve()) for root in allowed_roots):
+            self.say("Refusing to delete data outside the model cache.", "red")
+            return
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+        self.say("Downloaded model data deleted.", "green")
+
+    def download_router_model(self, model: str) -> bool:
+        if model.lower().endswith(".gguf"):
+            self.say("This local GGUF is already available to the router. No download is needed.", "green")
+            return True
+        if not re.fullmatch(r"[^/\s]+/[^/\s]+(?::[^/\s]+)?", model):
+            self.say("Router downloads need a Hugging Face model in user/repository:quantization format.", "red")
+            return False
+        container = self.inspect()
+        port = self.container_port(container)
+        if not port.isdigit():
+            self.say("The router has no published host port. Restart the service and try again.", "red")
+            return False
+        base_url = f"http://127.0.0.1:{port}"
+        try:
+            with urllib.request.urlopen(base_url + "/health", timeout=4) as response:
+                if response.status >= 400:
+                    raise urllib.error.HTTPError(base_url + "/health", response.status, "unhealthy", response.headers, None)
+        except (urllib.error.URLError, TimeoutError) as exc:
+            self.say(f"The router is not responding at {base_url}: {exc}", "red")
+            return False
+
+        events: queue.Queue[str | None] = queue.Queue()
+        stop_reader = threading.Event()
+        stream: Any = None
+
+        def read_events() -> None:
+            try:
+                while not stop_reader.is_set():
+                    line = stream.readline()
+                    if not line:
+                        break
+                    events.put(line.decode("utf-8", errors="replace").rstrip("\r\n"))
+            except (OSError, ValueError):
+                pass
+            finally:
+                events.put(None)
+
+        try:
+            stream = urllib.request.urlopen(base_url + "/models/sse", timeout=3600)
+            reader = threading.Thread(target=read_events, daemon=True)
+            reader.start()
+        except urllib.error.URLError as exc:
+            self.say(f"Could not open llama.cpp download progress: {exc}", "red")
+            return False
+
+        payload = json.dumps({"model": model, "sidecars": ["mmproj"]}).encode("utf-8")
+        request = urllib.request.Request(base_url + "/models", data=payload, headers={"Content-Type": "application/json"}, method="POST")
+        self.say("\nMODEL DOWNLOAD", "cyan")
+        self.say(f"Model: {model}\nDestination: ./models/downloaded\nPress X to pause. Partial files can resume later.")
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                reply = response.read().decode("utf-8", errors="replace")
+            if '"success":true' not in reply.replace(" ", ""):
+                raise RuntimeError(reply or "The router rejected the download request.")
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, RuntimeError) as exc:
+            self.say(f"The router could not start the download: {exc}", "red")
+            if re.search(r"403|401|restricted|authorized|gated", str(exc), re.I):
+                self.say("Request or accept access on the model page, save an authorized token with option 10, and retry.", "yellow")
+            stop_reader.set()
+            stream.close()
+            return False
+
+        event_name = ""
+        last_report = time.monotonic()
+        done = total = 0
+        finished = failed = False
+        try:
+            while not (finished or failed):
+                try:
+                    line = events.get(timeout=0.25)
+                except queue.Empty:
+                    line = ""
+                if line is None:
+                    break
+                if line.startswith("event:"):
+                    event_name = line[6:].strip()
+                elif line.startswith("data:"):
+                    try:
+                        item = json.loads(line[5:].strip())
+                    except json.JSONDecodeError:
+                        continue
+                    if item.get("model") != model:
+                        continue
+                    event_name = item.get("event") or event_name
+                    if event_name == "download_finished":
+                        finished = True
+                    elif event_name == "download_failed":
+                        failed = True
+                    elif event_name == "download_progress":
+                        counters = item.get("data", {}).get("progress", item.get("data", {}))
+                        if isinstance(counters, dict):
+                            counters = list(counters.values())
+                        done = sum(int(value.get("done", 0)) for value in counters if isinstance(value, dict))
+                        total = sum(int(value.get("total", 0)) for value in counters if isinstance(value, dict))
+                        if total:
+                            percent = min(100, done * 100 // total)
+                            fill = percent * 24 // 100
+                            self.say(f"\r  [{'#' * fill}{'.' * (24 - fill)}] {percent:3}%  {self.format_size(done)} / {self.format_size(total)}", "cyan")
+                cancel = self.read_key().lower() == "x"
+                if cancel:
+                    unload = json.dumps({"model": model}).encode("utf-8")
+                    stop_request = urllib.request.Request(base_url + "/models/unload", data=unload, headers={"Content-Type": "application/json"}, method="POST")
+                    try:
+                        urllib.request.urlopen(stop_request, timeout=10).close()
+                    except (urllib.error.URLError, TimeoutError):
+                        pass
+                    self.say("\n\nDownload paused. Partial files remain and can resume next time.", "yellow")
+                    return False
+                if time.monotonic() - last_report >= 30:
+                    self.say("\nDownloading or preparing the model. Waiting for llama.cpp progress...", "gray")
+                    last_report = time.monotonic()
+        except KeyboardInterrupt:
+            unload = json.dumps({"model": model}).encode("utf-8")
+            stop_request = urllib.request.Request(base_url + "/models/unload", data=unload, headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                urllib.request.urlopen(stop_request, timeout=10).close()
+            except (urllib.error.URLError, TimeoutError):
+                pass
+            self.say("\nDownload paused. Partial files remain and can resume next time.", "yellow")
+            return False
+        finally:
+            stop_reader.set()
+            stream.close()
+
+        if failed or not finished:
+            self.say("llama.cpp reported that the download failed. Recent service output:", "red")
+            self.docker("logs", "--tail=60", "llama-cpp", capture=False)
+            return False
+        try:
+            urllib.request.urlopen(base_url + "/models?reload=1", timeout=15).close()
+        except (urllib.error.URLError, TimeoutError):
+            pass
+        self.say("\nModel downloaded and added to the router cache.", "green")
+        self.say(f"It is now available from http://localhost:{port}.")
+        return True
+
+    @staticmethod
+    def system_ram_gib() -> int:
+        if os.name == "nt":
+            class MemoryStatus(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong), ("total_phys", ctypes.c_ulonglong), ("avail_phys", ctypes.c_ulonglong), ("total_page", ctypes.c_ulonglong), ("avail_page", ctypes.c_ulonglong), ("total_virtual", ctypes.c_ulonglong), ("avail_virtual", ctypes.c_ulonglong), ("avail_extended", ctypes.c_ulonglong)]
+            info = MemoryStatus(); info.length = ctypes.sizeof(info)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(info)):
+                return round(info.total_phys / 1024**3)
+        else:
+            pages = os.sysconf("SC_PHYS_PAGES")
+            page_size = os.sysconf("SC_PAGE_SIZE")
+            return round(pages * page_size / 1024**3)
+        return 0
+
+    def uninstall(self) -> None:
+        self.say("This removes the llama.cpp container and project images. .env and models/ are kept.", "yellow")
+        if self.ask("Uninstall llama.cpp? [y/N] ").lower() not in ("y", "yes"):
+            self.say("Uninstall cancelled.")
+            return
+        self.docker("rm", "-f", "llama-cpp", quiet=True)
+        self.docker("image", "rm", "-f", *IMAGE_TAGS.values(), quiet=True)
+        for file in (ROOT / ".backend", ROOT / ".image-mode"):
+            file.unlink(missing_ok=True)
+        self.say("Images and container removed. Downloaded and local models were kept.", "green")
+
+    def host_integration(self, name: str, *args: str) -> None:
+        helper = ROOT / "docker" / f"{name}.{ 'ps1' if self.windows else 'sh' }"
+        if not helper.is_file():
+            self.say(f"The {name} helper is missing: {helper.name}", "red")
+            return
+        command = (["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper)] if self.windows else ["bash", str(helper), *args])
+        result = self.run(command, capture=False)
+        if result.returncode:
+            self.say(f"{name} setup did not complete. Review the message above.", "yellow")
+
+    def update_check(self) -> None:
+        if shutil.which("git") is None or self.run(["git", "rev-parse", "--is-inside-work-tree"], capture=True, quiet=True).returncode:
+            return
+        if not self.run(["git", "remote", "get-url", "origin"], capture=True, quiet=True).stdout.strip():
+            return
+        self.say("Checking for project updates...", "gray")
+        env = os.environ.copy(); env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=8"})
+        try:
+            fetched = subprocess.run(["git", "-c", "credential.interactive=never", "fetch", "--quiet", "origin"], cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
+        except subprocess.TimeoutExpired:
+            self.say("Update check timed out. Continuing with the current version.", "yellow")
+            return
+        if fetched.returncode:
+            self.say("Update check could not reach the project remote. Continuing with the current version.", "yellow")
+            return
+        upstream = self.run(["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], capture=True, quiet=True).stdout.strip()
+        if not upstream:
+            branch = self.run(["git", "branch", "--show-current"], capture=True, quiet=True).stdout.strip()
+            upstream = f"origin/{branch}" if branch else ""
+        if not upstream:
+            return
+        count = self.run(["git", "rev-list", "--count", f"HEAD..{upstream}"], capture=True, quiet=True).stdout.strip()
+        if not count.isdigit() or int(count) == 0:
+            self.say("Project files are up to date.", "green")
+            return
+        if self.run(["git", "status", "--porcelain"], capture=True, quiet=True).stdout.strip():
+            self.say(f"{count} project update(s) are available, but local changes prevent a safe update.", "yellow")
+            return
+        latest = self.run(["git", "log", "-1", "--format=%h  %s", upstream], capture=True, quiet=True).stdout.strip()
+        self.say(f"\nPROJECT UPDATE AVAILABLE\n{count} commit(s) available\nLatest: {latest}", "cyan")
+        if self.ask("Update the project now? [y/N] ").lower() not in ("y", "yes"):
+            return
+        result = self.run(["git", "-c", "merge.ff=only", "merge", "--quiet", upstream], capture=True)
+        if result.returncode:
+            self.say("Could not safely fast-forward the project. Continuing with the current version.", "yellow")
+            return
+        self.say("Update installed. Restarting with the updated files...", "green")
+        os.execv(sys.executable, [sys.executable, str(ROOT / "app" / "llama_manager.py"), *sys.argv[1:]])
+
+    def menu(self) -> int:
+        self.ensure_env()
+        if not self.docker_ready():
+            return 1
+        self.update_check()
+        if self.cli_args:
+            profile, mode = self.cli_args
+            return 0 if self.install(profile, mode) else 1
+        while True:
+            container = self.inspect()
+            state = (container or {}).get("State", {})
+            profile, _ = self.backend(container)
+            self.say("\nLLAMA.CPP MANAGER", "cyan")
+            self.say("=" * 64, "gray")
+            if container:
+                health = (state.get("Health") or {}).get("Status", "not available")
+                port = self.container_port(container)
+                service = f"{state.get('Status', 'unknown').upper()} ({health})"
+                self.say(f"Service: {service}" + (f" on port {port}" if port else " - no host port published"), "green" if health == "healthy" else "yellow")
+                self.say(f"Image: {container.get('Config', {}).get('Image', 'unknown')}", "gray")
+            elif self.installed_images():
+                self.say("Service: STOPPED. Choose Start service to start the installed container.", "yellow")
+            else:
+                self.say("Service: NOT INSTALLED. Choose Install or reinstall to set it up.", "yellow")
+            env = self.env()
+            self.say(f"Installed images: {', '.join(self.installed_images()) or 'none'}")
+            gpus, _ = self.nvidia(check_docker=False)
+            self.say("NVIDIA GPU: " + (", ".join(g["name"] for g in gpus) if gpus else "not detected"))
+            self.say(f"Configured model: {env.get('LLAMA_MODEL') or 'none'}")
+            self.say(f"Context window: {env.get('LLAMA_CTX', '8192')} tokens | Context shifting: {env.get('LLAMA_CONTEXT_SHIFT', 'false')}")
+            self.say("\nSERVICE AND ACCESS", "cyan")
+            self.say("  1. Start service / show its address\n  2. Stop service\n  3. Restart service\n  4. Show status and connection instructions")
+            self.say("\nINSTALLATION", "cyan")
+            self.say("  5. Install or reinstall llama.cpp\n  6. Uninstall llama.cpp images and container (keeps models)")
+            self.say("\nMODELS", "cyan")
+            self.say("  7. Add or switch model")
+            self.say("\nCONFIGURATION", "cyan")
+            self.say("  8. Configure context window and context shifting")
+            self.say("\nMODEL CACHE", "cyan")
+            self.say("  9. List or delete tool-downloaded models")
+            self.say("\nHUGGING FACE", "cyan")
+            self.say("Token: " + ("saved (hidden)" if env.get("HF_TOKEN") else "not set"))
+            self.say("  10. Set or remove Hugging Face token")
+            self.say("\nOPENCODE", "cyan")
+            self.say("  11. Configure or undo OpenCode connection")
+            self.say("\nWEB SEARCH", "cyan")
+            self.say("  12. Configure OpenCode web search (SearXNG)")
+            self.say("\nQ. Quit", "gray")
+            self.say("")
+            choice = self.ask("Choose [1-12, Q to quit]: ").lower()
+            if choice == "q":
+                self.say("Goodbye.")
+                return 0
+            if choice == "1": self.start_service()
+            elif choice == "2": self.stop_service()
+            elif choice == "3": self.start_service(restart=True)
+            elif choice == "4": self.show_status()
+            elif choice == "5": self.install()
+            elif choice == "6": self.uninstall()
+            elif choice == "7": self.manage_model()
+            elif choice == "8": self.configure_context()
+            elif choice == "9": self.model_cache()
+            elif choice == "10": self.configure_token()
+            elif choice == "11": self.host_integration("opencode-configure")
+            elif choice == "12": self.host_integration("web-search")
+            else: self.say("Enter 1 to 12, or Q to quit.", "yellow")
+
+    def manage_model(self) -> None:
+        if not self.installed_images() and not self.inspect():
+            self.say("Install llama.cpp first, then add or switch models.", "yellow")
+            return
+        self.ensure_env()
+        self.ensure_model_dirs()
+        router = self.env().get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on")
+        model = self.choose_model(router=router)
+        if not model:
+            return
+        container = self.inspect()
+        profile, mode = self.backend(container)
+        if router:
+            if self.start_compose(profile, mode, build=False) and self.wait_ready():
+                self.download_router_model(model)
+        else:
+            if self.start_compose(profile, mode, build=False):
+                self.wait_ready()
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Cross-platform llama.cpp Docker manager")
+    parser.add_argument("--cpu", action="store_true", help="force CPU installation")
+    parser.add_argument("--cuda", action="store_true", help="require NVIDIA CUDA")
+    parser.add_argument("--prebuilt", action="store_true", help="use the official prebuilt image")
+    parser.add_argument("--source", action="store_true", help="build llama.cpp from source")
+    parser.add_argument("--stop", action="store_true", help="stop the llama.cpp service")
+    args = parser.parse_args()
+    manager = Manager()
+    if args.stop:
+        return 0 if manager.docker_ready() and manager.stop_service() else 1
+    if args.cpu and args.cuda:
+        parser.error("--cpu and --cuda cannot be used together")
+    if args.prebuilt and args.source:
+        parser.error("--prebuilt and --source cannot be used together")
+    requested = args.cpu or args.cuda or args.prebuilt or args.source
+    manager.cli_args = (("cuda" if args.cuda else "cpu" if args.cpu else None), ("prebuilt" if args.prebuilt else "source" if args.source else None)) if requested else None
+    try:
+        return manager.menu()
+    except KeyboardInterrupt:
+        container = manager.inspect()
+        state = (container or {}).get("State", {})
+        health = (state.get("Health") or {}).get("Status", "")
+        if state.get("Running") and health != "healthy":
+            print("\nCancelling startup and stopping llama.cpp. Downloaded files remain in ./models/downloaded.")
+            manager.docker("stop", "--time", "10", "llama-cpp", capture=False)
+        else:
+            print("\nCancelled. The container was left running." if container else "\nCancelled.")
+        return 130
+    except (OSError, RuntimeError) as exc:
+        manager.say(f"ERROR: {exc}", "red")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+    raise SystemExit(main())
