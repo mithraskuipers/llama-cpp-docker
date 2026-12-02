@@ -724,17 +724,24 @@ class Manager:
         if not chosen:
             return False
         profile, mode = chosen
-        model = self.choose_model(router=self.env().get("LLAMA_ROUTER_MODE", "false").lower() == "true")
-        if not model and not (self.env().get("LLAMA_ROUTER_MODE", "false").lower() == "true" and self.env().get("LLAMA_MODEL")):
+        self.ensure_env()
+        self.say("\nInstalling the llama.cpp image only. No model will be downloaded and the service will not start.", "cyan")
+        self.say("Docker may download image layers or build llama.cpp from source. Build output will appear below.")
+        command = [*self.compose(profile, mode), "build", "--pull", "llama"]
+        result = self.run(command, capture=False)
+        if result.returncode:
+            self.say(f"Image installation failed with exit code {result.returncode}.", "red")
             return False
-        if not self.check_model_access(model or self.env().get("LLAMA_MODEL", "")):
+        image = self.image_for(profile, mode)
+        if self.docker("image", "inspect", image, quiet=True).returncode:
+            self.say(f"Compose completed, but the expected image {image} was not found.", "red")
             return False
-        if not self.start_compose(profile, mode, build=True):
-            return False
-        if not self.wait_ready():
-            return False
-        if self.env().get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on"):
-            return self.download_router_model(model)
+        profile_mode = f"{profile}-{mode}"
+        (ROOT / ".backend").write_text(profile_mode + "\n", encoding="utf-8")
+        (ROOT / ".image-mode").write_text(mode + "\n", encoding="utf-8")
+        self.say(f"Image installed: {image}", "green")
+        self.say("No model was downloaded and the service was not started.", "green")
+        self.say("Choose option 7 when you want to select a model, download it if needed, and start llama.cpp.", "cyan")
         return True
 
     def start_service(self, *, restart: bool = False, force: bool = False) -> bool:
@@ -1184,7 +1191,7 @@ class Manager:
             self.say("\nSERVICE AND ACCESS", "cyan")
             self.say("  1. Start service / show its address\n  2. Stop service\n  3. Restart service\n  4. Show status and connection instructions")
             self.say("\nINSTALLATION", "cyan")
-            self.say("  5. Install or reinstall llama.cpp\n  6. Uninstall llama.cpp images and container (keeps models)")
+            self.say("  5. Install or reinstall llama.cpp image (no model download)\n  6. Uninstall llama.cpp images and container (keeps models)")
             self.say("\nMODELS", "cyan")
             self.say("  7. Add or switch model")
             self.say("\nCONFIGURATION", "cyan")
