@@ -201,6 +201,96 @@ save_port_to_env() {
     END { if (!written) print "LLAMA_PORT=" port }
   ' .env > "$tmp" && mv -- "$tmp" .env || fail 'Could not save the selected port in .env.'
 }
+save_model_to_env() {
+  local model="$1" escaped_model tmp=".env.model-$$.tmp"
+  escaped_model="$(printf '%s' "$model" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+  awk -v model="$escaped_model" '
+    BEGIN { written=0 }
+    /^[[:space:]]*LLAMA_MODEL[[:space:]]*=/ {
+      if (!written) { print "LLAMA_MODEL=\"" model "\""; written=1 }
+      next
+    }
+    { print }
+    END { if (!written) print "LLAMA_MODEL=\"" model "\"" }
+  ' .env > "$tmp" && mv -- "$tmp" .env || fail 'Could not save the selected model in .env.'
+}
+select_model() {
+  local configured_model model cache_repo cache_dir model_cached=0 choice default_choice local_model
+  local_models=()
+  while IFS= read -r local_model; do local_models+=("$local_model"); done < <(find models -type f -iname '*.gguf' ! -iname 'mmproj*' | sort)
+  configured_model="${LLAMA_MODEL:-}"
+  if [[ -z "$configured_model" ]]; then
+    configured_model="$(grep -E '^[[:space:]]*LLAMA_MODEL[[:space:]]*=' .env | tail -n 1 | sed -E 's/^[^=]*=//; s/^[[:space:]]*//; s/[[:space:]]*$//')"
+    if [[ "$configured_model" == \"*\" ]]; then configured_model="${configured_model:1:${#configured_model}-2}"
+    elif [[ "$configured_model" == \'*\' ]]; then configured_model="${configured_model:1:${#configured_model}-2}"; fi
+  fi
+  model="$configured_model"
+  [[ -n "$model" ]] || model='ggml-org/gemma-3-1b-it-GGUF'
+  if [[ "${model,,}" == *.gguf ]]; then
+    model_path="${model#/models/}"
+    model_path="${model_path#models/}"
+    [[ -f "models/$model_path" ]] && model_cached=1
+  else
+    cache_repo="${model%%:*}"
+    cache_dir="models--${cache_repo//\//--}"
+    cache_prefix="${cache_repo//\//_}_"
+    if find cache/llama.cpp -maxdepth 1 -type f -iname "${cache_prefix}*.gguf" -print -quit 2>/dev/null | grep -q .; then model_cached=1
+    elif [[ -d "cache/huggingface/hub/$cache_dir/snapshots" ]] && find "cache/huggingface/hub/$cache_dir/snapshots" -iname '*.gguf' -print -quit 2>/dev/null | grep -q .; then model_cached=1; fi
+  fi
+  if [[ ! -t 0 ]]; then
+    if [[ -z "$configured_model" ]]; then
+      fail 'No model is configured. Run start.sh in a terminal to choose one, or set LLAMA_MODEL in .env.'
+    fi
+    export LLAMA_MODEL="$configured_model"
+    printf 'Using configured model %s in non-interactive mode.\n' "$LLAMA_MODEL"
+    return 0
+  fi
+  printf '\n%sModel setup%s\n' "$color_cyan" "$color_reset"
+  printf '%sModel files can take significant time and disk space to download.%s\n' "$color_yellow" "$color_reset"
+  printf 'Downloads are stored in ./cache and remain there for later starts.\n'
+  if (( model_cached )); then
+    printf '%sConfigured model: %s [cached locally]\n' "$color_green" "$model"
+    default_choice=1
+  else
+    printf '%sConfigured model: %s [not cached; selecting it downloads model files]\n' "$color_yellow" "$model"
+    default_choice=4
+  fi
+  printf '  1. Use this model%s\n' "$([[ $model_cached == 1 ]] && printf ' [cached]' || printf ' [download required]')"
+  printf '  2. Choose a different Hugging Face model\n'
+  if ((${#local_models[@]})); then printf '  3. Use a local GGUF file [available]\n'
+  else printf '  3. Use a local GGUF file [none found in ./models]\n'; fi
+  printf '  4. Defer model setup and exit without starting\n'
+  read -r -p "Choose [1/2/3/4] (default $default_choice): " choice
+  choice="${choice:-$default_choice}"
+  case "$choice" in
+    1)
+      if [[ "${model,,}" == *.gguf ]]; then
+        model_path="${model#/models/}"; model_path="${model_path#models/}"
+        [[ -f "models/$model_path" ]] || fail "Local model file is missing: models/$model_path"
+      fi
+      ;;
+    2)
+      read -r -p 'Hugging Face model repo (user/model or user/model:quantization): ' model
+      [[ "$model" =~ ^[^/[:space:]]+/[^/[:space:]]+(:[^/[:space:]]+)?$ ]] || fail 'Enter a model repo in the form user/model or user/model:quantization.'
+      ;;
+    3)
+      ((${#local_models[@]})) || fail 'No local GGUF files found. Add one to ./models, then run start.sh again.'
+      for i in "${!local_models[@]}"; do printf '  %d. %s\n' "$((i+1))" "${local_models[$i]#models/}"; done
+      read -r -p 'Select a local model number: ' choice
+      [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#local_models[@]} )) || fail 'Choose a number from the listed local models.'
+      model="${local_models[$((choice-1))]}"
+      ;;
+    4) printf 'Model setup deferred. No model will be downloaded and no server was started.\nRun ./start.sh again when you are ready to choose a model.\n'; exit 0 ;;
+    *) fail 'Choose 1, 2, 3, or 4.' ;;
+  esac
+  save_model_to_env "$model"
+  export LLAMA_MODEL="$model"
+  cache_repo="${model%%:*}"
+  cache_dir="models--${cache_repo//\//--}"
+  if [[ "${model,,}" == *.gguf ]]; then printf '%sUsing local model: %s%s\n' "$color_green" "$model" "$color_reset"
+  elif find cache/llama.cpp -maxdepth 1 -type f -iname "${cache_repo//\//_}_*.gguf" -print -quit 2>/dev/null | grep -q . || { [[ -d "cache/huggingface/hub/$cache_dir/snapshots" ]] && find "cache/huggingface/hub/$cache_dir/snapshots" -iname '*.gguf' -print -quit 2>/dev/null | grep -q .; }; then printf '%sUsing cached model: %s%s\n' "$color_green" "$model" "$color_reset"
+  else printf '%sSelected model: %s%s\nModel files will download during the first server start.\n' "$color_cyan" "$model" "$color_reset"; fi
+}
 start_compose_with_port() {
   local port_from_environment=0 port_line starting_port candidate attempt attempt_log compose_status failure_text next_port
   if [[ -n "${LLAMA_PORT:-}" ]]; then
@@ -404,6 +494,7 @@ fi
 "${compose[@]}" config -q || fail 'Compose configuration is invalid. Check the Compose files and .env.'
 [[ -f .env ]] || cp .env.example .env || fail 'Could not create .env from .env.example.'
 mkdir -p models cache/huggingface || fail 'Unable to create models/ and cache/huggingface directories.'
+select_model
 printf '%s\n' "$image_mode" > .image-mode
 echo "Starting llama.cpp ($profile, $image_mode image). The first source build may take several minutes; prebuilt mode downloads the upstream image instead."
 if [[ "$service_status" == STOPPED ]]; then echo 'The installed llama.cpp container is stopped. Starting it now.'; fi

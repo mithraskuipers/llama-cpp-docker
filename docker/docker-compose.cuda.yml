@@ -8,7 +8,7 @@ services:
         LLAMA_CPP_REF: ${LLAMA_CPP_REF:-master}
     image: local/llama-cpp:cuda
     environment:
-      LLAMA_MODEL: ${LLAMA_MODEL-ggml-org/gemma-3-1b-it-GGUF}
+      LLAMA_MODEL: ${LLAMA_MODEL:-}
       LLAMA_NGL: ${LLAMA_NGL:-99}
       LLAMA_CACHE: /cache/llama.cpp
     gpus: all

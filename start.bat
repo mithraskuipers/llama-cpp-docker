@@ -163,6 +163,11 @@ if /i "%IMAGE_MODE%"=="prebuilt" if /i "%PROFILE%"=="cuda" set COMPOSE=%COMPOSE%
 if not exist .env copy .env.example .env >nul || (echo ERROR: Could not create .env.& goto :failed)
 if not exist models mkdir models
 if not exist cache\huggingface mkdir cache\huggingface
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\model-choice.ps1"
+set "MODEL_SETUP_RESULT=!ERRORLEVEL!"
+if "!MODEL_SETUP_RESULT!"=="10" goto :modelDeferred
+if not "!MODEL_SETUP_RESULT!"=="0" (echo ERROR: Model setup could not be completed.& goto :failed)
+set "LLAMA_MODEL="
 echo %IMAGE_MODE%>.image-mode
 echo Starting llama.cpp (%PROFILE%, %IMAGE_MODE% image). The first source build may take several minutes; prebuilt mode downloads the upstream image instead.
 if /i "%SERVICE_STATUS%"=="STOPPED" echo The installed llama.cpp container is stopped. Starting it now.
@@ -206,6 +211,9 @@ echo For CPU mode later, run: start.bat --cpu
 goto :finish
 :cancelled
 echo No llama.cpp container was started. Run start.bat again when you are ready.
+goto :finish
+:modelDeferred
+set RESULT=0
 goto :finish
 :showDashboard
 set "APP_DOCKER_ENGINE=RUNNING"

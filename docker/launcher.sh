@@ -36,7 +36,7 @@ if [[ -z "$model" && -t 0 ]]; then
   read -r -p "Context size [$ctx]: " answer || true; ctx="${answer:-$ctx}"
 fi
 if [[ -z "$model" ]]; then echo 'No model configured. Set LLAMA_MODEL in .env.' >&2; exit 2; fi
-if [[ "$model" == *.gguf ]]; then
+if [[ "${model,,}" == *.gguf ]]; then
   if [[ "$model" != /* ]]; then
     model="${model#models/}"
     model="/models/$model"
