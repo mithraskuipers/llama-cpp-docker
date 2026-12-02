@@ -12,6 +12,13 @@ command_file="$config_root/commands/llama-search.md"
 state_file="$config_root/.llama-cpp-docker-websearch.state"
 marker='<!-- managed-by: llama-cpp-docker -->'
 
+# The official installer places the binary here, but non-interactive shells
+# may not load the profile file that adds this directory to PATH.
+if ! command -v opencode >/dev/null 2>&1 && [[ -x "$HOME/.opencode/bin/opencode" ]]; then
+  PATH="$HOME/.opencode/bin:$PATH"
+  export PATH
+fi
+
 file_hash() { sha256sum -- "$1" | awk '{print $1}'; }
 state_value() { grep -F "${1}=" "$state_file" 2>/dev/null | tail -n 1 | cut -d= -f2-; }
 state_set() {

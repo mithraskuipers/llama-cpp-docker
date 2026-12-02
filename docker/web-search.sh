@@ -50,6 +50,7 @@ compose() { docker compose --project-name llama-cpp-websearch --env-file .env -f
 start_service() {
   [[ -f .env ]] || cp .env.example .env
   ensure_service_config || return 1
+  docker network inspect llama-cpp-docker-websearch >/dev/null 2>&1 || docker network create llama-cpp-docker-websearch >/dev/null || return 1
   echo 'Starting the private SearXNG container...'
   compose up -d || return 1
   local port attempt payload

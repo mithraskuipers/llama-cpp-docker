@@ -16,3 +16,4 @@ services:
 networks:
   default:
     name: llama-cpp-docker-websearch
+    external: true

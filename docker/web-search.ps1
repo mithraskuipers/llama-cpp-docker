@@ -74,6 +74,11 @@ function Ensure-SearxngConfig {
 function Start-Searxng {
     if (-not (Test-Path -LiteralPath $envPath)) { Copy-Item (Join-Path $root '.env.example') $envPath }
     Ensure-SearxngConfig
+    $network = Invoke-NativeCapture 'docker' @('network','inspect',$networkName)
+    if ($network.ExitCode -ne 0) {
+        $created = Invoke-NativeCapture 'docker' @('network','create',$networkName)
+        if ($created.ExitCode -ne 0) { Write-Host $created.Output -ForegroundColor Red; return $false }
+    }
     Write-Host 'Starting the private SearXNG container...' -ForegroundColor Cyan
     $result = Invoke-NativeCapture 'docker' @('compose','--project-name','llama-cpp-websearch','--env-file','.env','-f','docker/docker-compose.searxng.yml','up','-d')
     if ($result.ExitCode -ne 0) { Write-Host $result.Output -ForegroundColor Red; return $false }
@@ -101,7 +106,7 @@ function Get-ProfileTargets {
         foreach ($raw in $list) {
             $distro = ([string]$raw -replace "`0",'').Trim().TrimStart('*').Trim(); if (-not $distro) { continue }
             if ($distro -match '^(?i:docker-desktop(?:-data)?)$') { continue }
-            $probe = Invoke-Wsl 'command -v opencode >/dev/null 2>&1' $distro
+            $probe = Invoke-Wsl 'command -v opencode >/dev/null 2>&1 || test -x "$HOME/.opencode/bin/opencode"' $distro
             $configProbe = Invoke-Wsl 'test -d "${XDG_CONFIG_HOME:-$HOME/.config}/opencode"' $distro
             $dockerProbe = Invoke-Wsl 'docker info >/dev/null 2>&1' $distro
             $pluginProbe = Invoke-Wsl 'test -f "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/.llama-cpp-docker-websearch.state"' $distro
