@@ -59,7 +59,7 @@ wait_for_ready() {
     startup_cancelled=1
   }
   trap cancel_startup INT
-  printf '\n%s[ STARTING ]%s Docker is ready. Waiting for the model to download and load.\n' "$color_yellow" "$color_reset"
+  printf '\n%s[ STARTING ]%s llama.cpp will reuse cached model files and download only files that are missing.\n' "$color_yellow" "$color_reset"
   printf 'Press X at any time to cancel startup and stop the download. Ctrl+C also stops the container cleanly.\n'
   while (( attempt < 300 )); do
     if (( startup_cancelled )); then trap - INT; return 0; fi
@@ -122,7 +122,7 @@ wait_for_ready() {
           stage_value="$(printf '%s\n' "$progress_event" | sed -nE 's/.*"value"[[:space:]]*:[[:space:]]*([0-9.]+).*/\1/p')"
           if [[ -n "$stage_value" ]]; then printf '  MODEL LOAD      %s%% %s\n' "$(awk -v n="$stage_value" 'BEGIN {printf "%.0f", n*100}')" "${current_stage:-model weights}"
           else printf '  MODEL LOAD      Download complete; loading model into memory.\n'; fi
-        else printf '  MODEL STATUS    Downloading or loading. Waiting for llama.cpp progress details...\n'; fi
+        else printf '  MODEL STATUS    No download progress reported. llama.cpp may be loading cached files; missing files will show download progress here.\n'; fi
       fi
     fi
   done
@@ -639,7 +639,7 @@ print_main_menu() {
   if [[ -n "$token_status" ]]; then printf '%sToken: saved (hidden)%s\n' "$color_green" "$color_reset"; else printf '%sToken: not set%s\n' "$color_yellow" "$color_reset"; fi
   printf '  10. Set or remove Hugging Face token\n'
   printf '\n%sOPENCODE%s\n' "$color_cyan" "$color_reset"
-  printf '  11. Configure OpenCode for llama.cpp model discovery\n'
+  printf '  11. Configure or undo OpenCode connection\n'
   printf '\n%sQ. Quit%s\n' "$color_cyan" "$color_reset"
 }
 menu_hf_token() {
@@ -811,19 +811,31 @@ menu_stop_service() {
   return 0
 }
 menu_restart_service() {
+  local restart_output
   if [[ -z "$existing_container_state" && ! -f .backend && ! -f .image-mode ]]; then
     echo 'llama.cpp is not installed yet. Choose 5 to install it.'
     return 0
   fi
-  if [[ "$existing_container_state" == running ]]; then
-    printf 'Stopping llama.cpp cleanly before restart...\n'
-    docker stop --time 10 llama-cpp >/dev/null || fail 'Could not stop llama.cpp for restart.'
-    existing_container_state=exited
-    existing_container_health='not available'
-  else
-    echo 'The service is already stopped. Starting it with the saved configuration.'
+  if [[ -z "$existing_container_state" ]]; then
+    echo 'No service container exists yet. Creating it from the installed image.'
+    menu_start_service
+    return 0
   fi
-  menu_start_service
+  load_saved_configuration
+  printf 'Restarting the existing llama.cpp container. Downloaded model files remain in ./models/downloaded.\n'
+  if restart_output="$(docker restart --time 10 llama-cpp 2>&1)"; then
+    printf '%s\n' "$restart_output"
+  elif printf '%s' "$restart_output" | grep -Eiq 'port is already allocated|address already in use|ports are not available|failed to bind host port|only one usage of each socket address|forbidden by its access permissions'; then
+    printf '%s\n' "$restart_output"
+    printf 'The saved host port is occupied. Recreating the service on the next available port; model files remain in ./models/downloaded.\n'
+    start_compose_with_port installed
+  else
+    printf '%s\n' "$restart_output" >&2
+    fail 'Could not restart the existing container. The container and downloaded model files were kept.'
+  fi
+  wait_for_ready llama-cpp
+  if (( startup_cancelled )); then startup_cancelled=0; return 0; fi
+  print_ready "$ready_elapsed" 'docker logs -f llama-cpp'
 }
 menu_opencode() {
   bash docker/opencode-configure.sh || printf '%sOpenCode setup did not complete. Review the message above.%s\n' "$color_yellow" "$color_reset"

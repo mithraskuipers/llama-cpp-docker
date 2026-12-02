@@ -17,6 +17,86 @@ save_env_value() {
     END { if (!written) print key "=" value }
   ' .env > "$tmp" && mv -- "$tmp" .env
 }
+remove_env_value() {
+  local key="$1" tmp=".env.opencode-$$.tmp"
+  awk -v key="$key" '$0 !~ "^[[:space:]]*" key "[[:space:]]*=" { print }' .env > "$tmp" && mv -- "$tmp" .env
+}
+state_value() { sed -n "s/^$1=//p" .llama-cpp-docker-opencode.state 2>/dev/null | tail -n 1 | tr -d '\r'; }
+state_set() {
+  local key="$1" value="$2" tmp=".llama-cpp-docker-opencode.state.$$"
+  awk -F= -v key="$key" -v value="$value" 'BEGIN{done=0} {sub(/\r$/, "")} $1==key {if(!done){print key "=" value; done=1}; next} {print} END{if(!done) print key "=" value}' \
+    .llama-cpp-docker-opencode.state 2>/dev/null > "$tmp" || true
+  mv -- "$tmp" .llama-cpp-docker-opencode.state
+}
+env_has_key() { grep -Eq "^[[:space:]]*$1[[:space:]]*=" .env; }
+env_raw_value() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" .env | tail -n 1 | tr -d '\r'; }
+file_hash() { sha256sum -- "$1" | awk '{print $1}'; }
+target_profile=linux
+grep -qi microsoft /proc/version 2>/dev/null && target_profile=wsl || true
+state_add_target() {
+  local target="$1" current="$(state_value TARGETS)" item found=0 result=''
+  local -a items=()
+  IFS=',' read -r -a items <<< "$current"
+  for item in "${items[@]}"; do
+    [[ -n "$item" ]] || continue
+    [[ "$item" == "$target" ]] && found=1
+    result+="${result:+,}$item"
+  done
+  [[ "$found" == 1 ]] || result+="${result:+,}$target"
+  state_set TARGETS "$result"
+}
+state_remove_target() {
+  local target="$1" current="$(state_value TARGETS)" item result=''
+  local -a items=()
+  IFS=',' read -r -a items <<< "$current"
+  for item in "${items[@]}"; do [[ -n "$item" && "$item" != "$target" ]] && result+="${result:+,}$item"; done
+  state_set TARGETS "$result"
+}
+undo_linux_setup() {
+  local plugin_dir="$config_root/plugins" plugin="$config_root/plugins/llama-cpp-discovery.ts" settings="$config_root/plugins/llama-cpp-discovery.settings.json" manifest="$config_root/plugins/llama-cpp-docker.manifest" app_id expected_plugin expected_settings current_targets new_targets target previous_mode previous_max applied_mode applied_max target_id="$target_profile"
+  if [[ ! -f "$manifest" ]]; then
+    if [[ -f "$plugin" ]] && cmp -s -- "$plugin" docker/opencode-plugin/index.ts; then
+      rm -- "$plugin"
+      if [[ -f "$settings" ]] && grep -Eq '^\{"baseURL":"http[^"]+","context":[0-9]+,"routerMode":(true|false)\}$' "$settings"; then rm -- "$settings"; fi
+      printf 'Removed the legacy llama-cpp-docker OpenCode plugin.\n'
+      printf 'This older setup did not save the previous router setting, so .env was left unchanged.\n'
+      return 0
+    fi
+    printf 'No managed OpenCode setup was found for this Linux profile. No files were changed.\n'
+    return 0
+  fi
+  app_id="$(sed -n 's/^APP_ID=//p' "$manifest" | tail -n 1)"
+  [[ "$app_id" == llama-cpp-docker ]] || { printf 'The OpenCode marker does not belong to this app. No files were changed.\n'; return 1; }
+  expected_plugin="$(sed -n 's/^PLUGIN_SHA256=//p' "$manifest" | tail -n 1)"
+  expected_settings="$(sed -n 's/^SETTINGS_SHA256=//p' "$manifest" | tail -n 1)"
+  if [[ -f "$plugin" ]]; then
+    if [[ "$(file_hash "$plugin")" == "$expected_plugin" ]]; then rm -- "$plugin"; else printf 'Kept modified plugin file: %s\n' "$plugin"; fi
+  fi
+  if [[ -f "$settings" ]]; then
+    if [[ "$(file_hash "$settings")" == "$expected_settings" ]]; then rm -- "$settings"; else printf 'Kept modified settings file: %s\n' "$settings"; fi
+  fi
+  if [[ ! -e "$plugin" && ! -e "$settings" ]]; then rm -- "$manifest"; else printf 'Kept the ownership marker so undo can be retried after reviewing those files.\n'; return 1; fi
+  if [[ -f .llama-cpp-docker-opencode.state ]]; then
+    state_remove_target "$target_id"
+    new_targets="$(state_value TARGETS)"
+    if [[ -z "$new_targets" ]]; then
+      previous_mode="$(state_value ROUTER_MODE_BEFORE)"; applied_mode="$(state_value ROUTER_MODE_APPLIED)"
+      previous_max="$(state_value MODELS_MAX_BEFORE)"; applied_max="$(state_value MODELS_MAX_APPLIED)"
+      if [[ "$(env_raw_value LLAMA_ROUTER_MODE | tr '[:upper:]' '[:lower:]')" == "$applied_mode" ]]; then
+        if [[ "$(state_value ROUTER_MODE_BEFORE_PRESENT)" == true ]]; then save_env_value LLAMA_ROUTER_MODE "$previous_mode"; else remove_env_value LLAMA_ROUTER_MODE; fi
+      else printf 'LLAMA_ROUTER_MODE changed after setup; keeping its current value.\n'; fi
+      if [[ "$(state_value MODELS_MAX_TOUCHED)" == true ]]; then
+        if [[ "$(env_raw_value LLAMA_MODELS_MAX)" == "$applied_max" ]]; then
+          if [[ "$(state_value MODELS_MAX_BEFORE_PRESENT)" == true ]]; then save_env_value LLAMA_MODELS_MAX "$previous_max"; else remove_env_value LLAMA_MODELS_MAX; fi
+        else printf 'LLAMA_MODELS_MAX changed after setup; keeping its current value.\n'; fi
+      fi
+      rm -f -- .llama-cpp-docker-opencode.state
+    fi
+  fi
+  rmdir -- "$plugin_dir" 2>/dev/null || true
+  printf 'OpenCode setup was undone for this Linux profile. Restart OpenCode to apply the change.\n'
+  printf 'If the router setting was restored, restart llama.cpp from the manager menu to apply it.\n'
+}
 
 [[ -f .env ]] || cp .env.example .env
 port="$(env_value LLAMA_PORT 8080)"
@@ -37,6 +117,13 @@ if curl -fsS --max-time 3 "http://127.0.0.1:$port/health" >/dev/null 2>&1; then
 else
   printf 'llama.cpp: not reachable on port %s. The plugin will keep checking after the service starts.\n' "$port"
 fi
+printf '\nOPENCODE SETUP\n'
+printf '  1. Configure or update the llama.cpp connection\n'
+printf '%s\n' "  2. Undo this app's OpenCode changes"
+while true; do
+  read -r -p 'Choose [1/2], or Q to cancel: ' action
+  case "${action,,}" in 1) break ;; 2) undo_linux_setup; exit $? ;; q) printf 'No changes made.\n'; exit 0 ;; *) printf 'Choose 1, 2, or Q.\n' ;; esac
+done
 printf '\nMODEL DISCOVERY\n'
 printf '  1. Discover the model currently served by llama.cpp\n'
 printf '  2. Discover all cached models using llama.cpp multi-model router mode\n'
@@ -51,17 +138,39 @@ if [[ -z "$opencode_bin" && ! -d "$config_root" ]]; then
 fi
 target_router=false
 [[ "$choice" == 2 ]] && target_router=true
-if [[ "$target_router" != "$router_mode" ]]; then
-  save_env_value LLAMA_ROUTER_MODE "$target_router"
-  if [[ "$target_router" == true ]]; then save_env_value LLAMA_MODELS_MAX 1; fi
-  printf 'Saved llama.cpp discovery mode in .env.\n'
+if [[ "$(state_value APP_ID)" != llama-cpp-docker ]]; then
+  state_set APP_ID llama-cpp-docker
+  if env_has_key LLAMA_ROUTER_MODE; then state_set ROUTER_MODE_BEFORE_PRESENT true; state_set ROUTER_MODE_BEFORE "$(env_raw_value LLAMA_ROUTER_MODE)"
+  else state_set ROUTER_MODE_BEFORE_PRESENT false; state_set ROUTER_MODE_BEFORE ''; fi
+  if env_has_key LLAMA_MODELS_MAX; then state_set MODELS_MAX_BEFORE_PRESENT true; state_set MODELS_MAX_BEFORE "$(env_raw_value LLAMA_MODELS_MAX)"
+  else state_set MODELS_MAX_BEFORE_PRESENT false; state_set MODELS_MAX_BEFORE ''; fi
 fi
-
 plugin_dir="$config_root/plugins"
 mkdir -p "$plugin_dir"
+manifest="$plugin_dir/llama-cpp-docker.manifest"
+if [[ -f "$manifest" ]]; then
+  [[ "$(sed -n 's/^APP_ID=//p' "$manifest" | tail -n 1)" == llama-cpp-docker ]] || { printf 'Plugin marker belongs to another app; refusing to overwrite it.\n'; exit 1; }
+  [[ "$(file_hash "$plugin_dir/llama-cpp-discovery.ts")" == "$(sed -n 's/^PLUGIN_SHA256=//p' "$manifest" | tail -n 1)" ]] || { printf 'Plugin file was customized after setup; review it before updating.\n'; exit 1; }
+  [[ "$(file_hash "$plugin_dir/llama-cpp-discovery.settings.json")" == "$(sed -n 's/^SETTINGS_SHA256=//p' "$manifest" | tail -n 1)" ]] || { printf 'Plugin settings were customized after setup; review them before updating.\n'; exit 1; }
+elif [[ -e "$plugin_dir/llama-cpp-discovery.ts" || -e "$plugin_dir/llama-cpp-discovery.settings.json" ]]; then
+  cmp -s -- "$plugin_dir/llama-cpp-discovery.ts" docker/opencode-plugin/index.ts || { printf 'An unmarked OpenCode plugin file already exists. It was left untouched.\n'; exit 1; }
+  if [[ -f "$plugin_dir/llama-cpp-discovery.settings.json" ]] && { ! grep -Eq '^\{"baseURL":"http[^"]+","context":[0-9]+,"routerMode":(true|false)\}$' "$plugin_dir/llama-cpp-discovery.settings.json"; }; then
+    printf 'An unmarked OpenCode settings file was customized. It was left untouched.\n'; exit 1
+  fi
+fi
 cp docker/opencode-plugin/index.ts "$plugin_dir/llama-cpp-discovery.ts"
-printf '{"baseURL":"http://127.0.0.1:%s","context":%s,"routerMode":%s}\n' "$port" "$context" "$target_router" > "$plugin_dir/llama-cpp-discovery.settings.json"
+printf '{"baseURL":"http://127.0.0.1:%s","context":%s,"routerMode":%s,"managedBy":"llama-cpp-docker"}\n' "$port" "$context" "$target_router" > "$plugin_dir/llama-cpp-discovery.settings.json"
 chmod 600 "$plugin_dir/llama-cpp-discovery.settings.json"
+printf 'APP_ID=llama-cpp-docker\nPLUGIN_SHA256=%s\nSETTINGS_SHA256=%s\n' "$(file_hash "$plugin_dir/llama-cpp-discovery.ts")" "$(file_hash "$plugin_dir/llama-cpp-discovery.settings.json")" > "$manifest"
+chmod 600 "$manifest"
+state_set ROUTER_MODE_APPLIED "$target_router"
+if [[ "$target_router" == true ]]; then state_set MODELS_MAX_TOUCHED true; state_set MODELS_MAX_APPLIED 1; fi
+state_add_target "$target_profile"
+if [[ "$target_router" != "$router_mode" ]]; then
+  save_env_value LLAMA_ROUTER_MODE "$target_router"
+  printf 'Saved llama.cpp discovery mode in .env.\n'
+fi
+if [[ "$target_router" == true && "$(env_value LLAMA_MODELS_MAX '')" != 1 ]]; then save_env_value LLAMA_MODELS_MAX 1; fi
 printf '\n%s\n' "Installed dynamic model discovery in $plugin_dir"
 printf '\nNEXT STEPS\n'
 printf '  1. Restart llama.cpp with main menu option 3 if router mode changed.\n'

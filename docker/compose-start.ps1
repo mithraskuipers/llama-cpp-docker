@@ -46,7 +46,12 @@ if (Test-Path -LiteralPath $envPath) {
 if ($modelText.Length -ge 2 -and (($modelText.StartsWith('"') -and $modelText.EndsWith('"')) -or ($modelText.StartsWith("'") -and $modelText.EndsWith("'")))) {
     $modelText = $modelText.Substring(1, $modelText.Length - 2)
 }
-if ([string]::IsNullOrWhiteSpace($modelText)) {
+$routerModeText = 'false'
+if (Test-Path -LiteralPath $envPath) {
+    $routerLine = Get-Content -LiteralPath $envPath | Where-Object { $_ -match '^\s*LLAMA_ROUTER_MODE\s*=' } | Select-Object -Last 1
+    if ($routerLine -match '^\s*LLAMA_ROUTER_MODE\s*=\s*(.*)$') { $routerModeText = $matches[1].Trim().Trim('"').Trim("'") }
+}
+if ([string]::IsNullOrWhiteSpace($modelText) -and $routerModeText -notmatch '^(?i:true|yes|1|on)$') {
     Write-Host 'ERROR: No model is configured in .env. Choose a model in the setup prompt before starting the service.' -ForegroundColor Red
     exit 2
 }

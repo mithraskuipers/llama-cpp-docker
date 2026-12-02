@@ -91,7 +91,7 @@ if ($tokenLine -match '^\s*HF_TOKEN\s*=\s*.+$') { Write-Host 'Token: saved (hidd
 Write-Host '  10. Set or remove Hugging Face token'
 Write-Host ''
 Write-Host 'OPENCODE' -ForegroundColor Cyan
-Write-Host '  11. Configure OpenCode for llama.cpp model discovery'
+Write-Host '  11. Configure or undo OpenCode connection'
 Write-Host ''
 Write-Host 'Q. Quit' -ForegroundColor Gray
 Write-Host ''

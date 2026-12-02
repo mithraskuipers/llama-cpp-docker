@@ -264,13 +264,28 @@ if not defined EXISTING_SERVICE_STATE if not exist .backend if not exist .image-
   echo llama.cpp is not installed yet. Choose 5 to install or reinstall.
   goto :mainMenu
 )
-if /i "!EXISTING_SERVICE_STATE!"=="running" (
-  echo Stopping llama.cpp cleanly before restart...
-  docker stop --time 10 llama-cpp >nul
-  if errorlevel 1 (echo ERROR: Could not stop llama.cpp for restart.& goto :failed)
-  set "EXISTING_SERVICE_STATE=exited"
-) else echo The service is stopped. Starting it with the saved configuration...
-goto :menuStart
+if not defined EXISTING_SERVICE_STATE goto :menuStart
+set "START_PROFILE=cpu"
+set "START_IMAGE_MODE=source"
+if /i "!EXISTING_SERVICE_IMAGE!"=="local/llama-cpp:cuda-prebuilt" (set "START_PROFILE=cuda"& set "START_IMAGE_MODE=prebuilt")
+if /i "!EXISTING_SERVICE_IMAGE!"=="local/llama-cpp:cpu-prebuilt" set "START_IMAGE_MODE=prebuilt"
+if /i "!EXISTING_SERVICE_IMAGE!"=="local/llama-cpp:cuda" set "START_PROFILE=cuda"
+set COMPOSE=docker compose -f docker/docker-compose.yml
+if /i "!START_PROFILE!"=="cuda" set COMPOSE=!COMPOSE! -f docker/docker-compose.cuda.yml
+if /i "!START_IMAGE_MODE!"=="prebuilt" if /i "!START_PROFILE!"=="cpu" set COMPOSE=!COMPOSE! -f docker/docker-compose.prebuilt.yml
+if /i "!START_IMAGE_MODE!"=="prebuilt" if /i "!START_PROFILE!"=="cuda" set COMPOSE=!COMPOSE! -f docker/docker-compose.prebuilt.cuda.yml
+echo Restarting the existing llama.cpp container. Downloaded model files remain in models\downloaded.
+docker restart --time 10 llama-cpp >"%TEMP%\llama-restart-output.txt" 2>&1
+if errorlevel 1 (
+  type "%TEMP%\llama-restart-output.txt"
+  echo The existing container could not restart. Recreating it with the installed image and saved model files...
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\compose-start.ps1" -Profile "!START_PROFILE!" -ImageMode "!START_IMAGE_MODE!" -StartInstalled
+  if errorlevel 1 goto :failed
+) else (
+  type "%TEMP%\llama-restart-output.txt"
+)
+del "%TEMP%\llama-restart-output.txt" >nul 2>nul
+goto :menuWaitReady
 :menuStatus
 if not defined EXISTING_SERVICE_STATE (
   echo No llama.cpp container is installed. Choose 5 to install it.
@@ -557,7 +572,7 @@ echo   4. Select Apply ^& restart and wait for Docker Desktop to start.
 exit /b 0
 :waitForReady
 set /a WAIT_COUNT=0
-powershell -NoProfile -Command "Write-Host '[ STARTING ]' -ForegroundColor Yellow; Write-Host 'Waiting for the model to download and load. Press X at any time to cancel and stop the download.'"
+powershell -NoProfile -Command "Write-Host '[ STARTING ]' -ForegroundColor Yellow; Write-Host 'llama.cpp reuses cached model files and downloads only files that are missing. Press X at any time to cancel startup.'"
 echo Status and accurate download progress are refreshed every 10 seconds when supported by llama.cpp.
 :waitForReadyLoop
 set "CONTAINER_ID="

@@ -3,5 +3,6 @@
 !.env.example
 .backend
 .image-mode
+.llama-cpp-docker-opencode.state
 /cache/
 /models/

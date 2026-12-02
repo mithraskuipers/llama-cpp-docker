@@ -174,5 +174,5 @@ if ($totalBytes -gt 0) {
     $percent = [math]::Min(100, [math]::Floor(100 * [double]$loadProgress.value))
     Write-Host ("  MODEL LOAD      {0}%  {1}" -f $percent,$stage) -ForegroundColor Cyan
 } else {
-    Write-Host '  MODEL STATUS    Downloading or loading. Waiting for byte progress from llama.cpp...' -ForegroundColor Cyan
+    Write-Host '  MODEL STATUS    No download progress reported. llama.cpp may be loading cached files; missing files will show download progress here.' -ForegroundColor Cyan
 }
