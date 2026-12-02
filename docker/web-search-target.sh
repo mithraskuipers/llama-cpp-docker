@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+app_id='llama-cpp-docker-websearch'
+server_name='llama-cpp-web-search'
+mcp_image='isokoliuk/mcp-searxng:2.11.0'
+network_name='llama-cpp-docker-websearch'
+config_root="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
+config_json="$config_root/opencode.json"
+config_jsonc="$config_root/opencode.jsonc"
+command_file="$config_root/commands/llama-search.md"
+state_file="$config_root/.llama-cpp-docker-websearch.state"
+marker='<!-- managed-by: llama-cpp-docker -->'
+
+file_hash() { sha256sum -- "$1" | awk '{print $1}'; }
+state_value() { grep -F "${1}=" "$state_file" 2>/dev/null | tail -n 1 | cut -d= -f2-; }
+state_set() {
+  local key="$1" value="$2" tmp="${state_file}.tmp"
+  awk -F= -v key="$key" '$1 != key { print }' "$state_file" 2>/dev/null > "$tmp" || true
+  printf '%s=%s\n' "$key" "$value" >> "$tmp"
+  mv -- "$tmp" "$state_file"
+}
+write_search_command() {
+  mkdir -p "$config_root/commands"
+  cat > "$command_file" <<EOF
+---
+description: Search the web with the local SearXNG service
+---
+$marker
+Use the connected SearXNG web search tool to search the web for: \$ARGUMENTS
+Open the most relevant results with the URL-reading tool when useful. Answer concisely and include the source URLs.
+EOF
+}
+check_managed_config() {
+  local f expected actual
+  [[ -f "$state_file" ]] || return 1
+  for f in opencode.json opencode.jsonc; do
+    expected="$(state_value "AFTER_${f}")"
+    [[ -n "$expected" ]] || continue
+    if [[ -f "$config_root/$f" ]]; then actual="$(file_hash "$config_root/$f")"; else actual=missing; fi
+    [[ "$actual" == "$expected" ]] || return 2
+  done
+  if [[ -f "$command_file" && "$(file_hash "$command_file")" != "$(state_value COMMAND_SHA256)" ]]; then return 2; fi
+  return 0
+}
+configure_search() {
+  local opencode_bin current_list f before after changed=0
+  opencode_bin="$(command -v opencode 2>/dev/null || true)"
+  if [[ -z "$opencode_bin" ]]; then echo 'OpenCode CLI is unavailable in this profile.' >&2; return 1; fi
+  if [[ -f "$state_file" ]]; then
+    if check_managed_config; then echo 'Web search is already configured for this OpenCode profile.'; return 0
+    else echo 'OpenCode config changed since setup. It was left untouched; review it before updating or undoing.' >&2; return 1; fi
+  fi
+  if [[ -e "$command_file" ]]; then echo "The global command $command_file already exists and was left untouched." >&2; return 1; fi
+  current_list="$(opencode mcp list 2>/dev/null || true)"
+  if [[ "$current_list" == *"$server_name"* ]]; then echo "An MCP server named $server_name already exists but is not managed by this app. It was left untouched." >&2; return 1; fi
+  mkdir -p "$config_root"
+  : > "$state_file"
+  state_set APP_ID "$app_id"
+  for f in opencode.json opencode.jsonc; do
+    if [[ -f "$config_root/$f" ]]; then
+      cp -p -- "$config_root/$f" "$config_root/.llama-cpp-docker-websearch-backup.$f"
+      state_set "BEFORE_EXISTS_$f" true
+      state_set "BEFORE_HASH_$f" "$(file_hash "$config_root/$f")"
+    else state_set "BEFORE_EXISTS_$f" false; fi
+  done
+  echo 'Registering SearXNG as a global OpenCode MCP server...'
+  if ! opencode mcp add "$server_name" --global --env SEARXNG_URL=http://searxng:8080 -- docker run --rm -i --network "$network_name" -e SEARXNG_URL "$mcp_image"; then
+    echo 'OpenCode could not add the MCP server. Restoring config files changed during setup.' >&2
+    for f in opencode.json opencode.jsonc; do
+      if [[ "$(state_value "BEFORE_EXISTS_$f")" == true ]]; then cp -p -- "$config_root/.llama-cpp-docker-websearch-backup.$f" "$config_root/$f"; else rm -f -- "$config_root/$f"; fi
+      rm -f -- "$config_root/.llama-cpp-docker-websearch-backup.$f"
+    done
+    rm -f -- "$state_file"
+    return 1
+  fi
+  for f in opencode.json opencode.jsonc; do
+    if [[ -f "$config_root/$f" ]]; then
+      before="$(state_value "BEFORE_HASH_$f")"; after="$(file_hash "$config_root/$f")"
+      if [[ "$before" != "$after" ]]; then state_set "AFTER_$f" "$after"; changed=1; fi
+    fi
+  done
+  if (( changed == 0 )); then echo 'OpenCode reported success but no global config file changed.' >&2; return 1; fi
+  write_search_command
+  state_set COMMAND_SHA256 "$(file_hash "$command_file")"
+  printf 'Configured web search in this OpenCode profile.\n'
+  printf 'Restart OpenCode and use /llama-search <question> to search explicitly.\n'
+}
+undo_search() {
+  local f expected actual complete=1
+  [[ -f "$state_file" ]] || { echo 'No app-managed SearXNG setup was found in this OpenCode profile.'; return 0; }
+  [[ "$(state_value APP_ID)" == "$app_id" ]] || { echo 'The web-search ownership marker is invalid; no files were changed.' >&2; return 1; }
+  if [[ -f "$command_file" ]]; then
+    if grep -Fq "$marker" "$command_file" && [[ "$(file_hash "$command_file")" == "$(state_value COMMAND_SHA256)" ]]; then rm -- "$command_file"; echo 'Removed /llama-search.'
+    else echo 'The search command changed after setup, so it was kept.'; complete=0; fi
+  fi
+  for f in opencode.json opencode.jsonc; do
+    expected="$(state_value "AFTER_$f")"; [[ -n "$expected" ]] || continue
+    if [[ -f "$config_root/$f" ]]; then actual="$(file_hash "$config_root/$f")"; else actual=missing; fi
+    if [[ "$actual" != "$expected" ]]; then echo "OpenCode config $f changed after setup, so it was kept."; complete=0; continue; fi
+    if [[ "$(state_value "BEFORE_EXISTS_$f")" == true ]]; then cp -p -- "$config_root/.llama-cpp-docker-websearch-backup.$f" "$config_root/$f"
+    else rm -f -- "$config_root/$f"; fi
+    rm -f -- "$config_root/.llama-cpp-docker-websearch-backup.$f"
+  done
+  if (( complete )); then rm -f -- "$state_file"; echo 'OpenCode web search setup was undone. SearXNG and its data were kept.'
+  else echo 'Changed files were kept. Run Undo again after reviewing them.'; fi
+}
+
+case "${1:-}" in
+  configure) configure_search ;;
+  undo) undo_search ;;
+  *) echo 'Usage: web-search-target.sh configure|undo' >&2; exit 2 ;;
+esac

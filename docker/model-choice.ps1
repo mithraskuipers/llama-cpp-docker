@@ -1,3 +1,5 @@
+param([switch]$RouterMode)
+
 $ErrorActionPreference = 'Stop'
 
 $suggestedModel = 'mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF'
@@ -193,6 +195,7 @@ Write-Host ''
 Write-Host 'Model setup' -ForegroundColor Cyan
 Write-Host 'Model files can take significant time and disk space to download.' -ForegroundColor Yellow
 Write-Host 'Downloaded models: .\models\downloaded    |    Add your own GGUF files: .\models\manual' -ForegroundColor DarkGray
+if ($RouterMode) { Write-Host 'Router mode will stay enabled. The selected model will download into the router cache and become available automatically.' -ForegroundColor Cyan }
 Write-Host 'Suggested models:' -ForegroundColor Cyan
 $deepseekStatus = if ($suggestedCached) { 'cached locally' } else { 'download required, about 1.2 GB' }
 $visionStatus = if ($visionCached) { 'cached locally' } else { 'download required, about 5.8 GB including vision projector' }
@@ -229,6 +232,11 @@ switch ($choice) {
             Write-Host 'Enter a repo in the form user/model or user/model:quantization.' -ForegroundColor Red
             exit 2
         }
+        if ($RouterMode -and $selectedModel -notmatch ':') {
+            $quant = Read-Host 'Router download quantization tag (default Q4_K_M)'
+            if ([string]::IsNullOrWhiteSpace($quant)) { $quant = 'Q4_K_M' }
+            $selectedModel += ':' + $quant.Trim().TrimStart(':')
+        }
     }
     $localChoiceNumber {
         if ($localModels.Count -eq 0) {
@@ -260,7 +268,7 @@ switch ($choice) {
 
 $selectedHfFile = ''
 if ($selectedModel -notmatch '\.gguf$') {
-    if ($selectedModel -match '^huihui-ai/Huihui-DeepSeek-V4\.1-Flash-1017-abliterated-GGUF(?::.*)?$') {
+    if (-not $RouterMode -and $selectedModel -match '^huihui-ai/Huihui-DeepSeek-V4\.1-Flash-1017-abliterated-GGUF(?::.*)?$') {
         Write-Host ''
         Write-Host 'This repository mixes complete model files with patch data that cannot be loaded directly.' -ForegroundColor Yellow
         Write-Host 'Choose a complete model below. The table shows total size before any download starts.' -ForegroundColor Yellow
@@ -270,7 +278,7 @@ if ($selectedModel -notmatch '\.gguf$') {
         if ($null -eq $variant) { Write-Host 'Model selection cancelled. No model was changed or started.' -ForegroundColor Yellow; exit 10 }
         $selectedModel = $repoBase
         if ($variant.StartsWith(':')) { $selectedModel += $variant } elseif ($variant) { $selectedHfFile = $variant } elseif ($previousTag) { $selectedModel += ":$previousTag" }
-    } elseif ($choice -eq $customChoice -and $selectedModel -notmatch ':') {
+    } elseif ($choice -eq $customChoice -and $selectedModel -notmatch ':' -and -not $RouterMode) {
         $variant = Select-HfVariant $selectedModel
         if ($null -eq $variant) { Write-Host 'Model selection cancelled. No model was changed or started.' -ForegroundColor Yellow; exit 10 }
         if ($variant.StartsWith(':')) { $selectedModel += $variant } elseif ($variant) { $selectedHfFile = $variant }
@@ -278,6 +286,7 @@ if ($selectedModel -notmatch '\.gguf$') {
 }
 
 Save-ConfiguredModel $selectedModel
+if ($RouterMode) { $selectedHfFile = '' }
 Save-HfFile $selectedHfFile
 $env:LLAMA_MODEL = $selectedModel
 if (Test-ModelCached $selectedModel) {

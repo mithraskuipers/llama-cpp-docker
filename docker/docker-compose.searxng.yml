@@ -1,0 +1,18 @@
+services:
+  searxng:
+    image: ${SEARXNG_IMAGE:-docker.io/searxng/searxng:latest}
+    container_name: llama-cpp-searxng
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SEARXNG_PORT:-8888}:8080"
+    volumes:
+      - ../.data/searxng/config:/etc/searxng
+      - ../.data/searxng/data:/var/cache/searxng
+    networks:
+      default:
+        aliases:
+          - searxng
+
+networks:
+  default:
+    name: llama-cpp-docker-websearch

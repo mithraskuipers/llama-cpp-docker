@@ -93,11 +93,14 @@ Write-Host ''
 Write-Host 'OPENCODE' -ForegroundColor Cyan
 Write-Host '  11. Configure or undo OpenCode connection'
 Write-Host ''
+Write-Host 'WEB SEARCH' -ForegroundColor Cyan
+Write-Host '  12. Configure OpenCode web search (SearXNG)'
+Write-Host ''
 Write-Host 'Q. Quit' -ForegroundColor Gray
 Write-Host ''
 
 while ($true) {
-    $selection = Read-Host 'Choose [1-11, Q to quit]'
+    $selection = Read-Host 'Choose [1-12, Q to quit]'
     switch ($selection) {
         { $_ -match '^(?i:q)$' } { exit 27 }
         '1' { exit 21 }
@@ -111,6 +114,7 @@ while ($true) {
         '9' { exit 30 }
         '10' { exit 31 }
         '11' { exit 32 }
-        default { Write-Host 'Enter a number from 1 to 11, or Q to quit.' -ForegroundColor Yellow }
+        '12' { exit 33 }
+        default { Write-Host 'Enter a number from 1 to 12, or Q to quit.' -ForegroundColor Yellow }
     }
 }

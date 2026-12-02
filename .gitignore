@@ -6,3 +6,4 @@
 .llama-cpp-docker-opencode.state
 /cache/
 /models/
+/.data/

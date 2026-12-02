@@ -293,11 +293,12 @@ model_is_cached() {
   return 1
 }
 select_model() {
-  local configured_model model cache_repo cache_dir model_cached=0 choice default_choice local_model selected_hf_file
+  local configured_model model cache_repo cache_dir model_cached=0 choice default_choice local_model selected_hf_file router_mode
   local_models=()
   selected_hf_file=''
   while IFS= read -r local_model; do local_models+=("$local_model"); done < <({ find models/manual -type f -iname '*.gguf' ! -iname 'mmproj*' 2>/dev/null; find models -maxdepth 1 -type f -iname '*.gguf' ! -iname 'mmproj*' 2>/dev/null; } | sort)
   configured_model="${LLAMA_MODEL:-}"
+  router_mode="$(sed -n 's/^[[:space:]]*LLAMA_ROUTER_MODE[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d '[:space:]')"
   if [[ -z "$configured_model" ]]; then
     configured_model="$(grep -E '^[[:space:]]*LLAMA_MODEL[[:space:]]*=' .env | tail -n 1 | sed -E 's/^[^=]*=//; s/^[[:space:]]*//; s/[[:space:]]*$//')"
     if [[ "$configured_model" == \"*\" ]]; then configured_model="${configured_model:1:${#configured_model}-2}"
@@ -328,6 +329,7 @@ select_model() {
   printf '\n%sModel setup%s\n' "$color_cyan" "$color_reset"
   printf '%sModel files can take significant time and disk space to download.%s\n' "$color_yellow" "$color_reset"
   printf 'Downloaded models go in ./models/downloaded. Add your own GGUF files to ./models/manual.\n'
+  if [[ "$router_mode" =~ ^([Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|1|[Oo][Nn])$ ]]; then printf '%sRouter mode will stay enabled. The selected model will download into the router cache and become available automatically.%s\n' "$color_cyan" "$color_reset"; fi
   printf '%sSuggested models:%s\n' "$color_cyan" "$color_reset"
   printf '  1. DeepSeek R1 Distill Qwen 1.5B Abliterated, text, Q4_K_M [%s]\n     %s\n' "$suggested_deepseek_status" "$suggested_deepseek"
   printf '  2. Huihui Qwen3 VL 8B Abliterated, image + text, Q4_K_M [%s]\n     %s\n' "$suggested_vision_status" "$suggested_vision"
@@ -356,7 +358,10 @@ select_model() {
     "$custom_choice")
       read -r -p 'Hugging Face model repo (user/model or user/model:quantization): ' model
       [[ "$model" =~ ^[^/[:space:]]+/[^/[:space:]]+(:[^/[:space:]]+)?$ ]] || fail 'Enter a model repo in the form user/model or user/model:quantization.'
-      if [[ "${model,,}" != huihui-ai/huihui-deepseek-v4.1-flash-1017-abliterated-gguf* && "$model" != *:* ]]; then
+      if [[ "$router_mode" =~ ^([Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|1|[Oo][Nn])$ && "$model" != *:* ]]; then
+        read -r -p 'Router download quantization tag [Q4_K_M]: ' quant_tag
+        model="$model:${quant_tag:-Q4_K_M}"
+      elif [[ "${model,,}" != huihui-ai/huihui-deepseek-v4.1-flash-1017-abliterated-gguf* && "$model" != *:* ]]; then
         select_hf_variant "$model" || fail 'Model selection cancelled. No model was changed or started.'
       fi
       ;;
@@ -370,7 +375,7 @@ select_model() {
     "$defer_choice") printf 'Model setup deferred. No model will be downloaded and no server was started.\nRun ./start.sh again when you are ready to choose a model.\n'; exit 0 ;;
     *) fail "Choose a number from 1 to $defer_choice." ;;
   esac
-  if [[ "${model,,}" == huihui-ai/huihui-deepseek-v4.1-flash-1017-abliterated-gguf* ]]; then
+  if [[ ! "$router_mode" =~ ^([Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|1|[Oo][Nn])$ && "${model,,}" == huihui-ai/huihui-deepseek-v4.1-flash-1017-abliterated-gguf* ]]; then
     printf '\n%sThis repository contains Maya patch files that llama.cpp cannot load by themselves.%s\n' "$color_yellow" "$color_reset"
     printf 'Select a standalone GGUF variant from the repository file list.\n'
     local model_base="${model%%:*}"; select_hf_variant "$model_base" || fail 'Model selection cancelled. No model was changed or started.'
@@ -378,6 +383,7 @@ select_model() {
     fi
   fi
   save_model_to_env "$model"
+  if [[ "$router_mode" =~ ^([Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|1|[Oo][Nn])$ ]]; then selected_hf_file=''; fi
   save_setting_to_env LLAMA_ARG_HF_FILE "$selected_hf_file"
   export LLAMA_ARG_HF_FILE="$selected_hf_file"
   export LLAMA_MODEL="$model"
@@ -640,6 +646,8 @@ print_main_menu() {
   printf '  10. Set or remove Hugging Face token\n'
   printf '\n%sOPENCODE%s\n' "$color_cyan" "$color_reset"
   printf '  11. Configure or undo OpenCode connection\n'
+  printf '\n%sWEB SEARCH%s\n' "$color_cyan" "$color_reset"
+  printf '  12. Configure OpenCode web search (SearXNG)\n'
   printf '\n%sQ. Quit%s\n' "$color_cyan" "$color_reset"
 }
 menu_hf_token() {
@@ -840,6 +848,9 @@ menu_restart_service() {
 menu_opencode() {
   bash docker/opencode-configure.sh || printf '%sOpenCode setup did not complete. Review the message above.%s\n' "$color_yellow" "$color_reset"
 }
+menu_websearch() {
+  bash docker/web-search.sh || printf '%sWeb search setup did not complete. Review the message above.%s\n' "$color_yellow" "$color_reset"
+}
 menu_uninstall() {
   local answer
   printf 'This removes the llama.cpp container and project images.\nYour .env settings and all files under models/ will be kept.\n'
@@ -852,18 +863,26 @@ menu_uninstall() {
   return 0
 }
 menu_manage_models() {
+  local router_mode
   if [[ ! -f .backend && ! -f .image-mode && -z "$existing_container_state" ]]; then
     echo 'Install llama.cpp first, then use this option to add or switch models.'
     return 0
   fi
   [[ -f .env ]] || cp .env.example .env || fail 'Could not create .env.'
-  if grep -Eiq '^[[:space:]]*LLAMA_ROUTER_MODE[[:space:]]*=[[:space:]]*(true|yes|1|on)[[:space:]]*$' .env; then
-    printf 'The service is in multi-model router mode. Add models through the llama.cpp model picker or download them in single-model mode first; router mode exposes models already in the llama.cpp cache and ./models/manual.\n'
-    return 0
-  fi
+  router_mode="$(sed -n 's/^[[:space:]]*LLAMA_ROUTER_MODE[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d '[:space:]')"
   mkdir -p models/manual models/downloaded/llama.cpp models/downloaded/huggingface || fail 'Unable to create the model folders.'
   select_model
   load_saved_configuration
+  if [[ "$router_mode" =~ ^([Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|1|[Oo][Nn])$ ]]; then
+    if [[ "$existing_container_state" != running ]]; then
+      printf '\nStarting the multi-model service so it can download the selected model...\n'
+      start_compose_with_port installed
+      wait_for_ready llama-cpp
+      if (( startup_cancelled )); then startup_cancelled=0; return 0; fi
+    fi
+    bash docker/model-router-download.sh "${LLAMA_MODEL:-}" || printf '%sThe router could not add this model. Review the error above and retry.%s\n' "$color_yellow" "$color_reset"
+    return 0
+  fi
   echo 'Applying the selected model. The service will restart; downloads are stored in ./models/downloaded.'
   start_compose_with_port installed
   wait_for_ready
@@ -968,7 +987,7 @@ run_main_menu() {
     fi
     print_main_menu
     printf '\n'
-    if ! read -r -p 'Choose [1-11, Q to quit]: ' choice; then echo 'No changes made.'; exit 0; fi
+    if ! read -r -p 'Choose [1-12, Q to quit]: ' choice; then echo 'No changes made.'; exit 0; fi
     case "$choice" in
       q|Q) echo 'Goodbye.'; exit 0 ;;
       1) menu_start_service ;;
@@ -984,7 +1003,8 @@ run_main_menu() {
       9) menu_model_cache ;;
       10) menu_hf_token ;;
       11) menu_opencode ;;
-      *) echo 'Choose a number from 1 to 11, or Q to quit.' >&2 ;;
+      12) menu_websearch ;;
+      *) echo 'Choose a number from 1 to 12, or Q to quit.' >&2 ;;
     esac
     printf '\n'
   done
