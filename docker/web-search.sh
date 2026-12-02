@@ -62,6 +62,7 @@ start_service() {
       printf 'OpenCode MCP connects through a private Docker network.\n'
       return 0
     fi
+    (( attempt % 5 == 0 )) && printf 'Waiting for SearXNG to become ready (%s seconds)...\n' "$((attempt * 2))"
     sleep 2
   done
   echo 'SearXNG did not return JSON search results within 90 seconds. Recent container logs:' >&2
@@ -77,13 +78,37 @@ uninstall_service() {
 }
 
 [[ -f .env ]] || cp .env.example .env
-service_state="$(docker inspect --format='{{.State.Status}}' llama-cpp-searxng 2>/dev/null || echo not installed)"
+if command -v docker >/dev/null 2>&1; then
+  service_state="$(docker inspect --format='{{.State.Status}}' llama-cpp-searxng 2>/dev/null || echo not installed)"
+else
+  service_state='unavailable'
+fi
 config_root="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
 open_code_status='not detected'
 command -v opencode >/dev/null 2>&1 && open_code_status='available'
 [[ -d "$config_root" && "$open_code_status" == not\ detected ]] && open_code_status='config found'
 configured='not configured'
 [[ -f "$config_root/.llama-cpp-docker-websearch.state" ]] && configured='configured'
+if [[ "${1:-}" == --status-json ]]; then
+  python3 - "$service_state" "$(service_port)" "$open_code_status" "$configured" "$(command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && echo Available || echo Unavailable)" <<'PY'
+import json, sys
+service, port, opencode, configured, docker = sys.argv[1:]
+print(json.dumps({"Service": service, "Port": port, "Profiles": [{"Label": "This Linux profile", "Distro": "", "OpenCode": "CLI available" if opencode == "available" else opencode, "Docker": docker, "Configured": configured == "configured"}]}))
+PY
+  exit 0
+fi
+if [[ "${1:-}" == --action ]]; then
+  action="${2:-}"
+  case "$action" in
+    configure) start_service && docker pull "$mcp_image" && bash docker/web-search-target.sh configure ;;
+    undo) bash docker/web-search-target.sh undo ;;
+    start) start_service ;;
+    stop) compose stop searxng && printf 'SearXNG stopped. Settings and data are preserved.\n' ;;
+    remove) docker rm -f llama-cpp-searxng >/dev/null 2>&1 || true; printf 'SearXNG container removed. Configuration and data remain under .data/searxng.\n' ;;
+    *) printf 'Unknown web search action.\n' >&2; exit 2 ;;
+  esac
+  exit $?
+fi
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
   cyan=$'\033[36m'; green=$'\033[32m'; yellow=$'\033[33m'; gray=$'\033[90m'; reset=$'\033[0m'
 else

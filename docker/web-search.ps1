@@ -1,3 +1,9 @@
+param(
+    [switch]$StatusJson,
+    [ValidateSet('configure','undo','start','stop','remove')][string]$Action,
+    [string]$Target
+)
+
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSCommandPath)
 Set-Location $root
@@ -91,6 +97,7 @@ function Start-Searxng {
             $reply = Invoke-RestMethod -Uri "http://127.0.0.1:$port/search?q=llama.cpp&format=json" -TimeoutSec 3
             if ($null -ne $reply.results) { Write-Host "SearXNG is ready at http://localhost:$port" -ForegroundColor Green; return $true }
         } catch { }
+        if (($attempt + 1) % 5 -eq 0) { Write-Host "Waiting for SearXNG to become ready ($((($attempt + 1) * 2)) seconds)..." -ForegroundColor Gray }
         Start-Sleep -Seconds 2
     }
     Write-Host 'SearXNG did not return JSON search results within 90 seconds. Recent logs:' -ForegroundColor Red
@@ -192,6 +199,40 @@ $serviceState = $serviceProbe.Output.Trim()
 if ($serviceProbe.ExitCode -ne 0 -and $serviceState -match '(?i)no such (object|container)|not found') { $serviceState = 'not installed' }
 elseif ($serviceProbe.ExitCode -ne 0) { $serviceState = 'unavailable' }
 elseif (-not $serviceState) { $serviceState = 'not installed' }
+
+if ($StatusJson) {
+    $profiles = @($targets | ForEach-Object { [ordered]@{ Label=$_.Label; Distro=$_.Distro; OpenCode=$_.OpenCode; Docker=$_.Docker; Configured=[bool]$_.Configured } })
+    [ordered]@{ Service=$serviceState; Port=(Get-EnvValue 'SEARXNG_PORT' '8888'); Profiles=$profiles } | ConvertTo-Json -Compress -Depth 5
+    exit 0
+}
+if ($Action) {
+    try {
+        if ($Action -in @('configure','undo')) {
+            $selectedTarget = $targets | Where-Object { $_.Label -eq $Target -or $_.Distro -eq $Target } | Select-Object -First 1
+            if (-not $selectedTarget) { throw "OpenCode profile '$Target' was not found." }
+            if ($Action -eq 'configure') {
+                if ($selectedTarget.OpenCode -ne 'CLI available') { throw "OpenCode CLI is unavailable in $($selectedTarget.Label)." }
+                if ($selectedTarget.Docker -ne 'Available') { throw "Docker is unavailable in $($selectedTarget.Label). Enable Docker Desktop WSL Integration for this distro, then verify 'docker info'." }
+                if (-not (Start-Searxng)) { throw 'SearXNG did not become ready. Review the service output above.' }
+                $pull = Invoke-NativeCapture 'docker' @('pull',$mcpImage)
+                if ($pull.ExitCode -ne 0) { throw $pull.Output }
+                Write-Host $pull.Output
+                if ($selectedTarget.Distro) { Invoke-WslTarget 'configure' $selectedTarget.Distro } else { Configure-WindowsTarget }
+            } elseif ($selectedTarget.Distro) { Invoke-WslTarget 'undo' $selectedTarget.Distro }
+            else { Undo-WindowsTarget }
+        } elseif ($Action -eq 'start') {
+            if (-not (Start-Searxng)) { throw 'SearXNG did not become ready. Review the service output above.' }
+        } elseif ($Action -eq 'stop') {
+            docker compose --project-name llama-cpp-websearch --env-file .env -f docker/docker-compose.searxng.yml stop searxng
+            if ($LASTEXITCODE -ne 0) { throw 'Docker could not stop SearXNG.' }
+            Write-Host 'SearXNG stopped. Its settings and data are preserved.'
+        } elseif ($Action -eq 'remove') {
+            docker rm -f llama-cpp-searxng 2>$null | Out-Null
+            Write-Host 'SearXNG container removed. Its configuration and data were kept.'
+        }
+        exit 0
+    } catch { Write-Error $_; exit 1 }
+}
 
 function Get-TargetBlockers($Target) {
     $blockers = @()
