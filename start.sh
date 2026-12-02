@@ -358,7 +358,8 @@ start_compose_with_port() {
   fail "Could not find an available host port after 25 attempts starting at $starting_port. Set LLAMA_PORT in .env to a free port."
 }
 print_main_menu() {
-  local service_summary
+  local service_summary configured_model
+  configured_model="$(sed -n 's/^[[:space:]]*LLAMA_MODEL[[:space:]]*=[[:space:]]*//p' .env 2>/dev/null | tail -n 1 | sed -E 's/^"(.*)"$/\1/; s/^\x27(.*)\x27$/\1/')"
   case "$existing_container_state" in
     running)
       if [[ "$existing_container_health" == healthy ]]; then service_summary="RUNNING and healthy on port $existing_container_port"
@@ -372,6 +373,8 @@ print_main_menu() {
   printf '%s                    LLAMA.CPP MANAGER%s\n' "$color_cyan" "$color_reset"
   printf '%s============================================================%s\n' "$color_cyan" "$color_reset"
   printf 'Service: %s\n' "$service_summary"
+  if [[ -n "$configured_model" ]]; then printf '%sConfigured model: %s%s\n' "$color_cyan" "$configured_model" "$color_reset"
+  else printf '%sConfigured model: none (use option 7 to choose one)%s\n' "$color_yellow" "$color_reset"; fi
   printf '\n%sSERVICE AND ACCESS%s\n' "$color_cyan" "$color_reset"
   printf '  1. Start service / show its address\n'
   printf '  2. Stop service\n'
@@ -380,6 +383,8 @@ print_main_menu() {
   printf '  4. Install or reinstall llama.cpp\n'
   printf '  5. Uninstall llama.cpp images and container (keeps models and cache)\n'
   printf '  6. Exit\n'
+  printf '\n%sMODELS%s\n' "$color_cyan" "$color_reset"
+  printf '  7. Add or switch model (downloads if needed and starts the service)\n'
 }
 load_saved_configuration() {
   local backend=''
@@ -415,13 +420,30 @@ load_saved_configuration() {
   fi
 }
 menu_start_service() {
-  local state="$existing_container_state" start_output
+  local state="$existing_container_state" start_output model_was_missing=0
   if [[ "$state" == running && "$existing_container_health" != unhealthy ]]; then
     print_existing_service "$state" "$existing_container_health" "$existing_container_port" "$existing_container_image"
     return 0
   fi
+  if [[ -z "$state" && ! -f .backend && ! -f .image-mode ]]; then
+    echo 'No saved installation configuration was found. Choose 4 to install or reinstall llama.cpp.'
+    return 0
+  fi
+  [[ -f .env ]] || cp .env.example .env || fail 'Could not create .env.'
+  if ! grep -Eq '^[[:space:]]*LLAMA_MODEL[[:space:]]*=[[:space:]]*[^[:space:]]' .env; then
+    echo 'No model is configured. Choose one before starting the service.'
+    select_model
+    model_was_missing=1
+  fi
   load_saved_configuration
   if [[ -n "$state" ]]; then
+    if [[ "$state" == restarting || "$model_was_missing" == 1 ]]; then
+      echo 'Recreating the service from the selected model and installed image.'
+      start_compose_with_port installed
+      wait_for_ready
+      print_ready "$ready_elapsed" "${compose[*]} logs -f llama"
+      return 0
+    fi
     if [[ "$state" == running ]]; then start_output="$(docker restart llama-cpp 2>&1)" || state=restart_failed
     else start_output="$(docker start llama-cpp 2>&1)" || state=start_failed; fi
     if [[ "$state" == restart_failed || "$state" == start_failed ]]; then
@@ -470,6 +492,20 @@ menu_uninstall() {
   echo 'llama.cpp container and project images removed. Model files and cache were kept.'
   return 0
 }
+menu_manage_models() {
+  if [[ ! -f .backend && ! -f .image-mode && -z "$existing_container_state" ]]; then
+    echo 'Install llama.cpp first, then use this option to add or switch models.'
+    return 0
+  fi
+  [[ -f .env ]] || cp .env.example .env || fail 'Could not create .env.'
+  mkdir -p models cache/huggingface || fail 'Unable to create models/ and cache directories.'
+  select_model
+  load_saved_configuration
+  echo 'Applying the selected model. The service will restart; downloaded model files are kept in ./cache.'
+  start_compose_with_port installed
+  wait_for_ready
+  print_ready "$ready_elapsed" "${compose[*]} logs -f llama"
+}
 run_main_menu() {
   local choice
   while true; do
@@ -484,7 +520,7 @@ run_main_menu() {
       [[ -n "$existing_binding" ]] && existing_container_port="${existing_binding##*:}"
     fi
     print_main_menu
-    if ! read -r -p 'Choose [1-6]: ' choice; then echo 'No changes made.'; exit 0; fi
+    if ! read -r -p 'Choose [1-7]: ' choice; then echo 'No changes made.'; exit 0; fi
     case "$choice" in
       1) menu_start_service ;;
       2) menu_stop_service ;;
@@ -494,7 +530,8 @@ run_main_menu() {
       4) main_menu_action=install; return 0 ;;
       5) menu_uninstall ;;
       6) echo 'No changes made.'; exit 0 ;;
-      *) echo 'Choose a number from 1 to 6.' >&2 ;;
+      7) menu_manage_models ;;
+      *) echo 'Choose a number from 1 to 7.' >&2 ;;
     esac
     printf '\n'
   done

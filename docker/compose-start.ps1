@@ -30,6 +30,21 @@ if (-not [int]::TryParse($portText, [ref]$startingPort) -or $startingPort -lt 1 
 }
 
 $envPath = Join-Path (Get-Location) '.env'
+$modelText = ''
+if (Test-Path -LiteralPath $envPath) {
+    $modelLine = Get-Content -LiteralPath $envPath | Where-Object { $_ -match '^\s*LLAMA_MODEL\s*=' } | Select-Object -Last 1
+    if ($modelLine -match '^\s*LLAMA_MODEL\s*=\s*(.*)$') { $modelText = $matches[1].Trim() }
+}
+if ($modelText.Length -ge 2 -and (($modelText.StartsWith('"') -and $modelText.EndsWith('"')) -or ($modelText.StartsWith("'") -and $modelText.EndsWith("'")))) {
+    $modelText = $modelText.Substring(1, $modelText.Length - 2)
+}
+if ([string]::IsNullOrWhiteSpace($modelText)) {
+    Write-Host 'ERROR: No model is configured in .env. Choose a model in the setup prompt before starting the service.' -ForegroundColor Red
+    exit 2
+}
+# The model picker runs in a child PowerShell process. Read its saved choice
+# here so Compose cannot pass an empty inherited LLAMA_MODEL into the container.
+$env:LLAMA_MODEL = $modelText
 $tempLog = Join-Path $env:TEMP ('llama-compose-start-' + [guid]::NewGuid().ToString('N') + '.log')
 $existingState = (& docker inspect --format '{{.State.Status}}' llama-cpp 2>$null | Select-Object -First 1)
 $existingPort = (& docker port llama-cpp 8080/tcp 2>$null | Select-Object -First 1)

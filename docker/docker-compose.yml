@@ -8,7 +8,7 @@ services:
         LLAMA_CPP_REF: ${LLAMA_CPP_REF:-master}
     image: local/llama-cpp:cpu
     container_name: llama-cpp
-    restart: unless-stopped
+    restart: on-failure:5
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/health"]
       interval: 10s

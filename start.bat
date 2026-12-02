@@ -66,6 +66,7 @@ if "!MENU_ACTION!"=="23" goto :menuStatus
 if "!MENU_ACTION!"=="24" goto :installationFlow
 if "!MENU_ACTION!"=="25" goto :menuUninstall
 if "!MENU_ACTION!"=="26" goto :finish
+if "!MENU_ACTION!"=="27" goto :menuModels
 echo ERROR: The main menu could not read your selection.
 goto :failed
 :installationFlow
@@ -264,11 +265,33 @@ if exist .backend del .backend
 if exist .image-mode del .image-mode
 echo llama.cpp container and project images removed. Model files and cache were kept.
 goto :mainMenu
+:menuModels
+if not defined EXISTING_SERVICE_STATE if not exist .backend if not exist .image-mode (
+  echo Install llama.cpp first, then use this option to add or switch models.
+  goto :mainMenu
+)
+if not exist .env copy .env.example .env >nul
+if not exist models mkdir models
+if not exist cache\huggingface mkdir cache\huggingface
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\model-choice.ps1"
+if errorlevel 1 goto :mainMenu
+set "FORCE_RECREATE=1"
+goto :startSavedConfiguration
 :startSavedConfiguration
 if not defined EXISTING_SERVICE_STATE if not exist .backend if not exist .image-mode (
   echo No saved installation configuration was found.
   echo Choose 4 in the main menu to install or reinstall llama.cpp.
   goto :mainMenu
+)
+if not exist .env copy .env.example .env >nul
+findstr /r /c:"^[ ]*LLAMA_MODEL[ ]*=[ ]*[^ ]" .env >nul
+if errorlevel 1 (
+  echo No model is configured. Choose one before starting the service.
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\model-choice.ps1"
+  set "MODEL_SETUP_RESULT=!ERRORLEVEL!"
+  if "!MODEL_SETUP_RESULT!"=="10" goto :mainMenu
+  if not "!MODEL_SETUP_RESULT!"=="0" goto :failed
+  set "FORCE_RECREATE=1"
 )
 set "START_PROFILE=cpu"
 set "START_IMAGE_MODE=source"
@@ -289,6 +312,12 @@ set COMPOSE=docker compose -f docker/docker-compose.yml
 if /i "!START_PROFILE!"=="cuda" set COMPOSE=!COMPOSE! -f docker/docker-compose.cuda.yml
 if /i "!START_IMAGE_MODE!"=="prebuilt" if /i "!START_PROFILE!"=="cpu" set COMPOSE=!COMPOSE! -f docker/docker-compose.prebuilt.yml
 if /i "!START_IMAGE_MODE!"=="prebuilt" if /i "!START_PROFILE!"=="cuda" set COMPOSE=!COMPOSE! -f docker/docker-compose.prebuilt.cuda.yml
+if "!FORCE_RECREATE!"=="1" (
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\compose-start.ps1" -Profile "!START_PROFILE!" -ImageMode "!START_IMAGE_MODE!" -StartInstalled
+  if errorlevel 1 goto :failed
+  set "FORCE_RECREATE=0"
+  goto :menuWaitReady
+)
 if not defined EXISTING_SERVICE_STATE goto :startNewFromInstalledImage
 if /i "!EXISTING_SERVICE_STATE!"=="running" (
   docker restart llama-cpp >nul

@@ -31,6 +31,8 @@ Run the same `llama-server` project on Windows (Docker Desktop with Linux contai
 8. The launcher waits until the server health check confirms the model is loaded before printing `Ready`. It shows concise elapsed-time updates and recent llama-server activity as it appears. On success, a separate green ready panel shows the address, backend, and next steps. If startup fails or times out, it shows the container status and recent logs and leaves the window open for inspection.
 9. Open the address shown in the ready panel. Model files are stored in `cache/` or `models/` and are reused on later starts. Stop the service before removing cached files if you want to reclaim disk space.
 
+The **MODELS** section in the main menu contains **Add or switch model**. Choose a Hugging Face model or a local GGUF; the manager saves the selection, recreates the service, and downloads the model if it is not already cached. The service serves one selected model at a time, while previously downloaded models remain in `cache/` for later switches.
+
 Starting with no arguments opens the service and installation manager. Passing flags skips that menu and goes directly to install or reinstall: use `start.bat --cpu` or `./start.sh --cpu` to force CPU, `--cuda` to require CUDA, and `--prebuilt` or `--source` to choose the image method. CUDA-required mode exits with setup guidance instead of falling back if GPU support is unavailable.
 
 For non-interactive use, set `LLAMA_MODEL` in `.env` or in the environment. For a local file, use `models/name.gguf` after placing it in `models/`. For gated Hugging Face repositories, set `HF_TOKEN` in `.env`. To avoid a download, choose the defer option; the launcher exits without starting the server and asks again next time.

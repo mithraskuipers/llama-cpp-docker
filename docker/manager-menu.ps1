@@ -22,6 +22,12 @@ foreach ($tag in @('local/llama-cpp:cpu-prebuilt','local/llama-cpp:cuda-prebuilt
 }
 $gpuNames = @(& nvidia-smi --query-gpu=name --format=csv,noheader 2>$null)
 if ($LASTEXITCODE -ne 0) { $gpuNames = @() }
+$configuredModel = ''
+$envPath = Join-Path (Get-Location) '.env'
+if (Test-Path -LiteralPath $envPath) {
+    $modelLine = Get-Content -LiteralPath $envPath | Where-Object { $_ -match '^\s*LLAMA_MODEL\s*=' } | Select-Object -Last 1
+    if ($modelLine -match '^\s*LLAMA_MODEL\s*=\s*(.*)$') { $configuredModel = $matches[1].Trim().Trim('"').Trim("'") }
+}
 
 Write-Host ''
 Write-Host 'LLAMA.CPP MANAGER' -ForegroundColor Cyan
@@ -43,6 +49,8 @@ if ($installedImages.Count -gt 0) { Write-Host ('Installed images: ' + ($install
 else { Write-Host 'Installed images: none' -ForegroundColor DarkGray }
 if ($gpuNames.Count -gt 0) { Write-Host ('NVIDIA GPU: ' + ($gpuNames -join ', ')) -ForegroundColor Green }
 else { Write-Host 'NVIDIA GPU: not detected (CPU mode remains available)' -ForegroundColor DarkGray }
+if ($configuredModel) { Write-Host "Configured model: $configuredModel" -ForegroundColor Cyan }
+else { Write-Host 'Configured model: none (use Add or switch model)' -ForegroundColor Yellow }
 
 Write-Host ''
 Write-Host 'SERVICE AND ACCESS' -ForegroundColor Cyan
@@ -54,9 +62,12 @@ Write-Host 'INSTALLATION' -ForegroundColor Cyan
 Write-Host '  4. Install or reinstall llama.cpp'
 Write-Host '  5. Uninstall llama.cpp images and container (keeps models and cache)'
 Write-Host '  6. Exit'
+Write-Host ''
+Write-Host 'MODELS' -ForegroundColor Cyan
+Write-Host '  7. Add or switch model (downloads if needed and starts the service)'
 
 while ($true) {
-    $selection = Read-Host 'Choose [1-6]'
+    $selection = Read-Host 'Choose [1-7]'
     switch ($selection) {
         '1' { exit 21 }
         '2' { exit 22 }
@@ -64,6 +75,7 @@ while ($true) {
         '4' { exit 24 }
         '5' { exit 25 }
         '6' { exit 26 }
-        default { Write-Host 'Enter a number from 1 to 6.' -ForegroundColor Yellow }
+        '7' { exit 27 }
+        default { Write-Host 'Enter a number from 1 to 7.' -ForegroundColor Yellow }
     }
 }
