@@ -175,6 +175,8 @@ Write-Host 'WEB SEARCH MANAGER' -ForegroundColor Cyan
 Write-Host "SearXNG service: $serviceState | Search page: http://localhost:$(Get-EnvValue 'SEARXNG_PORT' '8888')" -ForegroundColor Gray
 Write-Host 'Windows setup requirement: the OpenCode CLI (opencode.exe) must be installed and available on PATH.' -ForegroundColor Yellow
 Write-Host 'An OpenCode config folder by itself is not enough to register the SearXNG MCP server.' -ForegroundColor Yellow
+Write-Host 'WSL setup requirement: OpenCode CLI and Docker must both work inside the selected WSL distro.' -ForegroundColor Yellow
+Write-Host 'In Docker Desktop, enable Settings > Resources > WSL Integration for that distro. A Windows CLI install does not count for WSL.' -ForegroundColor Yellow
 $rows = @(); $selectable = @(); $index = 0
 foreach ($target in $targets) {
     $usable = ($target.OpenCode -eq 'CLI available') -and ($target.Docker -eq 'Available')
@@ -205,7 +207,14 @@ if ($choice -in @('1','2')) {
             Write-Host 'If bash is not recognized, run the command in Git Bash. Do not run it in WSL to configure Windows OpenCode.' -ForegroundColor Yellow
             Write-Host 'Then reopen this manager and choose this option again.' -ForegroundColor Yellow
         }
-        Write-Host 'For WSL, install the OpenCode CLI and Docker CLI inside the same distribution, then retry.' -ForegroundColor Yellow
+        foreach ($distroTarget in @($targets | Where-Object { $_.Distro })) {
+            if ($distroTarget.OpenCode -ne 'CLI available') {
+                Write-Host "$($distroTarget.Label): install or expose the OpenCode CLI inside this distro. Check with: command -v opencode" -ForegroundColor Yellow
+            }
+            if ($distroTarget.Docker -ne 'Available') {
+                Write-Host "$($distroTarget.Label): enable Docker Desktop WSL Integration for this distro, then verify with: docker info" -ForegroundColor Yellow
+            }
+        }
         exit 0
     }
     for ($i=0; $i -lt $selectable.Count; $i++) { Write-Host ('  {0}. {1} {2}' -f ($i+1),$selectable[$i].Label,$(if($selectable[$i].Configured){'[configured]'}else{'[not configured]'})) }
