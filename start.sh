@@ -600,6 +600,7 @@ run_main_menu() {
       [[ -n "$existing_binding" ]] && existing_container_port="${existing_binding##*:}"
     fi
     print_main_menu
+    printf '\n'
     if ! read -r -p 'Choose [1-8]: ' choice; then echo 'No changes made.'; exit 0; fi
     case "$choice" in
       1) menu_start_service ;;

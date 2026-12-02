@@ -76,6 +76,7 @@ Write-Host '  7. Add or switch model (downloads if needed and starts the service
 Write-Host ''
 Write-Host 'CONFIGURATION' -ForegroundColor Cyan
 Write-Host '  8. Configure context window and context shifting'
+Write-Host ''
 
 while ($true) {
     $selection = Read-Host 'Choose [1-8]'
