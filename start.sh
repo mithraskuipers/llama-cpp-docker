@@ -58,9 +58,17 @@ wait_for_ready() {
     else container_id="$("${compose[@]}" ps -aq llama 2>/dev/null | head -n 1)"; fi
     if [[ -n "$container_id" ]]; then
       state="$(docker inspect --format='{{.State.Status}}' "$container_id" 2>/dev/null || true)"
-      if [[ "$state" == exited || "$state" == dead ]]; then
+      if [[ "$state" == exited || "$state" == dead || "$state" == restarting ]]; then
         printf '\nERROR: The llama container stopped during startup. Recent logs:\n' >&2
         "${compose[@]}" logs --tail=100 llama >&2 || true
+        if "${compose[@]}" logs --tail=100 llama 2>&1 | grep -Eiq '/Maya/'; then
+          printf '\n%sMODEL SELECTION NEEDS ATTENTION%s\n' "$color_red" "$color_reset" >&2
+          printf 'Hugging Face selected a Maya patch file. Maya files are not standalone GGUF models.\n' >&2
+          printf 'Run option 7 and choose a standalone GGUF variant from the model file list.\n' >&2
+          printf 'If that repository contains only Maya patch files, choose another repository or install its patch using the repository instructions.\n' >&2
+        elif "${compose[@]}" logs --tail=100 llama 2>&1 | grep -Eiq 'invalid split file name'; then
+          printf '\nThe selected GGUF split is not a valid model entry point. Choose the first shard (usually *00001-of-*) or another complete GGUF.\n' >&2
+        fi
         fail 'Container stopped before the server became ready.'
       fi
       if [[ "$state" == running ]]; then
@@ -82,6 +90,15 @@ wait_for_ready() {
           if [[ "$line" == *'model loaded'* || "$line" == *'listening on'* ]]; then printf '  %s%s%s\n' "$color_green" "$line" "$color_reset"
           else printf '    %s\n' "$line"; fi
         done <<< "$recent_logs"
+      fi
+      local download_pct progress_bar fill progress_pos
+      download_pct="$(printf '%s\n' "$recent_logs" | grep -Eo '[0-9]{1,3}([.][0-9]+)?%' | tail -n 1 | tr -d '%' || true)"
+      if [[ "$download_pct" =~ ^[0-9]+([.][0-9]+)?$ ]] && (( ${download_pct%.*} <= 100 )); then
+        fill=$(( ${download_pct%.*} * 24 / 100 )); progress_bar="$(printf '%*s' "$fill" '' | tr ' ' '#')$(printf '%*s' "$((24-fill))" '' | tr ' ' '.')"
+        printf '  MODEL DOWNLOAD  [%s] %s%%\n' "$progress_bar" "$download_pct"
+      else
+        progress_pos=$(( (attempt / 5) % 24 )); progress_bar="$(printf '%*s' "$progress_pos" '' | tr ' ' '.')#$(printf '%*s' "$((23-progress_pos))" '' | tr ' ' '.')"
+        printf '  MODEL DOWNLOAD  [%s] Download or model load in progress; exact byte progress is not reported by the server.\n' "$progress_bar"
       fi
     fi
   done
@@ -238,8 +255,9 @@ save_model_to_env() {
   ' .env > "$tmp" && mv -- "$tmp" .env || fail 'Could not save the selected model in .env.'
 }
 select_model() {
-  local configured_model model cache_repo cache_dir model_cached=0 choice default_choice local_model
+  local configured_model model cache_repo cache_dir model_cached=0 choice default_choice local_model selected_hf_file
   local_models=()
+  selected_hf_file=''
   while IFS= read -r local_model; do local_models+=("$local_model"); done < <(find models -type f -iname '*.gguf' ! -iname 'mmproj*' | sort)
   configured_model="${LLAMA_MODEL:-}"
   if [[ -z "$configured_model" ]]; then
@@ -295,6 +313,7 @@ select_model() {
     2)
       read -r -p 'Hugging Face model repo (user/model or user/model:quantization): ' model
       [[ "$model" =~ ^[^/[:space:]]+/[^/[:space:]]+(:[^/[:space:]]+)?$ ]] || fail 'Enter a model repo in the form user/model or user/model:quantization.'
+      if [[ "${model,,}" != huihui-ai/huihui-deepseek-v4.1-flash-1017-abliterated-gguf* && "$model" != *:* ]]; then select_hf_variant "$model"; fi
       ;;
     3)
       ((${#local_models[@]})) || fail 'No local GGUF files found. Add one to ./models, then run start.sh again.'
@@ -306,13 +325,77 @@ select_model() {
     4) printf 'Model setup deferred. No model will be downloaded and no server was started.\nRun ./start.sh again when you are ready to choose a model.\n'; exit 0 ;;
     *) fail 'Choose 1, 2, 3, or 4.' ;;
   esac
+  if [[ "${model,,}" == huihui-ai/huihui-deepseek-v4.1-flash-1017-abliterated-gguf* ]]; then
+    printf '\n%sThis repository contains Maya patch files that llama.cpp cannot load by themselves.%s\n' "$color_yellow" "$color_reset"
+    printf 'Select a standalone GGUF variant from the repository file list.\n'
+    local model_base="${model%%:*}"; select_hf_variant "$model_base"
+    if [[ -n "$selected_hf_file" ]]; then model="$model_base"
+    fi
+  fi
   save_model_to_env "$model"
+  save_setting_to_env LLAMA_ARG_HF_FILE "$selected_hf_file"
+  export LLAMA_ARG_HF_FILE="$selected_hf_file"
   export LLAMA_MODEL="$model"
   cache_repo="${model%%:*}"
   cache_dir="models--${cache_repo//\//--}"
   if [[ "${model,,}" == *.gguf ]]; then printf '%sUsing local model: %s%s\n' "$color_green" "$model" "$color_reset"
   elif find cache/llama.cpp -maxdepth 1 -type f -iname "${cache_repo//\//_}_*.gguf" -print -quit 2>/dev/null | grep -q . || { [[ -d "cache/huggingface/hub/$cache_dir/snapshots" ]] && find "cache/huggingface/hub/$cache_dir/snapshots" -iname '*.gguf' -print -quit 2>/dev/null | grep -q .; }; then printf '%sUsing cached model: %s%s\n' "$color_green" "$model" "$color_reset"
   else printf '%sSelected model: %s%s\nModel files will download during the first server start.\n' "$color_cyan" "$model" "$color_reset"; fi
+}
+select_hf_variant() {
+  local repo="$1" api_file json_file rows_file curl_config selected token line_number
+  command -v curl >/dev/null 2>&1 || { printf 'curl is required to list Hugging Face model files. Enter a quantization suffix manually instead.\n'; return 0; }
+  command -v python3 >/dev/null 2>&1 || { read -r -p 'GGUF file or quantization tag (for example Q4_K_M): ' selected_hf_file; return 0; }
+  api_file="https://huggingface.co/api/models/${repo}/tree/main?recursive=true&expand=true"
+  json_file="$(mktemp)" || fail 'Unable to create a temporary model list file.'
+  rows_file="$(mktemp)" || fail 'Unable to create a temporary variant list file.'
+  curl_config="$(mktemp)" || fail 'Unable to create a temporary Hugging Face request config.'
+  chmod 600 "$curl_config"
+  token="$(sed -n 's/^[[:space:]]*HF_TOKEN[[:space:]]*=[[:space:]]*//p' .env 2>/dev/null | tail -n 1 | tr -d '\r\"' | sed "s/^'//;s/'$//")"
+  if [[ -n "$token" ]]; then printf 'header = "Authorization: Bearer %s"\n' "$token" > "$curl_config"; fi
+  printf '\n%sAvailable standalone GGUF variants for %s%s\n' "$color_cyan" "$repo" "$color_reset"
+  if ! curl -fsSL --max-time 30 --config "$curl_config" "$api_file" -o "$json_file"; then rm -f -- "$json_file" "$rows_file" "$curl_config"; printf 'Could not retrieve the Hugging Face file list. You can enter a quantization tag instead.\n'; read -r -p 'Quantization tag (for example Q4_K_M), or press Enter for automatic selection: ' selected; [[ -n "$selected" ]] && model="$repo:$selected"; return 0; fi
+  rm -f -- "$curl_config"; unset token
+  python3 - "$json_file" "$rows_file" <<'PY'
+import json, sys, re
+try:
+    data=json.load(open(sys.argv[1], encoding='utf-8'))
+    entries={item.get('path',''): (item.get('size',0) or 0) for item in data}
+    rows=[]
+    for p,size in entries.items():
+        low=p.lower()
+        shard=re.search(r'-(\d{5})-of-\d{5}\.gguf$',low)
+        if low.endswith('.gguf') and not low.startswith('maya/') and '/maya/' not in low and 'mmproj' not in low and (not shard or shard.group(1)=='00001'):
+            if shard:
+                stem=p[:-len(shard.group(0))]
+                total=shard.group(0).split('-of-')[-1][:-5]
+                size=sum(value for name,value in entries.items() if re.fullmatch(re.escape(stem)+r'-\d{5}-of-'+total+r'\.gguf',name,re.I))
+            rows.append((p,size))
+    with open(sys.argv[2], 'w', encoding='utf-8') as out:
+        for i,(p,size) in enumerate(rows[:80],1):
+            out.write(p+'\n')
+            amount=f'{size/1024**3:.1f} GB' if size >= 1024**3 else (f'{size/1024**2:.0f} MB' if size else 'size unavailable')
+            print(f'  {i:2}. {p}  ({amount})')
+    if not rows: print('No standalone GGUF model files found in this repository.')
+    elif len(rows)>80: print(f'Showing the first 80 of {len(rows)} files.')
+except Exception as e:
+    print(f'ERROR\t{e}')
+PY
+  rm -f -- "$json_file"
+  printf 'Maya patch folder entries are intentionally hidden: they are patches, not standalone loadable models. Split GGUFs list only their first shard.\n'
+  read -r -p 'Enter the file number, a quantization tag, or press Enter for llama.cpp auto-selection: ' selected
+  if [[ -z "$selected" ]]; then rm -f -- "$rows_file"; return 0; fi
+  if [[ "$selected" =~ ^[0-9]+$ ]]; then
+    line_number="$selected"
+    selected_hf_file="$(sed -n "${line_number}p" "$rows_file")"
+    rm -f -- "$rows_file"
+    [[ -n "$selected_hf_file" ]] || { printf 'That file selection was invalid.\n'; return 0; }
+    model="$repo"
+    printf 'Selected GGUF file: %s\n' "$selected_hf_file"
+  else
+    rm -f -- "$rows_file"
+    model="$repo:$selected"
+  fi
 }
 start_compose_with_port() {
   local operation="${1:-install}" port_from_environment=0 port_line starting_port candidate attempt attempt_log compose_status failure_text next_port
@@ -376,7 +459,7 @@ start_compose_with_port() {
   fail "Could not find an available host port after 25 attempts starting at $starting_port. Set LLAMA_PORT in .env to a free port."
 }
 print_main_menu() {
-  local service_summary configured_model configured_ctx configured_shift
+  local service_summary configured_model configured_ctx configured_shift token_status
   configured_model="$(sed -n 's/^[[:space:]]*LLAMA_MODEL[[:space:]]*=[[:space:]]*//p' .env 2>/dev/null | tail -n 1 | sed -E 's/^"(.*)"$/\1/; s/^\x27(.*)\x27$/\1/')"
   configured_ctx="$(sed -n 's/^[[:space:]]*LLAMA_CTX[[:space:]]*=[[:space:]]*//p' .env 2>/dev/null | tail -n 1)"
   configured_shift="$(sed -n 's/^[[:space:]]*LLAMA_CONTEXT_SHIFT[[:space:]]*=[[:space:]]*//p' .env 2>/dev/null | tail -n 1)"
@@ -410,6 +493,67 @@ print_main_menu() {
   printf '  7. Add or switch model (downloads if needed and starts the service)\n'
   printf '\n%sCONFIGURATION%s\n' "$color_cyan" "$color_reset"
   printf '  8. Configure context window and context shifting\n'
+  printf '\n%sMODEL CACHE%s\n' "$color_cyan" "$color_reset"
+  printf '  9. List or delete downloaded models\n'
+  printf '\n%sHUGGING FACE%s\n' "$color_cyan" "$color_reset"
+  token_status="$(sed -n 's/^[[:space:]]*HF_TOKEN[[:space:]]*=[[:space:]]*//p' .env 2>/dev/null | tail -n 1)"
+  if [[ -n "$token_status" ]]; then printf '%sToken: saved (hidden)%s\n' "$color_green" "$color_reset"; else printf '%sToken: not set%s\n' "$color_yellow" "$color_reset"; fi
+  printf '  10. Set or remove Hugging Face token\n'
+}
+menu_hf_token() {
+  local token confirm
+  [[ -f .env ]] || cp .env.example .env || fail 'Could not create .env.'
+  printf '\n%sHUGGING FACE ACCESS TOKEN%s\n' "$color_cyan" "$color_reset"
+  printf 'The token is saved in .env, excluded from Git, and never displayed.\n'
+  if [[ -n "$(sed -n 's/^[[:space:]]*HF_TOKEN[[:space:]]*=[[:space:]]*//p' .env | tail -n 1)" ]]; then
+    read -r -p 'A token is already saved. Replace it, remove it, or cancel? [R/D/C] ' confirm
+    case "${confirm,,}" in d) save_setting_to_env HF_TOKEN ''; printf 'Token removed from .env.\n'; return ;; r) ;; *) printf 'No changes made.\n'; return ;; esac
+  fi
+  read -r -s -p 'Paste Hugging Face token (input hidden): ' token; printf '\n'
+  [[ -n "$token" ]] || { printf 'No token entered; no changes made.\n'; return; }
+  [[ "$token" =~ ^[A-Za-z0-9._-]+$ ]] || fail 'Token contains characters that cannot be safely stored in the Compose .env file.'
+  save_setting_to_env HF_TOKEN "$token"
+  unset token
+  printf '%sToken saved in .env. It will be passed to llama.cpp for gated model downloads.%s\n' "$color_green" "$color_reset"
+}
+menu_model_cache() {
+  local -a cache_paths=() cache_names=() cache_sizes=()
+  local path name bytes total choice item rootpath
+  if [[ "$(docker inspect --format='{{.State.Running}}' llama-cpp 2>/dev/null || true)" == true ]]; then
+    printf '%sStop llama.cpp before deleting cached model files.%s\n' "$color_yellow" "$color_reset"; return
+  fi
+  while IFS= read -r path; do
+    [[ -d "$path" && ! -L "$path" ]] || continue
+    name="${path##*/}"; name="${name#models--}"; name="${name//--//}"
+    bytes="$(du -sb -- "$path" 2>/dev/null | awk '{print $1}')"; bytes="${bytes:-0}"
+    cache_paths+=("$path"); cache_names+=("$name"); cache_sizes+=("$bytes")
+  done < <(find cache/huggingface/hub -mindepth 1 -maxdepth 1 -type d -name 'models--*' -print 2>/dev/null | sort)
+  while IFS= read -r path; do
+    [[ -f "$path" && ! -L "$path" ]] || continue
+    name="${path##*/}"; bytes="$(stat -c '%s' -- "$path" 2>/dev/null || stat -f '%z' -- "$path" 2>/dev/null || echo 0)"
+    cache_paths+=("$path"); cache_names+=("$name"); cache_sizes+=("$bytes")
+  done < <(find cache/llama.cpp -mindepth 1 -maxdepth 1 -type f -iname '*.gguf' -print 2>/dev/null | sort)
+  printf '\n%sDOWNLOADED MODEL CACHE%s\n' "$color_cyan" "$color_reset"
+  printf 'Cache location: ./cache. Local files in ./models are not listed.\n'
+  if ((${#cache_paths[@]} == 0)); then printf '%sNo downloaded models found.%s\n' "$color_yellow" "$color_reset"; return; fi
+  for i in "${!cache_paths[@]}"; do
+    bytes="${cache_sizes[$i]}"
+    if (( bytes >= 1073741824 )); then total="$(awk -v b="$bytes" 'BEGIN {printf "%.1f GB", b/1073741824}')"
+    elif (( bytes >= 1048576 )); then total="$(awk -v b="$bytes" 'BEGIN {printf "%.0f MB", b/1048576}')"
+    else total="$((bytes/1024)) KB"; fi
+    printf '  %d. %-55.55s %s\n' "$((i+1))" "${cache_names[$i]}" "$total"
+  done
+  printf '  0. Return to main menu\n'
+  read -r -p 'Enter a number to delete a cached model: ' choice
+  [[ "$choice" == 0 || -z "$choice" ]] && return
+  [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#cache_paths[@]} )) || { printf 'Choose a number from the list.\n'; return; }
+  item="${cache_paths[$((choice-1))]}"
+  case "$item" in cache/huggingface/hub/models--*|cache/llama.cpp/*.gguf) ;; *) fail 'Refusing to delete an item outside the model cache.' ;; esac
+  printf 'Selected: %s (%s bytes)\n' "${cache_names[$((choice-1))]}" "${cache_sizes[$((choice-1))]}"
+  read -r -p 'Delete this cached model data? [y/N] ' confirm
+  [[ "${confirm,,}" == y || "${confirm,,}" == yes ]] || { printf 'No changes made.\n'; return; }
+  rm -rf -- "$item"
+  printf '%sCached model data deleted.%s\n' "$color_green" "$color_reset"
 }
 load_saved_configuration() {
   local backend='' saved_mode='' candidate expected_image
@@ -601,7 +745,7 @@ run_main_menu() {
     fi
     print_main_menu
     printf '\n'
-    if ! read -r -p 'Choose [1-8]: ' choice; then echo 'No changes made.'; exit 0; fi
+    if ! read -r -p 'Choose [1-10]: ' choice; then echo 'No changes made.'; exit 0; fi
     case "$choice" in
       1) menu_start_service ;;
       2) menu_stop_service ;;
@@ -613,7 +757,9 @@ run_main_menu() {
       6) echo 'No changes made.'; exit 0 ;;
       7) menu_manage_models ;;
       8) menu_configure ;;
-      *) echo 'Choose a number from 1 to 8.' >&2 ;;
+      9) menu_model_cache ;;
+      10) menu_hf_token ;;
+      *) echo 'Choose a number from 1 to 10.' >&2 ;;
     esac
     printf '\n'
   done

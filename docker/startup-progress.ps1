@@ -132,10 +132,10 @@ if ($ElapsedSeconds -gt 0 -and $ElapsedSeconds % 30 -eq 0) {
 
 if (-not $ContainerId) { exit 0 }
 $logLines = @(& docker logs --since 10s --tail 40 $ContainerId 2>&1)
-if ($LASTEXITCODE -ne 0 -or $logLines.Count -eq 0) { exit 0 }
-
-Write-Host ''
-Write-Host '  SERVER ACTIVITY' -ForegroundColor Cyan
+if ($LASTEXITCODE -eq 0 -and $logLines.Count -gt 0) {
+    Write-Host ''
+    Write-Host '  SERVER ACTIVITY' -ForegroundColor Cyan
+}
 foreach ($line in $logLines) {
     $text = [string]$line
     if ($text -match 'model loaded|listening on') {
@@ -143,4 +143,17 @@ foreach ($line in $logLines) {
     } else {
         Write-Host "    $text" -ForegroundColor DarkGray
     }
+}
+$percent = $null
+foreach ($line in $logLines) {
+    if ([string]$line -match '(\d{1,3}(?:\.\d+)?)%') { $value = [double]$matches[1]; if ($value -ge 0 -and $value -le 100) { $percent = $value } }
+}
+if ($null -ne $percent) {
+    $filled = [int][math]::Floor(24 * $percent / 100)
+    $bar = ('#' * $filled) + ('.' * (24 - $filled))
+    Write-Host ("  MODEL DOWNLOAD  [{0}] {1:N0}%" -f $bar,$percent) -ForegroundColor Cyan
+} else {
+    $position = [int](($ElapsedSeconds / 10) % 24)
+    $bar = ('.' * $position) + '#' + ('.' * (23 - $position))
+    Write-Host ("  MODEL DOWNLOAD  [{0}] Download or model load in progress; exact byte progress is not reported by the server." -f $bar) -ForegroundColor Cyan
 }

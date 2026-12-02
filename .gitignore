@@ -1,4 +1,6 @@
 .env
+.env.*
+!.env.example
 .backend
 .image-mode
 /cache/

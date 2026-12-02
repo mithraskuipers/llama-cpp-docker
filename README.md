@@ -31,7 +31,11 @@ Run the same `llama-server` project on Windows (Docker Desktop with Linux contai
 8. The launcher waits until the server health check confirms the model is loaded before printing `Ready`. It shows concise elapsed-time updates and recent llama-server activity as it appears. On success, a separate green ready panel shows the address, backend, and next steps. If startup fails or times out, it shows the container status and recent logs and leaves the window open for inspection.
 9. Open the address shown in the ready panel. Model files are stored in `cache/` or `models/` and are reused on later starts. Stop the service before removing cached files if you want to reclaim disk space.
 
-The **MODELS** section in the main menu contains **Add or switch model**. Choose a Hugging Face model or a local GGUF; the manager saves the selection, recreates the service, and downloads the model if it is not already cached. The service serves one selected model at a time, while previously downloaded models remain in `cache/` for later switches.
+The **MODELS** section in the main menu contains **Add or switch model**. For Hugging Face repositories, the manager lists standalone GGUF files and their sizes so you can select the desired parameter/quantization variant before downloading. It excludes patch-only folders such as `Maya`, and explains when a repository contains no directly loadable GGUF. The service serves one selected model at a time, while previously downloaded models remain in `cache/` for later switches. **MODEL CACHE** lists cached downloads and lets you remove selected entries after stopping the service.
+
+The **HUGGING FACE** section lets you save, replace, or remove a token. Token input is hidden, the value is stored in `.env`, and `.env` plus `.env.*` are ignored by Git (`.env.example` remains tracked). Do not commit or share your `.env` file.
+
+While a model downloads or loads, the startup screen shows a progress indicator. It displays a percentage when the server reports one; otherwise it clearly labels the indicator as an activity animation rather than an exact byte count.
 
 The **CONFIGURATION** section lets you set the context window size and enable or disable llama.cpp context shifting. Context shifting can discard older tokens during generation, but it does not enlarge the context or preserve discarded text. It does not reliably shorten oversized OpenCode conversation requests; use OpenCode's own compaction for long coding sessions. Settings are saved in `.env`; changing them restarts a running service if you choose to apply them immediately.
 
@@ -69,7 +73,7 @@ curl http://localhost:8080/v1/chat/completions \
 
 - Windows: `stop.bat`; Linux: `./stop.sh`. The launcher records the selected backend so stop uses the matching Compose configuration. You may pass `--cuda` to the stop script to override that record.
 - Logs: `docker compose -f docker/docker-compose.yml logs -f llama`; for CUDA use `docker compose -f docker/docker-compose.yml -f docker/docker-compose.cuda.yml logs -f llama`.
-- Settings in `.env`: `LLAMA_PORT` (8080), `LLAMA_CTX` (8192), `LLAMA_CONTEXT_SHIFT` (false), `LLAMA_MODEL`, `HF_TOKEN`, `LLAMA_NGL` (GPU layers), and `LLAMA_CPP_REF`.
+- Settings in `.env`: `LLAMA_PORT` (8080), `LLAMA_CTX` (8192), `LLAMA_CONTEXT_SHIFT` (false), `LLAMA_MODEL`, `LLAMA_ARG_HF_FILE` (selected GGUF file within a Hugging Face repository), `HF_TOKEN`, `LLAMA_NGL` (GPU layers), and `LLAMA_CPP_REF`.
 - Model files persist in `models/`; llama.cpp downloads persist under `cache/`.
 - `docker compose -f docker/docker-compose.yml down` stops the CPU service without deleting model/cache data. Include both compose files as above for CUDA. `--rmi local` also removes the built image.
 

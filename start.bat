@@ -68,6 +68,8 @@ if "!MENU_ACTION!"=="25" goto :menuUninstall
 if "!MENU_ACTION!"=="26" goto :finish
 if "!MENU_ACTION!"=="27" goto :menuModels
 if "!MENU_ACTION!"=="28" goto :menuConfigure
+if "!MENU_ACTION!"=="29" goto :menuCache
+if "!MENU_ACTION!"=="30" goto :menuHfToken
 echo ERROR: The main menu could not read your selection.
 goto :failed
 :installationFlow
@@ -294,6 +296,13 @@ if /i "!EXISTING_SERVICE_STATE!"=="running" (
 )
 echo Settings saved. They will apply the next time you start the service.
 goto :mainMenu
+:menuCache
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\model-cache.ps1"
+goto :mainMenu
+:menuHfToken
+if not exist .env copy .env.example .env >nul
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\hf-token.ps1"
+goto :mainMenu
 :startSavedConfiguration
 if not defined EXISTING_SERVICE_STATE if not exist .backend if not exist .image-mode (
   echo No saved installation configuration was found.
@@ -515,6 +524,7 @@ if defined CONTAINER_ID (
   for /f %%S in ('docker inspect --format "{{.State.Status}}" !CONTAINER_ID! 2^>nul') do set "CONTAINER_STATE=%%S"
   if /i "!CONTAINER_STATE!"=="exited" goto :waitForReadyFailed
   if /i "!CONTAINER_STATE!"=="dead" goto :waitForReadyFailed
+  if /i "!CONTAINER_STATE!"=="restarting" goto :waitForReadyFailed
   if /i "!CONTAINER_STATE!"=="running" (
     for /f %%H in ('docker inspect --format "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}" !CONTAINER_ID! 2^>nul') do set "CONTAINER_HEALTH=%%H"
     if /i "!CONTAINER_HEALTH!"=="healthy" exit /b 0
@@ -540,6 +550,17 @@ echo The model may still be downloading or loading. Recent status and logs:
 :waitForReadyDiagnostics
 %COMPOSE% ps -a
 %COMPOSE% logs --tail=100 llama
+%COMPOSE% logs --tail=100 llama 2>&1 | findstr /i /c:"/Maya/" >nul
+if not errorlevel 1 (
+  echo.
+  powershell -NoProfile -Command "Write-Host 'MODEL SELECTION NEEDS ATTENTION' -ForegroundColor Red"
+  echo Hugging Face selected a Maya patch file. Maya files are not standalone GGUF models.
+  echo Choose option 7 and select a standalone GGUF variant from the listed files.
+  echo If the repository contains only Maya patch files, choose another repository or install its patch using that repository's instructions.
+) else (
+  %COMPOSE% logs --tail=100 llama 2>&1 | findstr /i /c:"invalid split file name" >nul
+  if not errorlevel 1 echo The selected GGUF split is not a valid entry point. Choose the first shard, usually *00001-of-*, or another complete GGUF.
+)
 exit /b 1
 :failed
 set RESULT=1

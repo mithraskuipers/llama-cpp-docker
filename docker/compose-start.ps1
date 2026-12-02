@@ -53,6 +53,12 @@ if ([string]::IsNullOrWhiteSpace($modelText)) {
 # The model picker runs in a child PowerShell process. Read its saved choice
 # here so Compose cannot pass an empty inherited LLAMA_MODEL into the container.
 $env:LLAMA_MODEL = $modelText
+$hfFileText = ''
+if (Test-Path -LiteralPath $envPath) {
+    $hfFileLine = Get-Content -LiteralPath $envPath | Where-Object { $_ -match '^\s*LLAMA_ARG_HF_FILE\s*=' } | Select-Object -Last 1
+    if ($hfFileLine -match '^\s*LLAMA_ARG_HF_FILE\s*=\s*(.*)$') { $hfFileText = $matches[1].Trim().Trim('"').Trim("'") }
+}
+$env:LLAMA_ARG_HF_FILE = $hfFileText
 $contextText = '8192'
 $contextShiftText = 'false'
 if (Test-Path -LiteralPath $envPath) {

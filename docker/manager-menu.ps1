@@ -77,9 +77,17 @@ Write-Host ''
 Write-Host 'CONFIGURATION' -ForegroundColor Cyan
 Write-Host '  8. Configure context window and context shifting'
 Write-Host ''
+Write-Host 'MODEL CACHE' -ForegroundColor Cyan
+Write-Host '  9. List or delete downloaded models'
+Write-Host ''
+Write-Host 'HUGGING FACE' -ForegroundColor Cyan
+$tokenLine = Get-Content -LiteralPath $envPath -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*HF_TOKEN\s*=' } | Select-Object -Last 1
+if ($tokenLine -match '^\s*HF_TOKEN\s*=\s*.+$') { Write-Host 'Token: saved (hidden)' -ForegroundColor Green } else { Write-Host 'Token: not set' -ForegroundColor DarkGray }
+Write-Host '  10. Set or remove Hugging Face token'
+Write-Host ''
 
 while ($true) {
-    $selection = Read-Host 'Choose [1-8]'
+    $selection = Read-Host 'Choose [1-10]'
     switch ($selection) {
         '1' { exit 21 }
         '2' { exit 22 }
@@ -89,6 +97,8 @@ while ($true) {
         '6' { exit 26 }
         '7' { exit 27 }
         '8' { exit 28 }
-        default { Write-Host 'Enter a number from 1 to 8.' -ForegroundColor Yellow }
+        '9' { exit 29 }
+        '10' { exit 30 }
+        default { Write-Host 'Enter a number from 1 to 10.' -ForegroundColor Yellow }
     }
 }

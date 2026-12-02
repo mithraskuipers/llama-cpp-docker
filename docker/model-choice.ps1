@@ -45,6 +45,65 @@ function Save-ConfiguredModel {
     [System.IO.File]::WriteAllLines($envPath, $updated.ToArray(), [System.Text.UTF8Encoding]::new($false))
 }
 
+function Save-HfFile([string]$File) {
+    $lines = @(); if (Test-Path -LiteralPath $envPath) { $lines = [System.IO.File]::ReadAllLines($envPath) }
+    $out = New-Object 'System.Collections.Generic.List[string]'; $written = $false
+    foreach ($line in $lines) {
+        if ($line -match '^\s*LLAMA_ARG_HF_FILE\s*=') { if (-not $written) { $out.Add("LLAMA_ARG_HF_FILE=$File"); $written=$true } }
+        else { $out.Add($line) }
+    }
+    if (-not $written) { $out.Add("LLAMA_ARG_HF_FILE=$File") }
+    [System.IO.File]::WriteAllLines($envPath,$out.ToArray(),[System.Text.UTF8Encoding]::new($false))
+}
+
+function Select-HfVariant([string]$Repo) {
+    $headers = @{}
+    $tokenLine = Get-Content -LiteralPath $envPath -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*HF_TOKEN\s*=' } | Select-Object -Last 1
+    if ($tokenLine -match '^\s*HF_TOKEN\s*=\s*(.+)$') { $headers.Authorization = "Bearer $($matches[1].Trim().Trim('"').Trim("'"))" }
+    $uri = "https://huggingface.co/api/models/$Repo/tree/main?recursive=true&expand=true"
+    try { $files = @(Invoke-RestMethod -Uri $uri -Headers $headers -TimeoutSec 30 -ErrorAction Stop) }
+    catch {
+        Write-Host 'Could not retrieve the Hugging Face file list. Enter a quantization tag or press Enter for automatic selection.' -ForegroundColor Yellow
+        return (Read-Host 'Quantization tag (for example Q4_K_M)').Trim()
+    }
+    $ggufFiles = @($files | Where-Object { $_.path -match '\.gguf$' -and $_.path -notmatch '(^|/)Maya(/|$)|mmproj' })
+    $variants = @()
+    foreach ($file in $ggufFiles) {
+        $path = [string]$file.path
+        if ($path -match '^(.*)-(\d{5})-of-(\d{5})(\.gguf)$') {
+            if ($matches[2] -ne '00001') { continue }
+            $prefix = [regex]::Escape($matches[1]); $total = $matches[3]
+            $pattern = "^$prefix-\d{5}-of-$total\.gguf$"
+            $totalSize = [long](($ggufFiles | Where-Object { $_.path -match $pattern } | Measure-Object size -Sum).Sum)
+            $variants += [pscustomobject]@{ path=$path; size=$totalSize }
+        } else { $variants += [pscustomobject]@{ path=$path; size=[long]$file.size } }
+    }
+    $variants = @($variants | Sort-Object path)
+    if ($variants.Count -eq 0) {
+        Write-Host 'No standalone GGUF model files were found. This repository may contain only patch files or files llama.cpp cannot load directly.' -ForegroundColor Red
+        if ($Repo -match '^huihui-ai/Huihui-DeepSeek-V4\.1-Flash-1017-abliterated-GGUF$') {
+            Write-Host 'Its Maya directory contains patch files. The repository instructions say these cannot be loaded directly.' -ForegroundColor Yellow
+        }
+        return $null
+    }
+    Write-Host "`nStandalone GGUF variants in $Repo" -ForegroundColor Cyan
+    $shown = @($variants | Select-Object -First 80)
+    for ($i=0; $i -lt $shown.Count; $i++) {
+        $size = if ($shown[$i].size) { if ($shown[$i].size -ge 1GB) { '{0:N1} GB' -f ($shown[$i].size / 1GB) } else { '{0:N0} MB' -f ($shown[$i].size / 1MB) } } else { 'size unavailable' }
+        Write-Host ('  {0,2}. {1}  ({2})' -f ($i+1),$shown[$i].path,$size) -ForegroundColor Green
+    }
+    if ($variants.Count -gt 80) { Write-Host 'Showing first 80 files. Enter a quantization tag to target another variant.' -ForegroundColor DarkGray }
+    Write-Host 'Maya patch files and secondary GGUF shards are hidden. For split models, choose a complete standalone file.' -ForegroundColor DarkGray
+    $answer = Read-Host 'Choose a file number, enter a quantization tag, or press Enter for llama.cpp auto-selection'
+    if ([string]::IsNullOrWhiteSpace($answer)) { return '' }
+    $index = 0
+    if ([int]::TryParse($answer,[ref]$index)) {
+        if ($index -lt 1 -or $index -gt $shown.Count) { Write-Host 'That file number is not in the list.' -ForegroundColor Red; return $null }
+        return [string]$shown[$index-1].path
+    }
+    return ':' + $answer.Trim().TrimStart(':')
+}
+
 $configuredModel = Get-ConfiguredModel
 $displayModel = if ($configuredModel) { $configuredModel } else { $suggestedModel }
 $cached = Test-ModelCached $displayModel
@@ -104,7 +163,27 @@ switch ($choice) {
     }
 }
 
+$selectedHfFile = ''
+if ($selectedModel -notmatch '\.gguf$') {
+    if ($selectedModel -match '^huihui-ai/Huihui-DeepSeek-V4\.1-Flash-1017-abliterated-GGUF(?::.*)?$') {
+        Write-Host ''
+        Write-Host 'This repository has many model variants, and its Maya folder contains patch files that llama.cpp cannot load directly.' -ForegroundColor Yellow
+        Write-Host 'Choose a standalone GGUF below. Model sizes are shown before downloading.' -ForegroundColor Yellow
+        $repoBase = ($selectedModel -split ':',2)[0]
+        $previousTag = if ($selectedModel -match ':([^:]+)$') { $matches[1] } else { '' }
+        $variant = Select-HfVariant $repoBase
+        if ($null -eq $variant) { Write-Host 'Model selection cancelled. Choose a different repository.' -ForegroundColor Yellow; exit 2 }
+        $selectedModel = $repoBase
+        if ($variant.StartsWith(':')) { $selectedModel += $variant } elseif ($variant) { $selectedHfFile = $variant } elseif ($previousTag) { $selectedModel += ":$previousTag" }
+    } elseif ($choice -eq '2' -and $selectedModel -notmatch ':') {
+        $variant = Select-HfVariant $selectedModel
+        if ($null -eq $variant) { exit 2 }
+        if ($variant.StartsWith(':')) { $selectedModel += $variant } elseif ($variant) { $selectedHfFile = $variant }
+    }
+}
+
 Save-ConfiguredModel $selectedModel
+Save-HfFile $selectedHfFile
 $env:LLAMA_MODEL = $selectedModel
 if (Test-ModelCached $selectedModel) {
     Write-Host "Using cached model: $selectedModel" -ForegroundColor Green
