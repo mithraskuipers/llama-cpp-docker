@@ -41,7 +41,9 @@ function Invoke-Wsl([string]$Command, [string]$Distro) {
 function Invoke-WslTarget([string]$Action, [string]$Distro) {
     $source = [System.IO.File]::ReadAllText((Join-Path $root 'docker/web-search-target.sh'))
     $script64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($source))
-    $command = "printf %s $script64 | base64 -d | bash -s -- $Action"
+    $patcher = [System.IO.File]::ReadAllText((Join-Path $root 'docker/set-opencode-mcp-protocol.py'))
+    $patcher64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($patcher))
+    $command = "printf %s $script64 | base64 -d | bash -s -- $Action $patcher64"
     $result = Invoke-Wsl $command $Distro
     if ($result.ExitCode -ne 0) { throw "Web search setup failed in WSL '$Distro'. $($result.Output)" }
     Write-Host $result.Output
@@ -120,12 +122,19 @@ function Get-ProfileTargets {
 function Configure-WindowsTarget {
     $opencode = $targets[0].Command
     if (-not $opencode) { throw 'OpenCode CLI is not available in Windows. Install or add the opencode command to PATH, then retry.' }
+    $python = Join-Path $root '.venv/Scripts/python.exe'
+    if (-not (Test-Path -LiteralPath $python)) { throw 'The project Python environment is missing. Restart the manager from start.bat, then retry.' }
     $null = New-Item -ItemType Directory -Force -Path $configRoot,(Join-Path $configRoot 'commands')
     if (Test-Path -LiteralPath $statePath) {
         $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
         foreach ($item in $state.ConfigFiles) { $file=Join-Path $configRoot $item.Name; $current=if(Test-Path $file){Get-Hash $file}else{'missing'}; if($current -ne $item.AfterHash){throw 'OpenCode config changed since setup; it was left untouched.'} }
         if (Test-Path $commandPath) { if ((Get-Hash $commandPath) -ne $state.CommandHash) { throw 'The /llama-search command changed since setup; it was left untouched.' } }
-        Write-Host 'Web search is already configured for Windows OpenCode.' -ForegroundColor Green; return
+        $patch = Invoke-NativeCapture $python @((Join-Path $root 'docker/set-opencode-mcp-protocol.py'),$configRoot,$mcpServer)
+        if ($patch.ExitCode -ne 0) { throw $patch.Output }
+        foreach ($item in $state.ConfigFiles) { $file=Join-Path $configRoot $item.Name; if (Test-Path $file) { $item.AfterHash=Get-Hash $file } }
+        [System.IO.File]::WriteAllText($statePath,($state | ConvertTo-Json -Depth 8),[System.Text.UTF8Encoding]::new($false))
+        Write-Host $patch.Output
+        Write-Host 'Web search is configured for Windows OpenCode using the compatible legacy MCP handshake.' -ForegroundColor Green; return
     }
     if (Test-Path -LiteralPath $commandPath) { throw "The global command $commandPath already exists and was left untouched." }
     $list = Invoke-NativeCapture $opencode.Source @('mcp','list')
@@ -142,6 +151,12 @@ function Configure-WindowsTarget {
         foreach ($item in $backups) { $path=Join-Path $configRoot $item.Name; if($item.BeforeExists){Copy-Item (Join-Path $configRoot $item.BackupName) $path -Force}else{Remove-Item $path -Force -ErrorAction SilentlyContinue}; Remove-Item (Join-Path $configRoot $item.BackupName) -Force -ErrorAction SilentlyContinue }
         throw 'OpenCode could not add the SearXNG MCP server.'
     }
+    $patch = Invoke-NativeCapture $python @((Join-Path $root 'docker/set-opencode-mcp-protocol.py'),$configRoot,$mcpServer)
+    if ($patch.ExitCode -ne 0) {
+        Write-Host $patch.Output -ForegroundColor Red
+        foreach ($item in $backups) { $path=Join-Path $configRoot $item.Name; if($item.BeforeExists){Copy-Item (Join-Path $configRoot $item.BackupName) $path -Force}else{Remove-Item $path -Force -ErrorAction SilentlyContinue}; Remove-Item (Join-Path $configRoot $item.BackupName) -Force -ErrorAction SilentlyContinue }
+        throw 'OpenCode MCP server was not configured because the compatibility setting could not be applied.'
+    }
     $changed = @(); foreach ($item in $backups) { $path=Join-Path $configRoot $item.Name; if(Test-Path $path){$after=Get-Hash $path;if($after -ne $item.BeforeHash){$item.AfterHash=$after;$changed+=$item}} }
     if ($changed.Count -eq 0) { throw 'OpenCode reported success, but no global config file changed. Review OpenCode output.' }
     $command = "---`ndescription: Search the web with the local SearXNG service`n---`n$marker`nUse the connected SearXNG web search tool to search the web for: `$ARGUMENTS`nOpen the most relevant results with the URL-reading tool when useful. Answer concisely and include the source URLs.`n"
@@ -149,6 +164,7 @@ function Configure-WindowsTarget {
     $state = @{ AppId='llama-cpp-docker-websearch'; ConfigFiles=$changed; CommandHash=(Get-Hash $commandPath) }
     [System.IO.File]::WriteAllText($statePath,($state | ConvertTo-Json -Depth 8),[System.Text.UTF8Encoding]::new($false))
     Write-Host $add.Output
+    Write-Host $patch.Output
     Write-Host 'Configured web search in Windows OpenCode. Restart OpenCode and use /llama-search <question>.' -ForegroundColor Green
 }
 function Undo-WindowsTarget {

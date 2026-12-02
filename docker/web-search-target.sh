@@ -11,6 +11,7 @@ config_jsonc="$config_root/opencode.jsonc"
 command_file="$config_root/commands/llama-search.md"
 state_file="$config_root/.llama-cpp-docker-websearch.state"
 marker='<!-- managed-by: llama-cpp-docker -->'
+protocol_patcher_b64="${2:-}"
 
 # The official installer places the binary here, but non-interactive shells
 # may not load the profile file that adds this directory to PATH.
@@ -20,6 +21,16 @@ if ! command -v opencode >/dev/null 2>&1 && [[ -x "$HOME/.opencode/bin/opencode"
 fi
 
 file_hash() { sha256sum -- "$1" | awk '{print $1}'; }
+set_legacy_protocol() {
+  [[ -n "$protocol_patcher_b64" ]] || { echo 'OpenCode protocol updater was not provided by the manager.' >&2; return 1; }
+  command -v python3 >/dev/null 2>&1 || { echo 'Python 3 is required in this WSL distro to safely update OpenCode JSONC config.' >&2; return 1; }
+  local helper status
+  helper="$(mktemp)"
+  if ! printf '%s' "$protocol_patcher_b64" | base64 -d > "$helper"; then rm -f -- "$helper"; return 1; fi
+  if python3 "$helper" "$config_root" "$server_name"; then status=0; else status=$?; fi
+  rm -f -- "$helper"
+  return "$status"
+}
 state_value() { grep -F "${1}=" "$state_file" 2>/dev/null | tail -n 1 | cut -d= -f2-; }
 state_set() {
   local key="$1" value="$2" tmp="${state_file}.tmp"
@@ -55,7 +66,13 @@ configure_search() {
   opencode_bin="$(command -v opencode 2>/dev/null || true)"
   if [[ -z "$opencode_bin" ]]; then echo 'OpenCode CLI is unavailable in this profile.' >&2; return 1; fi
   if [[ -f "$state_file" ]]; then
-    if check_managed_config; then echo 'Web search is already configured for this OpenCode profile.'; return 0
+    if check_managed_config; then
+      set_legacy_protocol || return 1
+      for f in opencode.json opencode.jsonc; do
+        if [[ -n "$(state_value "AFTER_${f}")" && -f "$config_root/$f" ]]; then state_set "AFTER_${f}" "$(file_hash "$config_root/$f")"; fi
+      done
+      echo 'Web search is configured for this OpenCode profile using the compatible legacy MCP handshake.'
+      return 0
     else echo 'OpenCode config changed since setup. It was left untouched; review it before updating or undoing.' >&2; return 1; fi
   fi
   if [[ -e "$command_file" ]]; then echo "The global command $command_file already exists and was left untouched." >&2; return 1; fi
@@ -74,6 +91,15 @@ configure_search() {
   echo 'Registering SearXNG as a global OpenCode MCP server...'
   if ! opencode mcp add "$server_name" --global --env SEARXNG_URL=http://searxng:8080 -- docker run --rm -i --network "$network_name" -e SEARXNG_URL "$mcp_image"; then
     echo 'OpenCode could not add the MCP server. Restoring config files changed during setup.' >&2
+    for f in opencode.json opencode.jsonc; do
+      if [[ "$(state_value "BEFORE_EXISTS_$f")" == true ]]; then cp -p -- "$config_root/.llama-cpp-docker-websearch-backup.$f" "$config_root/$f"; else rm -f -- "$config_root/$f"; fi
+      rm -f -- "$config_root/.llama-cpp-docker-websearch-backup.$f"
+    done
+    rm -f -- "$state_file"
+    return 1
+  fi
+  if ! set_legacy_protocol; then
+    echo 'Could not set the MCP compatibility protocol. Restoring OpenCode config files changed during setup.' >&2
     for f in opencode.json opencode.jsonc; do
       if [[ "$(state_value "BEFORE_EXISTS_$f")" == true ]]; then cp -p -- "$config_root/.llama-cpp-docker-websearch-backup.$f" "$config_root/$f"; else rm -f -- "$config_root/$f"; fi
       rm -f -- "$config_root/.llama-cpp-docker-websearch-backup.$f"
