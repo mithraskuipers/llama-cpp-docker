@@ -57,6 +57,7 @@ if ($gpuNames.Count -gt 0) { Write-Host ('NVIDIA GPU: ' + ($gpuNames -join ', ')
 else { Write-Host 'NVIDIA GPU: not detected (CPU mode remains available)' -ForegroundColor DarkGray }
 if ($configuredModel) { Write-Host "Configured model: $configuredModel" -ForegroundColor Cyan }
 else { Write-Host 'Configured model: none (use Add or switch model)' -ForegroundColor Yellow }
+Write-Host 'Downloaded models: .\models\downloaded    |    Your own GGUF files: .\models\manual' -ForegroundColor DarkGray
 $shiftLabel = if ($configuredShift -match '^(?i:true|yes|1|on)$') { 'ON' } else { 'OFF' }
 Write-Host "Context window: $configuredContext tokens | Context shifting: $shiftLabel" -ForegroundColor Cyan
 
@@ -68,7 +69,7 @@ Write-Host '  3. Show status and connection instructions'
 Write-Host ''
 Write-Host 'INSTALLATION' -ForegroundColor Cyan
 Write-Host '  4. Install or reinstall llama.cpp'
-Write-Host '  5. Uninstall llama.cpp images and container (keeps models and cache)'
+Write-Host '  5. Uninstall llama.cpp images and container (keeps all files under models)'
 Write-Host '  6. Exit'
 Write-Host ''
 Write-Host 'MODELS' -ForegroundColor Cyan
@@ -78,7 +79,7 @@ Write-Host 'CONFIGURATION' -ForegroundColor Cyan
 Write-Host '  8. Configure context window and context shifting'
 Write-Host ''
 Write-Host 'MODEL CACHE' -ForegroundColor Cyan
-Write-Host '  9. List or delete downloaded models'
+Write-Host '  9. List or delete tool-downloaded models (local files in models\manual stay untouched)'
 Write-Host ''
 Write-Host 'HUGGING FACE' -ForegroundColor Cyan
 $tokenLine = Get-Content -LiteralPath $envPath -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*HF_TOKEN\s*=' } | Select-Object -Last 1

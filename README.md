@@ -1,6 +1,6 @@
 # llama.cpp with Docker
 
-Run the same `llama-server` project on Windows (Docker Desktop with Linux containers) or Linux (Docker Engine), without installing build tools on the host. Models and Hugging Face downloads stay in `models/` and `cache/` beside this project.
+Run the same `llama-server` project on Windows (Docker Desktop with Linux containers) or Linux (Docker Engine), without installing build tools on the host. Tool-downloaded models and your own local model files stay organized under `models/` beside this project.
 
 ## Repository layout
 
@@ -9,7 +9,9 @@ Run the same `llama-server` project on Windows (Docker Desktop with Linux contai
 - `start.bat`, `start.sh`, `stop.bat`, and `stop.sh`: Windows and Linux launchers, kept at the project root for easy access.
 - `.env.example`: starting point for local settings; the launcher creates `.env` beside the project files.
 - `.image-mode`: saved choice between the upstream prebuilt image and a local source build.
-- `models/` and `cache/`: persistent model and download data, created on first start.
+- `models/downloaded/`: models downloaded by llama.cpp through the tool.
+- `models/manual/`: local GGUF files you add yourself. GGUF files directly in `models/` are also recognized for compatibility with existing installs.
+- `cache/`: legacy download location. Existing downloads are moved into `models/downloaded/` the next time the service starts; conflicting legacy files are left untouched as a safety copy.
 
 ## Requirements
 
@@ -23,25 +25,25 @@ Run the same `llama-server` project on Windows (Docker Desktop with Linux contai
 
 1. Extract the folder somewhere with adequate disk space.
 2. Double-click `start.bat` on Windows, or run `./start.sh` on Linux. If needed, run `chmod +x start.sh stop.sh` first. The launcher opens the same numbered manager menu on both platforms.
-3. **SERVICE AND ACCESS** contains **Start service / show its address**, **Stop service**, and **Show status and connection instructions**. If the container is stopped, choose 1 to start it. The launcher reuses the installed container and image, waits for health, then shows the address. Stop preserves the container, installation, model, and cache so the next start does not need a rebuild.
-4. **INSTALLATION** contains **Install or reinstall llama.cpp** and **Uninstall llama.cpp**. Reinstall opens the GPU and image choices. Uninstall removes the service container and project images after confirmation, while keeping `.env`, models, and cache.
+3. **SERVICE AND ACCESS** contains **Start service / show its address**, **Stop service**, and **Show status and connection instructions**. If the container is stopped, choose 1 to start it. The launcher reuses the installed container and image, waits for health, then shows the address. Stop preserves the container, installation, and model files so the next start does not need a rebuild.
+4. **INSTALLATION** contains **Install or reinstall llama.cpp** and **Uninstall llama.cpp**. Reinstall opens the GPU and image choices. Uninstall removes the service container and project images after confirmation, while keeping `.env` and all files under `models/`.
 5. On first installation, the launcher creates `.env` and persistent folders, then prints GPU and Docker GPU status. If Docker cannot use the GPU, it shows setup instructions and asks before continuing with CPU. The numbered image menu marks each image as installed or needing a download/build. You can choose either method again; the saved choice only sets the default.
-6. Choose whether to use the configured model, enter another Hugging Face model, select a local GGUF, or defer model setup. For new users, the suggested starter is `mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF`; llama.cpp selects its Q4_K_M quantization by default (about 1.2 GB). You can enter any other Hugging Face repo or choose a local GGUF instead. The launcher marks a cached model and defaults to deferring when it would need to download model files. Downloads can take time and disk space; the exact size depends on the selected model and quantization. Deferring exits before the server image is built or started.
+6. Choose one of the suggested models, reuse the configured model, enter another Hugging Face model, select a local GGUF, or defer model setup. Suggestions include `mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF:Q4_K_M` (text, about 1.2 GB) and `noctrex/Huihui-Qwen3-VL-8B-Instruct-abliterated-GGUF:Q4_K_M` (image and text, about 5.8 GB including the vision projector). The launcher marks cached downloads and defaults to deferring when model files would need to be downloaded. Downloads can take time and disk space; sizes depend on the selected model and quantization. Deferring exits before the server image is built or started.
 7. After choosing a model, the launcher builds and starts the selected image. The initial source build can take several minutes; prebuilt mode downloads the upstream image on first use and builds only the small local launcher layer.
 8. The launcher waits until the server health check confirms the model is loaded before printing `Ready`. It shows concise elapsed-time updates and recent llama-server activity as it appears. On success, a separate green ready panel shows the address, backend, and next steps. If startup fails or times out, it shows the container status and recent logs and leaves the window open for inspection.
-9. Open the address shown in the ready panel. Model files are stored in `cache/` or `models/` and are reused on later starts. Stop the service before removing cached files if you want to reclaim disk space.
+9. Open the address shown in the ready panel. Downloaded models are kept in `models/downloaded/`; local GGUF files you provide belong in `models/manual/`. Existing downloads from older installs are moved from `cache/` when the service next starts. Stop the service before removing model files if you want to reclaim disk space.
 
-The **MODELS** section in the main menu contains **Add or switch model**. For Hugging Face repositories, the manager lists standalone GGUF files and their sizes so you can select the desired parameter/quantization variant before downloading. It excludes patch-only folders such as `Maya`, and explains when a repository contains no directly loadable GGUF. The service serves one selected model at a time, while previously downloaded models remain in `cache/` for later switches. **MODEL CACHE** lists cached downloads and lets you remove selected entries after stopping the service.
+The **MODELS** section in the main menu contains **Add or switch model**. For Hugging Face repositories, the manager lists standalone GGUF files and their sizes so you can select the desired parameter/quantization variant before downloading. It excludes patch-only folders such as `Maya`, and explains when a repository contains no directly loadable GGUF. The service serves one selected model at a time, while previous tool downloads remain under `models/downloaded/` for later switches. **MODEL CACHE** lists and removes tool-downloaded files; files you added under `models/manual/` are shown separately and are never deleted by that menu.
 
 The **HUGGING FACE** section lets you save, replace, or remove a token. Token input is hidden, the value is stored in `.env`, and `.env` plus `.env.*` are ignored by Git (`.env.example` remains tracked). Do not commit or share your `.env` file.
 
-While a model downloads or loads, the startup screen shows a progress indicator. It displays a percentage when the server reports one; otherwise it clearly labels the indicator as an activity animation rather than an exact byte count.
+While a model downloads or loads, the startup screen shows byte-based progress when the llama.cpp progress API reports it, including downloaded and total size. During model loading it shows the reported stage and percentage. If the running llama.cpp build does not expose progress details, the screen says so instead of displaying a misleading percentage.
 
 The **CONFIGURATION** section lets you set the context window size and enable or disable llama.cpp context shifting. Context shifting can discard older tokens during generation, but it does not enlarge the context or preserve discarded text. It does not reliably shorten oversized OpenCode conversation requests; use OpenCode's own compaction for long coding sessions. Settings are saved in `.env`; changing them restarts a running service if you choose to apply them immediately.
 
 Starting with no arguments opens the service and installation manager. Passing flags skips that menu and goes directly to install or reinstall: use `start.bat --cpu` or `./start.sh --cpu` to force CPU, `--cuda` to require CUDA, and `--prebuilt` or `--source` to choose the image method. CUDA-required mode exits with setup guidance instead of falling back if GPU support is unavailable.
 
-For non-interactive use, set `LLAMA_MODEL` in `.env` or in the environment. For a local file, use `models/name.gguf` after placing it in `models/`. For gated Hugging Face repositories, set `HF_TOKEN` in `.env`. To avoid a download, choose the defer option; the launcher exits without starting the server and asks again next time.
+For non-interactive use, set `LLAMA_MODEL` in `.env` or in the environment. For a local file, use `models/manual/name.gguf` after placing it in `models/manual/`. For gated Hugging Face repositories, set `HF_TOKEN` in `.env`. To avoid a download, choose the defer option; the launcher exits without starting the server and asks again next time.
 
 ## NVIDIA CUDA
 
@@ -74,8 +76,9 @@ curl http://localhost:8080/v1/chat/completions \
 - Windows: `stop.bat`; Linux: `./stop.sh`. The launcher records the selected backend so stop uses the matching Compose configuration. You may pass `--cuda` to the stop script to override that record.
 - Logs: `docker compose -f docker/docker-compose.yml logs -f llama`; for CUDA use `docker compose -f docker/docker-compose.yml -f docker/docker-compose.cuda.yml logs -f llama`.
 - Settings in `.env`: `LLAMA_PORT` (8080), `LLAMA_CTX` (8192), `LLAMA_CONTEXT_SHIFT` (false), `LLAMA_MODEL`, `LLAMA_ARG_HF_FILE` (selected GGUF file within a Hugging Face repository), `HF_TOKEN`, `LLAMA_NGL` (GPU layers), and `LLAMA_CPP_REF`.
-- Model files persist in `models/`; llama.cpp downloads persist under `cache/`.
-- `docker compose -f docker/docker-compose.yml down` stops the CPU service without deleting model/cache data. Include both compose files as above for CUDA. `--rmi local` also removes the built image.
+- Model files and llama.cpp downloads persist under `models/`.
+- During startup, press **X** to cancel model downloading and stop the container cleanly. Downloaded parts stay in `models/downloaded/` and can resume next time.
+- `docker compose -f docker/docker-compose.yml down` stops the CPU service without deleting model files under `models/`. Include both compose files as above for CUDA. `--rmi local` also removes the built image.
 
 ## GPU/model notes
 

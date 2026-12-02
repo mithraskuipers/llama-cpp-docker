@@ -7,6 +7,7 @@ if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
 else
   color_green=''; color_yellow=''; color_red=''; color_cyan=''; color_reset=''
 fi
+startup_cancelled=0
 status_row() {
   local label="$1" status="$2" details="$3" color="$color_yellow"
   case "$status" in RUNNING|AVAILABLE|DETECTED|INSTALLED|HEALTHY|COMPATIBLE|CUDA|cpu|cuda|installed) color="$color_green" ;; ERROR|UNAVAILABLE|MISSING|missing|INCOMPATIBLE|UNHEALTHY|STOPPED|NOT\ READY|NOT\ DETECTED) color="$color_red" ;; STARTING|NOT\ RUNNING) color="$color_yellow" ;; esac
@@ -48,10 +49,20 @@ print_dashboard() {
   printf '+------------------------+------------------+------------------------------------------------------------------------+\n\n'
 }
 wait_for_ready() {
-  local attempt=0 container_id state health recent_logs elapsed target_container="${1:-}"
+  local attempt=0 container_id state health recent_logs elapsed target_container="${1:-}" cancel_key progress_sse progress_event done_bytes total_bytes percent bar fill current_stage stage_value
+  cancel_startup() {
+    trap - INT
+    printf '\n\n%s[ CANCELLED ]%s Stopping llama.cpp startup and the active model download.\n' "$color_yellow" "$color_reset"
+    printf 'Downloaded files stay in ./models/downloaded; llama.cpp can resume incomplete downloads on the next start.\n'
+    if [[ -n "$target_container" ]]; then docker stop --time 10 "$target_container" >/dev/null 2>&1 || true
+    else "${compose[@]}" stop --timeout 10 llama >/dev/null 2>&1 || true; fi
+    startup_cancelled=1
+  }
+  trap cancel_startup INT
   printf '\n%s[ STARTING ]%s Docker is ready. Waiting for the model to download and load.\n' "$color_yellow" "$color_reset"
-  printf 'The first model download can take a few minutes. Updates appear when there is useful activity.\n'
+  printf 'Press X at any time to cancel startup and stop the download. Ctrl+C also stops the container cleanly.\n'
   while (( attempt < 300 )); do
+    if (( startup_cancelled )); then trap - INT; return 0; fi
     state=waiting
     health=starting
     if [[ -n "$target_container" ]]; then container_id="$(docker inspect --format='{{.Id}}' "$target_container" 2>/dev/null || true)"
@@ -73,10 +84,13 @@ wait_for_ready() {
       fi
       if [[ "$state" == running ]]; then
         health="$(docker inspect --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container_id" 2>/dev/null || true)"
-        if [[ "$health" == healthy ]]; then ready_elapsed=$((attempt * 2)); return 0; fi
+        if [[ "$health" == healthy ]]; then ready_elapsed=$((attempt * 2)); trap - INT; return 0; fi
       fi
     fi
-    sleep 2
+    if [[ -t 0 ]]; then
+      cancel_key=''
+      if IFS= read -r -s -n 1 -t 2 cancel_key && [[ "${cancel_key,,}" == x ]]; then cancel_startup; return 0; fi
+    else sleep 2; fi
     ((attempt+=1))
     if (( attempt % 15 == 0 )); then
       elapsed=$((attempt * 2))
@@ -91,17 +105,28 @@ wait_for_ready() {
           else printf '    %s\n' "$line"; fi
         done <<< "$recent_logs"
       fi
-      local download_pct progress_bar fill progress_pos
-      download_pct="$(printf '%s\n' "$recent_logs" | grep -Eo '[0-9]{1,3}([.][0-9]+)?%' | tail -n 1 | tr -d '%' || true)"
-      if [[ "$download_pct" =~ ^[0-9]+([.][0-9]+)?$ ]] && (( ${download_pct%.*} <= 100 )); then
-        fill=$(( ${download_pct%.*} * 24 / 100 )); progress_bar="$(printf '%*s' "$fill" '' | tr ' ' '#')$(printf '%*s' "$((24-fill))" '' | tr ' ' '.')"
-        printf '  MODEL DOWNLOAD  [%s] %s%%\n' "$progress_bar" "$download_pct"
+      progress_sse="$(docker exec "$container_id" curl -fsS --no-buffer --max-time 1 http://127.0.0.1:8080/models/sse 2>/dev/null || true)"
+      progress_event="$(printf '%s\n' "$progress_sse" | grep -E '"event"[[:space:]]*:[[:space:]]*"download_progress"' | tail -n 1 || true)"
+      if [[ -n "$progress_event" ]]; then
+        done_bytes="$(printf '%s\n' "$progress_event" | grep -oE '"done"[[:space:]]*:[[:space:]]*[0-9]+' | awk -F: '{sum += $2} END {print sum+0}')"
+        total_bytes="$(printf '%s\n' "$progress_event" | grep -oE '"total"[[:space:]]*:[[:space:]]*[0-9]+' | awk -F: '{sum += $2} END {print sum+0}')"
+        if (( total_bytes > 0 )); then
+          percent=$(( done_bytes * 100 / total_bytes )); (( percent > 100 )) && percent=100
+          fill=$(( percent * 24 / 100 )); bar="$(printf '%*s' "$fill" '' | tr ' ' '#')$(printf '%*s' "$((24-fill))" '' | tr ' ' '.')"
+          printf '  MODEL DOWNLOAD  [%s] %d%%  (%s / %s)\n' "$bar" "$percent" "$(awk -v n="$done_bytes" 'BEGIN {printf "%.1f GiB", n/1073741824}')" "$(awk -v n="$total_bytes" 'BEGIN {printf "%.1f GiB", n/1073741824}')"
+        fi
       else
-        progress_pos=$(( (attempt / 5) % 24 )); progress_bar="$(printf '%*s' "$progress_pos" '' | tr ' ' '.')#$(printf '%*s' "$((23-progress_pos))" '' | tr ' ' '.')"
-        printf '  MODEL DOWNLOAD  [%s] Download or model load in progress; exact byte progress is not reported by the server.\n' "$progress_bar"
+        progress_event="$(printf '%s\n' "$progress_sse" | grep -E '"status"[[:space:]]*:[[:space:]]*"loading"' | tail -n 1 || true)"
+        if [[ -n "$progress_event" ]]; then
+          current_stage="$(printf '%s\n' "$progress_event" | sed -nE 's/.*"current"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')"
+          stage_value="$(printf '%s\n' "$progress_event" | sed -nE 's/.*"value"[[:space:]]*:[[:space:]]*([0-9.]+).*/\1/p')"
+          if [[ -n "$stage_value" ]]; then printf '  MODEL LOAD      %s%% %s\n' "$(awk -v n="$stage_value" 'BEGIN {printf "%.0f", n*100}')" "${current_stage:-model weights}"
+          else printf '  MODEL LOAD      Download complete; loading model into memory.\n'; fi
+        else printf '  MODEL STATUS    Downloading or loading. Waiting for llama.cpp progress details...\n'; fi
       fi
     fi
   done
+  trap - INT
   printf '\nERROR: The container did not become healthy within 10 minutes. It may still be downloading/loading the model. Recent logs:\n' >&2
   "${compose[@]}" ps -a >&2 || true
   "${compose[@]}" logs --tail=100 llama >&2 || true
@@ -167,7 +192,7 @@ print_existing_service() {
     box_row "Container image: $image" "$color_reset"
     box_row "Configured port: host $port -> container 8080/tcp" "$color_reset"
     box_row 'Next step: return to the main menu and choose 1. Start service.' "$color_cyan"
-    box_row 'Models and cache are preserved while stopped.' "$color_reset"
+    box_row 'Downloaded and local models under ./models are preserved.' "$color_reset"
     printf '%s%s%s\n\n' "$status_color" "$border" "$color_reset"
     return 0
   fi
@@ -254,11 +279,24 @@ save_model_to_env() {
     END { if (!written) print "LLAMA_MODEL=\"" model "\"" }
   ' .env > "$tmp" && mv -- "$tmp" .env || fail 'Could not save the selected model in .env.'
 }
+model_is_cached() {
+  local model_id="$1" repo cache_dir cache_prefix root
+  repo="${model_id%%:*}"
+  cache_dir="models--${repo//\//--}"
+  cache_prefix="${repo//\//_}_"
+  for root in models/downloaded/llama.cpp cache/llama.cpp; do
+    if find "$root" -maxdepth 1 -type f -iname "${cache_prefix}*.gguf" -print -quit 2>/dev/null | grep -q .; then return 0; fi
+  done
+  for root in models/downloaded/huggingface/hub cache/huggingface/hub; do
+    if [[ -d "$root/$cache_dir/snapshots" ]] && find "$root/$cache_dir/snapshots" -iname '*.gguf' -print -quit 2>/dev/null | grep -q .; then return 0; fi
+  done
+  return 1
+}
 select_model() {
   local configured_model model cache_repo cache_dir model_cached=0 choice default_choice local_model selected_hf_file
   local_models=()
   selected_hf_file=''
-  while IFS= read -r local_model; do local_models+=("$local_model"); done < <(find models -type f -iname '*.gguf' ! -iname 'mmproj*' | sort)
+  while IFS= read -r local_model; do local_models+=("$local_model"); done < <({ find models/manual -type f -iname '*.gguf' ! -iname 'mmproj*' 2>/dev/null; find models -maxdepth 1 -type f -iname '*.gguf' ! -iname 'mmproj*' 2>/dev/null; } | sort)
   configured_model="${LLAMA_MODEL:-}"
   if [[ -z "$configured_model" ]]; then
     configured_model="$(grep -E '^[[:space:]]*LLAMA_MODEL[[:space:]]*=' .env | tail -n 1 | sed -E 's/^[^=]*=//; s/^[[:space:]]*//; s/[[:space:]]*$//')"
@@ -267,17 +305,18 @@ select_model() {
   fi
   model="$configured_model"
   [[ -n "$model" ]] || model='mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF'
+  local suggested_deepseek='mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF:Q4_K_M'
+  local suggested_vision='noctrex/Huihui-Qwen3-VL-8B-Instruct-abliterated-GGUF:Q4_K_M'
+  local suggested_deepseek_status suggested_vision_status
+  if model_is_cached "$suggested_deepseek"; then suggested_deepseek_status='cached locally'
+  else suggested_deepseek_status='download required, about 1.2 GB'; fi
+  if model_is_cached "$suggested_vision"; then suggested_vision_status='cached locally'
+  else suggested_vision_status='download required, about 5.8 GB with vision projector'; fi
   if [[ "${model,,}" == *.gguf ]]; then
     model_path="${model#/models/}"
     model_path="${model_path#models/}"
     [[ -f "models/$model_path" ]] && model_cached=1
-  else
-    cache_repo="${model%%:*}"
-    cache_dir="models--${cache_repo//\//--}"
-    cache_prefix="${cache_repo//\//_}_"
-    if find cache/llama.cpp -maxdepth 1 -type f -iname "${cache_prefix}*.gguf" -print -quit 2>/dev/null | grep -q .; then model_cached=1
-    elif [[ -d "cache/huggingface/hub/$cache_dir/snapshots" ]] && find "cache/huggingface/hub/$cache_dir/snapshots" -iname '*.gguf' -print -quit 2>/dev/null | grep -q .; then model_cached=1; fi
-  fi
+  elif model_is_cached "$model"; then model_cached=1; fi
   if [[ ! -t 0 ]]; then
     if [[ -z "$configured_model" ]]; then
       fail 'No model is configured. Run start.sh in a terminal to choose one, or set LLAMA_MODEL in .env.'
@@ -288,47 +327,48 @@ select_model() {
   fi
   printf '\n%sModel setup%s\n' "$color_cyan" "$color_reset"
   printf '%sModel files can take significant time and disk space to download.%s\n' "$color_yellow" "$color_reset"
-  printf 'Downloads are stored in ./cache and remain there for later starts.\n'
-  if (( model_cached )); then
-    if [[ -n "$configured_model" ]]; then printf '%sConfigured model: %s [cached locally]\n' "$color_green" "$model"
-    else printf '%sSuggested starter model: %s [cached locally]\n' "$color_green" "$model"; fi
-    default_choice=1
+  printf 'Downloaded models go in ./models/downloaded. Add your own GGUF files to ./models/manual.\n'
+  printf '%sSuggested models:%s\n' "$color_cyan" "$color_reset"
+  printf '  1. DeepSeek R1 Distill Qwen 1.5B Abliterated, text, Q4_K_M [%s]\n     %s\n' "$suggested_deepseek_status" "$suggested_deepseek"
+  printf '  2. Huihui Qwen3 VL 8B Abliterated, image + text, Q4_K_M [%s]\n     %s\n' "$suggested_vision_status" "$suggested_vision"
+  configured_choice=''; custom_choice=3; local_choice=4; defer_choice=5
+  if [[ -n "$configured_model" ]]; then
+    if (( model_cached )); then printf '%sConfigured model: %s [cached locally]\n' "$color_green" "$configured_model"
+    else printf '%sConfigured model: %s [not cached; selecting it downloads model files]\n' "$color_yellow" "$configured_model"; fi
+    configured_choice=3; custom_choice=4; local_choice=5; defer_choice=6
+    printf '  %s. Use the currently configured model\n' "$configured_choice"
+    default_choice="$defer_choice"
+    (( model_cached )) && default_choice="$configured_choice"
   else
-    if [[ -n "$configured_model" ]]; then printf '%sConfigured model: %s [not cached; selecting it downloads model files]\n' "$color_yellow" "$model"
-    else printf '%sSuggested starter model: %s [not cached; selecting it downloads model files]\n' "$color_yellow" "$model"; fi
-    default_choice=4
+    default_choice="$defer_choice"
+    if (( model_cached )); then default_choice=1; fi
   fi
-  if [[ -n "$configured_model" ]]; then printf '  1. Use this model%s\n' "$([[ $model_cached == 1 ]] && printf ' [cached]' || printf ' [download required]')"
-  else printf '  1. Use this suggested starter%s\n' "$([[ $model_cached == 1 ]] && printf ' [cached]' || printf ' [download required]')"; fi
-  printf '  2. Choose a different Hugging Face model\n'
-  if ((${#local_models[@]})); then printf '  3. Use a local GGUF file [available]\n'
-  else printf '  3. Use a local GGUF file [none found in ./models]\n'; fi
-  printf '  4. Defer model setup and exit without starting\n'
-  read -r -p "Choose [1/2/3/4] (default $default_choice): " choice
+  printf '  %s. Enter a different Hugging Face model\n' "$custom_choice"
+  if ((${#local_models[@]})); then printf '  %s. Use a local GGUF file [available]\n' "$local_choice"
+  else printf '  %s. Use a local GGUF file [none found in ./models/manual]\n' "$local_choice"; fi
+  printf '  %s. Defer model setup and exit without starting\n' "$defer_choice"
+  read -r -p "Choose [1-$defer_choice] (default $default_choice): " choice
   choice="${choice:-$default_choice}"
   case "$choice" in
-    1)
-      if [[ "${model,,}" == *.gguf ]]; then
-        model_path="${model#/models/}"; model_path="${model_path#models/}"
-        [[ -f "models/$model_path" ]] || fail "Local model file is missing: models/$model_path"
-      fi
-      ;;
-    2)
+    1) model="$suggested_deepseek" ;;
+    2) model="$suggested_vision" ;;
+    "$configured_choice") [[ -n "$configured_choice" ]] && model="$configured_model" ;;
+    "$custom_choice")
       read -r -p 'Hugging Face model repo (user/model or user/model:quantization): ' model
       [[ "$model" =~ ^[^/[:space:]]+/[^/[:space:]]+(:[^/[:space:]]+)?$ ]] || fail 'Enter a model repo in the form user/model or user/model:quantization.'
       if [[ "${model,,}" != huihui-ai/huihui-deepseek-v4.1-flash-1017-abliterated-gguf* && "$model" != *:* ]]; then
         select_hf_variant "$model" || fail 'Model selection cancelled. No model was changed or started.'
       fi
       ;;
-    3)
-      ((${#local_models[@]})) || fail 'No local GGUF files found. Add one to ./models, then run start.sh again.'
+    "$local_choice")
+      ((${#local_models[@]})) || fail 'No local GGUF files found. Add one to ./models/manual, then run start.sh again.'
       for i in "${!local_models[@]}"; do printf '  %d. %s\n' "$((i+1))" "${local_models[$i]#models/}"; done
       read -r -p 'Select a local model number: ' choice
       [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#local_models[@]} )) || fail 'Choose a number from the listed local models.'
       model="${local_models[$((choice-1))]}"
       ;;
-    4) printf 'Model setup deferred. No model will be downloaded and no server was started.\nRun ./start.sh again when you are ready to choose a model.\n'; exit 0 ;;
-    *) fail 'Choose 1, 2, 3, or 4.' ;;
+    "$defer_choice") printf 'Model setup deferred. No model will be downloaded and no server was started.\nRun ./start.sh again when you are ready to choose a model.\n'; exit 0 ;;
+    *) fail "Choose a number from 1 to $defer_choice." ;;
   esac
   if [[ "${model,,}" == huihui-ai/huihui-deepseek-v4.1-flash-1017-abliterated-gguf* ]]; then
     printf '\n%sThis repository contains Maya patch files that llama.cpp cannot load by themselves.%s\n' "$color_yellow" "$color_reset"
@@ -341,10 +381,8 @@ select_model() {
   save_setting_to_env LLAMA_ARG_HF_FILE "$selected_hf_file"
   export LLAMA_ARG_HF_FILE="$selected_hf_file"
   export LLAMA_MODEL="$model"
-  cache_repo="${model%%:*}"
-  cache_dir="models--${cache_repo//\//--}"
   if [[ "${model,,}" == *.gguf ]]; then printf '%sUsing local model: %s%s\n' "$color_green" "$model" "$color_reset"
-  elif find cache/llama.cpp -maxdepth 1 -type f -iname "${cache_repo//\//_}_*.gguf" -print -quit 2>/dev/null | grep -q . || { [[ -d "cache/huggingface/hub/$cache_dir/snapshots" ]] && find "cache/huggingface/hub/$cache_dir/snapshots" -iname '*.gguf' -print -quit 2>/dev/null | grep -q .; }; then printf '%sUsing cached model: %s%s\n' "$color_green" "$model" "$color_reset"
+  elif model_is_cached "$model"; then printf '%sUsing downloaded model: %s%s\n' "$color_green" "$model" "$color_reset"
   else printf '%sSelected model: %s%s\nModel files will download during the first server start.\n' "$color_cyan" "$model" "$color_reset"; fi
 }
 select_hf_variant() {
@@ -457,9 +495,45 @@ PY
     model="$repo:$selected"
   fi
 }
+merge_model_tree() {
+  local source="$1" destination="$2" child target
+  while IFS= read -r -d '' child; do
+    target="$destination/${child##*/}"
+    if [[ ! -e "$target" && ! -L "$target" ]]; then mv -- "$child" "$target" || return 1
+    elif [[ -d "$child" && -d "$target" ]]; then merge_model_tree "$child" "$target" || return 1
+    elif [[ -L "$child" && -L "$target" && "$(readlink -- "$child")" == "$(readlink -- "$target")" ]]; then rm -- "$child"
+    elif [[ -f "$child" && -f "$target" ]] && cmp -s -- "$child" "$target"; then rm -- "$child"
+    else printf 'Kept conflicting legacy model-cache item in %s; it was not overwritten.\n' "$child"; fi
+  done < <(find "$source" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+  rmdir -- "$source" 2>/dev/null || true
+}
+prepare_model_folders() {
+  local legacy target
+  mkdir -p models/manual models/downloaded/llama.cpp models/downloaded/huggingface || fail 'Unable to create the model folders.'
+  if { [[ -d cache/llama.cpp ]] || [[ -d cache/huggingface ]]; } && [[ "$(docker inspect --format='{{.State.Running}}' llama-cpp 2>/dev/null || true)" == true ]]; then
+    printf 'Stopping llama.cpp briefly to organize existing downloads under ./models...\n'
+    docker stop --time 10 llama-cpp >/dev/null || fail 'Could not stop llama.cpp before moving its model cache.'
+  fi
+  for legacy in cache/llama.cpp cache/huggingface; do
+    [[ -d "$legacy" ]] || continue
+    if [[ "$legacy" == cache/llama.cpp ]]; then target=models/downloaded/llama.cpp; else target=models/downloaded/huggingface; fi
+    if [[ ! -e "$target" || -z "$(find "$target" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]]; then
+      rmdir "$target" 2>/dev/null || true
+      mv -- "$legacy" "$target" || fail "Could not move existing model downloads from $legacy into $target."
+      mkdir -p "$(dirname "$legacy")"
+      printf 'Moved existing model downloads from %s to %s.\n' "$legacy" "$target"
+    else
+      merge_model_tree "$legacy" "$target" || fail "Could not merge model downloads from $legacy into $target."
+      [[ -d "$legacy" ]] && printf 'Some conflicting files remain under %s and were kept as a safety copy.\n' "$legacy"
+      printf 'Moved available model downloads from %s into %s.\n' "$legacy" "$target"
+    fi
+  done
+  rmdir cache 2>/dev/null || true
+}
 start_compose_with_port() {
   local operation="${1:-install}" port_from_environment=0 port_line starting_port candidate attempt attempt_log compose_status failure_text next_port
   local configured_ctx configured_context_shift
+  prepare_model_folders
   configured_ctx="$(sed -n 's/^[[:space:]]*LLAMA_CTX[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d '[:space:]')"
   configured_context_shift="$(sed -n 's/^[[:space:]]*LLAMA_CONTEXT_SHIFT[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d '[:space:]')"
   [[ "$configured_ctx" =~ ^[0-9]+$ ]] || configured_ctx=8192
@@ -547,7 +621,7 @@ print_main_menu() {
   printf '  3. Show status and connection instructions\n'
   printf '\n%sINSTALLATION%s\n' "$color_cyan" "$color_reset"
   printf '  4. Install or reinstall llama.cpp\n'
-  printf '  5. Uninstall llama.cpp images and container (keeps models and cache)\n'
+  printf '  5. Uninstall llama.cpp images and container (keeps all files under models/)\n'
   printf '  6. Exit\n'
   printf '\n%sMODELS%s\n' "$color_cyan" "$color_reset"
   printf '  7. Add or switch model (downloads if needed and starts the service)\n'
@@ -587,14 +661,17 @@ menu_model_cache() {
     name="${path##*/}"; name="${name#models--}"; name="${name//--//}"
     bytes="$(du -sb -- "$path" 2>/dev/null | awk '{print $1}')"; bytes="${bytes:-0}"
     cache_paths+=("$path"); cache_names+=("$name"); cache_sizes+=("$bytes")
-  done < <(find cache/huggingface/hub -mindepth 1 -maxdepth 1 -type d -name 'models--*' -print 2>/dev/null | sort)
+  done < <({ find models/downloaded/huggingface/hub cache/huggingface/hub -mindepth 1 -maxdepth 1 -type d -name 'models--*' -print 2>/dev/null; } | sort)
   while IFS= read -r path; do
     [[ -f "$path" && ! -L "$path" ]] || continue
     name="${path##*/}"; bytes="$(stat -c '%s' -- "$path" 2>/dev/null || stat -f '%z' -- "$path" 2>/dev/null || echo 0)"
     cache_paths+=("$path"); cache_names+=("$name"); cache_sizes+=("$bytes")
-  done < <(find cache/llama.cpp -mindepth 1 -maxdepth 1 -type f -iname '*.gguf' -print 2>/dev/null | sort)
+  done < <({ find models/downloaded/llama.cpp cache/llama.cpp -mindepth 1 -maxdepth 1 -type f -iname '*.gguf' -print 2>/dev/null; } | sort)
   printf '\n%sDOWNLOADED MODEL CACHE%s\n' "$color_cyan" "$color_reset"
-  printf 'Cache location: ./cache. Local files in ./models are not listed.\n'
+  printf 'Tool downloads: ./models/downloaded. Manually added GGUF files belong in ./models/manual.\n'
+  local_manual_count="$(find models/manual -type f -iname '*.gguf' ! -iname 'mmproj*' 2>/dev/null | wc -l | tr -d '[:space:]')"
+  legacy_manual_count="$(find models -maxdepth 1 -type f -iname '*.gguf' ! -iname 'mmproj*' 2>/dev/null | wc -l | tr -d '[:space:]')"
+  printf 'Manually added model files found: %s. This list only removes tool-downloaded files.\n' "$((local_manual_count + legacy_manual_count))"
   if ((${#cache_paths[@]} == 0)); then printf '%sNo downloaded models found.%s\n' "$color_yellow" "$color_reset"; return; fi
   for i in "${!cache_paths[@]}"; do
     bytes="${cache_sizes[$i]}"
@@ -608,7 +685,7 @@ menu_model_cache() {
   [[ "$choice" == 0 || -z "$choice" ]] && return
   [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#cache_paths[@]} )) || { printf 'Choose a number from the list.\n'; return; }
   item="${cache_paths[$((choice-1))]}"
-  case "$item" in cache/huggingface/hub/models--*|cache/llama.cpp/*.gguf) ;; *) fail 'Refusing to delete an item outside the model cache.' ;; esac
+  case "$item" in models/downloaded/huggingface/hub/models--*|models/downloaded/llama.cpp/*.gguf|cache/huggingface/hub/models--*|cache/llama.cpp/*.gguf) ;; *) fail 'Refusing to delete an item outside the model cache.' ;; esac
   printf 'Selected: %s (%s bytes)\n' "${cache_names[$((choice-1))]}" "${cache_sizes[$((choice-1))]}"
   read -r -p 'Delete this cached model data? [y/N] ' confirm
   [[ "${confirm,,}" == y || "${confirm,,}" == yes ]] || { printf 'No changes made.\n'; return; }
@@ -694,6 +771,7 @@ menu_start_service() {
     echo 'Starting the service from its installed image with the current configuration.'
     start_compose_with_port installed
     wait_for_ready
+    if (( startup_cancelled )); then startup_cancelled=0; return 0; fi
     print_ready "$ready_elapsed" "${compose[*]} logs -f llama"
     return 0
   else
@@ -704,12 +782,13 @@ menu_start_service() {
     elif [[ "$image_mode" == prebuilt ]]; then expected_image=local/llama-cpp:cpu-prebuilt; fi
     if ! docker image inspect "$expected_image" >/dev/null 2>&1; then echo "The saved image $expected_image is not installed. Choose 4 to install or reinstall llama.cpp."; return 0; fi
     [[ -f .env ]] || cp .env.example .env || fail 'Could not create .env.'
-    mkdir -p models cache/huggingface
+    mkdir -p models/manual models/downloaded/llama.cpp models/downloaded/huggingface
     select_model
     printf '%s\n' "$profile-$image_mode" > .backend
     start_compose_with_port installed
   fi
   wait_for_ready llama-cpp
+  if (( startup_cancelled )); then startup_cancelled=0; return 0; fi
   print_ready "$ready_elapsed" 'docker logs -f llama-cpp'
   return 0
 }
@@ -719,18 +798,18 @@ menu_stop_service() {
     return 0
   fi
   docker stop llama-cpp || fail 'Could not stop llama.cpp. Check Docker output.'
-  echo 'llama.cpp is stopped. Run ./start.sh and choose 1 to start it again. Models and cache were preserved.'
+  echo 'llama.cpp is stopped. Run ./start.sh and choose 1 to start it again. Downloaded and local models were preserved.'
   return 0
 }
 menu_uninstall() {
   local answer
-  printf 'This removes the llama.cpp container and project images.\nYour .env settings, models and cache will be kept.\n'
+  printf 'This removes the llama.cpp container and project images.\nYour .env settings and all files under models/ will be kept.\n'
   read -r -p 'Uninstall llama.cpp? [y/N] ' answer
   case "${answer:-N}" in [Yy]|[Yy][Ee][Ss]) ;; *) echo 'Uninstall cancelled.'; return 0 ;; esac
   docker rm -f llama-cpp >/dev/null 2>&1 || true
   docker image rm -f local/llama-cpp:cpu local/llama-cpp:cuda local/llama-cpp:cpu-prebuilt local/llama-cpp:cuda-prebuilt >/dev/null 2>&1 || true
   rm -f -- .backend .image-mode
-  echo 'llama.cpp container and project images removed. Model files and cache were kept.'
+  echo 'llama.cpp container and project images removed. Downloaded and local models were kept under ./models.'
   return 0
 }
 menu_manage_models() {
@@ -739,12 +818,13 @@ menu_manage_models() {
     return 0
   fi
   [[ -f .env ]] || cp .env.example .env || fail 'Could not create .env.'
-  mkdir -p models cache/huggingface || fail 'Unable to create models/ and cache directories.'
+  mkdir -p models/manual models/downloaded/llama.cpp models/downloaded/huggingface || fail 'Unable to create the model folders.'
   select_model
   load_saved_configuration
-  echo 'Applying the selected model. The service will restart; downloaded model files are kept in ./cache.'
+  echo 'Applying the selected model. The service will restart; downloads are stored in ./models/downloaded.'
   start_compose_with_port installed
   wait_for_ready
+  if (( startup_cancelled )); then startup_cancelled=0; return 0; fi
   print_ready "$ready_elapsed" "${compose[*]} logs -f llama"
 }
 menu_configure() {
@@ -782,6 +862,7 @@ menu_configure() {
       load_saved_configuration
       start_compose_with_port installed
       wait_for_ready
+      if (( startup_cancelled )); then startup_cancelled=0; echo 'Settings were saved. The service is stopped; start it again from the menu when ready.'; return 0; fi
       print_ready "$ready_elapsed" "${compose[*]} logs -f llama"
     else
       echo 'Settings saved. Stop, then start the service to apply them.'
@@ -976,7 +1057,7 @@ if [[ "$profile" == cuda && "$image_mode" == prebuilt && "$prebuilt_cuda_compat"
 fi
 "${compose[@]}" config -q || fail 'Compose configuration is invalid. Check the Compose files and .env.'
 [[ -f .env ]] || cp .env.example .env || fail 'Could not create .env from .env.example.'
-mkdir -p models cache/huggingface || fail 'Unable to create models/ and cache/huggingface directories.'
+mkdir -p models/manual models/downloaded/llama.cpp models/downloaded/huggingface || fail 'Unable to create the model folders.'
 select_model
 printf '%s\n' "$image_mode" > .image-mode
 echo "Starting llama.cpp ($profile, $image_mode image). The first source build may take several minutes; prebuilt mode downloads the upstream image instead."
@@ -985,4 +1066,9 @@ if [[ "$service_status" == 'NOT RUNNING' && ( "$source_image_status" == installe
 start_compose_with_port
 printf '%s\n' "$profile-$image_mode" > .backend
 wait_for_ready
+if (( startup_cancelled )); then
+  startup_cancelled=0
+  if (( has_cli_args == 0 )) && [[ -t 0 ]]; then run_main_menu; fi
+  exit 0
+fi
 print_ready "$ready_elapsed" "${compose[*]} logs -f llama"

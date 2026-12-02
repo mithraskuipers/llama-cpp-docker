@@ -50,6 +50,41 @@ if ([string]::IsNullOrWhiteSpace($modelText)) {
     Write-Host 'ERROR: No model is configured in .env. Choose a model in the setup prompt before starting the service.' -ForegroundColor Red
     exit 2
 }
+$modelsRoot = Join-Path (Get-Location) 'models'
+$downloadRoot = Join-Path $modelsRoot 'downloaded'
+$legacyRoot = Join-Path (Get-Location) 'cache'
+$null = New-Item -ItemType Directory -Force -Path (Join-Path $modelsRoot 'manual'), (Join-Path $downloadRoot 'llama.cpp'), (Join-Path $downloadRoot 'huggingface')
+function Move-ModelTreeSafely {
+    param([string]$Source, [string]$Destination)
+    if (-not (Test-Path -LiteralPath $Source -PathType Container)) { return }
+    $null = New-Item -ItemType Directory -Force -Path $Destination
+    foreach ($entry in Get-ChildItem -LiteralPath $Source -Force -ErrorAction SilentlyContinue) {
+        $target = Join-Path $Destination $entry.Name
+        if (-not (Test-Path -LiteralPath $target)) {
+            Move-Item -LiteralPath $entry.FullName -Destination $target
+        } elseif ($entry.PSIsContainer -and (Get-Item -LiteralPath $target).PSIsContainer) {
+            Move-ModelTreeSafely -Source $entry.FullName -Destination $target
+        } else {
+            Write-Host "Kept a conflicting legacy cache item in $($entry.FullName); the file was not overwritten." -ForegroundColor Yellow
+        }
+    }
+    if (-not (Get-ChildItem -LiteralPath $Source -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+        Remove-Item -LiteralPath $Source -Force -ErrorAction SilentlyContinue
+    }
+}
+$legacyLlama = Join-Path $legacyRoot 'llama.cpp'
+$legacyHuggingFace = Join-Path $legacyRoot 'huggingface'
+if ((Test-Path -LiteralPath $legacyLlama) -or (Test-Path -LiteralPath $legacyHuggingFace)) {
+    $running = (& docker inspect --format '{{.State.Running}}' llama-cpp 2>$null) -eq 'true'
+    if ($running) {
+        Write-Host 'Stopping llama.cpp briefly to organize existing downloads under .\models.' -ForegroundColor Yellow
+        & docker stop --time 10 llama-cpp *> $null
+        if ($LASTEXITCODE -ne 0) { Write-Host 'Could not stop the service before moving its model cache.' -ForegroundColor Red; exit 4 }
+    }
+    Move-ModelTreeSafely -Source $legacyLlama -Destination (Join-Path $downloadRoot 'llama.cpp')
+    Move-ModelTreeSafely -Source $legacyHuggingFace -Destination (Join-Path $downloadRoot 'huggingface')
+    Remove-Item -LiteralPath $legacyRoot -Force -ErrorAction SilentlyContinue
+}
 # The model picker runs in a child PowerShell process. Read its saved choice
 # here so Compose cannot pass an empty inherited LLAMA_MODEL into the container.
 $env:LLAMA_MODEL = $modelText

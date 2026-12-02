@@ -9,7 +9,7 @@ host="${LLAMA_HOST:-0.0.0.0}"
 server_bin="${LLAMA_SERVER_BIN:-llama-server}"
 if [[ -z "$model" && -t 0 ]]; then
   echo "\nModels in /models:"
-  mapfile -t files < <(find /models -type f -iname '*.gguf' ! -iname 'mmproj*' | sort)
+  mapfile -t files < <(find /models/manual -type f -iname '*.gguf' ! -iname 'mmproj*' 2>/dev/null | sort; find /models -maxdepth 1 -type f -iname '*.gguf' ! -iname 'mmproj*' | sort)
   if ((${#files[@]})); then
     for i in "${!files[@]}"; do printf '  %d) %s\n' "$((i+1))" "${files[$i]#/models/}"; done
   else echo '  (no local GGUF models yet)'; fi
@@ -44,7 +44,7 @@ if [[ "${model,,}" == *.gguf ]]; then
     model="${model#models/}"
     model="/models/$model"
   fi
-  [[ -f "$model" ]] || { echo "GGUF file not found: $model (put it in ./models)" >&2; exit 2; }
+  [[ -f "$model" ]] || { echo "GGUF file not found: $model (put it in ./models/manual)" >&2; exit 2; }
   set -- -m "$model"
 elif [[ "$model" == */* ]]; then set -- -hf "$model"
 else echo "Model must be a GGUF path or Hugging Face repo: $model" >&2; exit 2; fi

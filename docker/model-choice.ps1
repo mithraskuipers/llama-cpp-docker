@@ -1,10 +1,14 @@
 $ErrorActionPreference = 'Stop'
 
 $suggestedModel = 'mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF'
+$suggestedVisionModel = 'noctrex/Huihui-Qwen3-VL-8B-Instruct-abliterated-GGUF:Q4_K_M'
 $envPath = Join-Path (Get-Location) '.env'
 $modelsPath = Join-Path (Get-Location) 'models'
-$llamaCachePath = Join-Path (Get-Location) 'cache/llama.cpp'
-$hubPath = Join-Path (Get-Location) 'cache/huggingface/hub'
+$manualModelsPath = Join-Path $modelsPath 'manual'
+$llamaCachePath = Join-Path $modelsPath 'downloaded/llama.cpp'
+$hubPath = Join-Path $modelsPath 'downloaded/huggingface/hub'
+$legacyLlamaCachePath = Join-Path (Get-Location) 'cache/llama.cpp'
+$legacyHubPath = Join-Path (Get-Location) 'cache/huggingface/hub'
 
 function Get-ConfiguredModel {
     if (-not [string]::IsNullOrWhiteSpace($env:LLAMA_MODEL)) { return $env:LLAMA_MODEL.Trim().Trim('"').Trim("'") }
@@ -22,14 +26,20 @@ function Test-ModelCached {
     }
     $repo = ($Model -split ':', 2)[0]
     $cachePrefix = ($repo -replace '/', '_') + '_'
-    if (Test-Path -LiteralPath $llamaCachePath -PathType Container) {
-        $cachedModel = Get-ChildItem -LiteralPath $llamaCachePath -Filter ($cachePrefix + '*.gguf') -File -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($cachedModel) { return $true }
+    foreach ($cachePath in @($llamaCachePath, $legacyLlamaCachePath)) {
+        if (Test-Path -LiteralPath $cachePath -PathType Container) {
+            $cachedModel = Get-ChildItem -LiteralPath $cachePath -Filter ($cachePrefix + '*.gguf') -File -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($cachedModel) { return $true }
+        }
     }
     $cacheName = 'models--' + ($repo -replace '/', '--')
-    $snapshotPath = Join-Path (Join-Path $hubPath $cacheName) 'snapshots'
-    if (-not (Test-Path -LiteralPath $snapshotPath -PathType Container)) { return $false }
-    return [bool](Get-ChildItem -LiteralPath $snapshotPath -Filter '*.gguf' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)
+    foreach ($hubRoot in @($hubPath, $legacyHubPath)) {
+        $snapshotPath = Join-Path (Join-Path $hubRoot $cacheName) 'snapshots'
+        if (Test-Path -LiteralPath $snapshotPath -PathType Container) {
+            if (Get-ChildItem -LiteralPath $snapshotPath -Filter '*.gguf' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1) { return $true }
+        }
+    }
+    return $false
 }
 
 function Save-ConfiguredModel {
@@ -168,43 +178,61 @@ function Select-HfVariant([string]$Repo) {
 $configuredModel = Get-ConfiguredModel
 $displayModel = if ($configuredModel) { $configuredModel } else { $suggestedModel }
 $cached = Test-ModelCached $displayModel
-$localModels = @(Get-ChildItem -LiteralPath $modelsPath -Filter '*.gguf' -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'mmproj*' } | Sort-Object FullName)
-$defaultChoice = if ($cached) { '1' } else { '4' }
+$suggestedCached = Test-ModelCached ($suggestedModel + ':Q4_K_M')
+$visionCached = Test-ModelCached $suggestedVisionModel
+$manualTopLevel = @(Get-ChildItem -LiteralPath $modelsPath -Filter '*.gguf' -File -ErrorAction SilentlyContinue)
+$manualSubfolder = @(Get-ChildItem -LiteralPath $manualModelsPath -Filter '*.gguf' -File -Recurse -ErrorAction SilentlyContinue)
+$localModels = @($manualTopLevel + $manualSubfolder | Where-Object { $_.Name -notlike 'mmproj*' } | Sort-Object FullName)
+$configuredChoice = if ($configuredModel) { '3' } else { '' }
+$customChoice = if ($configuredModel) { '4' } else { '3' }
+$localChoiceNumber = if ($configuredModel) { '5' } else { '4' }
+$deferChoice = if ($configuredModel) { '6' } else { '5' }
+$defaultChoice = if ($configuredModel -and $cached) { $configuredChoice } elseif (-not $configuredModel -and $suggestedCached) { '1' } else { $deferChoice }
 
 Write-Host ''
 Write-Host 'Model setup' -ForegroundColor Cyan
 Write-Host 'Model files can take significant time and disk space to download.' -ForegroundColor Yellow
-Write-Host 'Downloads are stored in .\cache and remain there for later starts.' -ForegroundColor DarkGray
+Write-Host 'Downloaded models: .\models\downloaded    |    Add your own GGUF files: .\models\manual' -ForegroundColor DarkGray
+Write-Host 'Suggested models:' -ForegroundColor Cyan
+$deepseekStatus = if ($suggestedCached) { 'cached locally' } else { 'download required, about 1.2 GB' }
+$visionStatus = if ($visionCached) { 'cached locally' } else { 'download required, about 5.8 GB including vision projector' }
+Write-Host "  1. DeepSeek R1 Distill Qwen 1.5B Abliterated, text, Q4_K_M [$deepseekStatus]"
+Write-Host "     $suggestedModel`:Q4_K_M"
+Write-Host "  2. Huihui Qwen3 VL 8B Abliterated, image + text, Q4_K_M [$visionStatus]"
+Write-Host "     $suggestedVisionModel"
 if ($configuredModel) {
     if ($cached) { Write-Host "Configured model: $displayModel [cached locally]" -ForegroundColor Green }
     else { Write-Host "Configured model: $displayModel [not cached; selecting it downloads model files]" -ForegroundColor Yellow }
-    Write-Host '  1. Use this model'
-} else {
-    if ($cached) { Write-Host "Suggested starter model: $displayModel [cached locally]" -ForegroundColor Green }
-    else { Write-Host "Suggested starter model: $displayModel [not cached; selecting it downloads model files]" -ForegroundColor Yellow }
-    Write-Host '  1. Use this suggested starter'
+    Write-Host "  $configuredChoice. Use the currently configured model"
 }
-Write-Host '  2. Choose a different Hugging Face model'
-if ($localModels.Count -gt 0) { Write-Host '  3. Use a local GGUF file' -ForegroundColor Green }
-else { Write-Host '  3. Use a local GGUF file [none found in .\models]' -ForegroundColor DarkGray }
-Write-Host '  4. Defer model setup and exit without starting'
-$choice = Read-Host "Choose [1/2/3/4] (default $defaultChoice)"
+Write-Host "  $customChoice. Enter a different Hugging Face model"
+if ($localModels.Count -gt 0) { Write-Host "  $localChoiceNumber. Use a local GGUF file" -ForegroundColor Green }
+else { Write-Host "  $localChoiceNumber. Use a local GGUF file [none found in .\models\manual]" -ForegroundColor DarkGray }
+Write-Host "  $deferChoice. Defer model setup and exit without starting"
+$choice = Read-Host "Choose [1-$deferChoice] (default $defaultChoice)"
 if ([string]::IsNullOrWhiteSpace($choice)) { $choice = $defaultChoice }
 
 switch ($choice) {
     '1' {
-        $selectedModel = if ($configuredModel) { $configuredModel } else { $suggestedModel }
+        $selectedModel = $suggestedModel + ':Q4_K_M'
     }
     '2' {
+        $selectedModel = $suggestedVisionModel
+    }
+    $configuredChoice {
+        if (-not $configuredModel) { Write-Host 'Choose one of the listed options.' -ForegroundColor Red; exit 2 }
+        $selectedModel = $configuredModel
+    }
+    $customChoice {
         $selectedModel = Read-Host 'Hugging Face model repo (for example user/model or user/model:Q4_K_M)'
         if ($selectedModel -notmatch '^[^/\s]+/[^/\s]+(?::[^/\s]+)?$') {
             Write-Host 'Enter a repo in the form user/model or user/model:quantization.' -ForegroundColor Red
             exit 2
         }
     }
-    '3' {
+    $localChoiceNumber {
         if ($localModels.Count -eq 0) {
-            Write-Host 'No local GGUF files were found. Add one to .\models or choose another option.' -ForegroundColor Yellow
+            Write-Host 'No local GGUF files were found. Add one to .\models\manual or choose another option.' -ForegroundColor Yellow
             exit 2
         }
         for ($index = 0; $index -lt $localModels.Count; $index++) {
@@ -219,13 +247,13 @@ switch ($choice) {
         $relativeModel = $localModels[$modelIndex - 1].FullName.Substring($modelsPath.Length).TrimStart('\', '/') -replace '\\', '/'
         $selectedModel = 'models/' + $relativeModel
     }
-    '4' {
+    $deferChoice {
         Write-Host 'Model setup deferred. No model will be downloaded and no server was started.' -ForegroundColor Yellow
         Write-Host 'Run the start script again when you are ready to choose a model.'
         exit 10
     }
     default {
-        Write-Host 'Choose 1, 2, 3, or 4.' -ForegroundColor Red
+        Write-Host "Choose a number from 1 to $deferChoice." -ForegroundColor Red
         exit 2
     }
 }
@@ -242,7 +270,7 @@ if ($selectedModel -notmatch '\.gguf$') {
         if ($null -eq $variant) { Write-Host 'Model selection cancelled. No model was changed or started.' -ForegroundColor Yellow; exit 10 }
         $selectedModel = $repoBase
         if ($variant.StartsWith(':')) { $selectedModel += $variant } elseif ($variant) { $selectedHfFile = $variant } elseif ($previousTag) { $selectedModel += ":$previousTag" }
-    } elseif ($choice -eq '2' -and $selectedModel -notmatch ':') {
+    } elseif ($choice -eq $customChoice -and $selectedModel -notmatch ':') {
         $variant = Select-HfVariant $selectedModel
         if ($null -eq $variant) { Write-Host 'Model selection cancelled. No model was changed or started.' -ForegroundColor Yellow; exit 10 }
         if ($variant.StartsWith(':')) { $selectedModel += $variant } elseif ($variant) { $selectedHfFile = $variant }
@@ -256,5 +284,5 @@ if (Test-ModelCached $selectedModel) {
     Write-Host "Using cached model: $selectedModel" -ForegroundColor Green
 } else {
     Write-Host "Selected model: $selectedModel" -ForegroundColor Cyan
-    Write-Host 'Model files will download during the first server start.' -ForegroundColor Yellow
+    Write-Host 'Model files will download into .\models\downloaded during the first server start.' -ForegroundColor Yellow
 }

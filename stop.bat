@@ -9,4 +9,4 @@ if not defined SERVICE_STATE (echo llama.cpp is not installed; nothing to stop.&
 if /i not "%SERVICE_STATE%"=="running" (echo llama.cpp is already stopped. Its container and image are preserved.& exit /b 0)
 docker stop llama-cpp
 if errorlevel 1 (echo ERROR: Could not stop llama.cpp.& exit /b 1)
-echo llama.cpp stopped. Run start.bat and choose 1 to start it again. Models and cache were preserved.
+echo llama.cpp stopped. Run start.bat and choose 1 to start it again. Downloaded and local models were preserved.

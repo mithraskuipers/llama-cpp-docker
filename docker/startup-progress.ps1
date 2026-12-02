@@ -56,7 +56,7 @@ if ($Existing) {
         Write-PanelRow "Container image: $image"
         if ($port -ne 'not published') { Write-PanelRow "Configured port: host $port -> container 8080/tcp" }
         Write-PanelRow 'Next step: return to the main menu and choose 1. Start service.' Cyan
-        Write-PanelRow 'Models and cache are preserved while the service is stopped.'
+        Write-PanelRow 'Downloaded and local model files under models/ are preserved.'
         Write-Host ('+' + ('-' * $script:PanelWidth) + '+') -ForegroundColor $statusColor
         Write-Host ''
         exit 0
@@ -131,6 +131,24 @@ if ($ElapsedSeconds -gt 0 -and $ElapsedSeconds % 30 -eq 0) {
 }
 
 if (-not $ContainerId) { exit 0 }
+$downloadProgress = $null
+$loadProgress = $null
+$sseLines = @(& docker exec $ContainerId curl -fsS --no-buffer --max-time 1 'http://127.0.0.1:8080/models/sse' 2>$null)
+foreach ($line in $sseLines) {
+    if ([string]$line -notmatch '^data:\s*(\{.*\})\s*$') { continue }
+    $jsonText = ([string]$line -replace '^data:\s*', '').Trim()
+    try { $event = ConvertFrom-Json -InputObject $jsonText -ErrorAction Stop } catch { continue }
+    if ($event.event -eq 'download_progress') { $downloadProgress = $event.data }
+    elseif ($event.event -eq 'model_status' -and $event.data.status -eq 'loading') { $loadProgress = $event.data.progress }
+}
+$downloadedBytes = [long]0
+$totalBytes = [long]0
+if ($downloadProgress) {
+    foreach ($file in $downloadProgress.PSObject.Properties) {
+        $downloadedBytes += [long]$file.Value.done
+        $totalBytes += [long]$file.Value.total
+    }
+}
 $logLines = @(& docker logs --since 10s --tail 40 $ContainerId 2>&1)
 if ($LASTEXITCODE -eq 0 -and $logLines.Count -gt 0) {
     Write-Host ''
@@ -145,15 +163,15 @@ foreach ($line in $logLines) {
     }
 }
 $percent = $null
-foreach ($line in $logLines) {
-    if ([string]$line -match '(\d{1,3}(?:\.\d+)?)%') { $value = [double]$matches[1]; if ($value -ge 0 -and $value -le 100) { $percent = $value } }
-}
-if ($null -ne $percent) {
+if ($totalBytes -gt 0) {
+    $percent = [math]::Min(100, [math]::Floor(100 * $downloadedBytes / $totalBytes))
     $filled = [int][math]::Floor(24 * $percent / 100)
     $bar = ('#' * $filled) + ('.' * (24 - $filled))
-    Write-Host ("  MODEL DOWNLOAD  [{0}] {1:N0}%" -f $bar,$percent) -ForegroundColor Cyan
+    Write-Host ("  MODEL DOWNLOAD  [{0}] {1:N0}%  ({2:N1} / {3:N1} GB)" -f $bar,$percent,($downloadedBytes / 1GB),($totalBytes / 1GB)) -ForegroundColor Cyan
+} elseif ($loadProgress -and $null -ne $loadProgress.value) {
+    $stage = [string]$loadProgress.current
+    $percent = [math]::Min(100, [math]::Floor(100 * [double]$loadProgress.value))
+    Write-Host ("  MODEL LOAD      {0}%  {1}" -f $percent,$stage) -ForegroundColor Cyan
 } else {
-    $position = [int](($ElapsedSeconds / 10) % 24)
-    $bar = ('.' * $position) + '#' + ('.' * (23 - $position))
-    Write-Host ("  MODEL DOWNLOAD  [{0}] Download or model load in progress; exact byte progress is not reported by the server." -f $bar) -ForegroundColor Cyan
+    Write-Host '  MODEL STATUS    Downloading or loading. This llama.cpp build has not reported byte progress yet.' -ForegroundColor Cyan
 }

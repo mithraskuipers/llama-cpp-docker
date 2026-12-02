@@ -9,4 +9,4 @@ state="$(docker inspect --format='{{.State.Status}}' llama-cpp 2>/dev/null || tr
 if [[ -z "$state" ]]; then echo 'llama.cpp is not installed; nothing to stop.'; exit 0; fi
 if [[ "$state" != running ]]; then echo 'llama.cpp is already stopped. Its container and image are preserved.'; exit 0; fi
 docker stop llama-cpp || fail 'Could not stop llama.cpp. Check Docker output.'
-echo 'llama.cpp stopped. Run ./start.sh and choose 1 to start it again. Models and cache were preserved.'
+echo 'llama.cpp stopped. Run ./start.sh and choose 1 to start it again. Downloaded and local models were preserved.'

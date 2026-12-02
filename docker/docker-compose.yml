@@ -25,9 +25,8 @@ services:
       LLAMA_CTX: ${LLAMA_CTX:-8192}
       LLAMA_CONTEXT_SHIFT: ${LLAMA_CONTEXT_SHIFT:-false}
       LLAMA_NGL: ${LLAMA_NGL:-0}
-      LLAMA_CACHE: /cache/llama.cpp
-      HF_HOME: /cache/huggingface
+      LLAMA_CACHE: /models/downloaded/llama.cpp
+      HF_HOME: /models/downloaded/huggingface
       HF_TOKEN: ${HF_TOKEN:-}
     volumes:
       - ../models:/models
-      - ../cache:/cache

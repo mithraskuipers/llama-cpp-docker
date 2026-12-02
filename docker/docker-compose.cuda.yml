@@ -11,5 +11,5 @@ services:
       LLAMA_MODEL: ${LLAMA_MODEL:-}
       LLAMA_ARG_HF_FILE: ${LLAMA_ARG_HF_FILE:-}
       LLAMA_NGL: ${LLAMA_NGL:-99}
-      LLAMA_CACHE: /cache/llama.cpp
+      LLAMA_CACHE: /models/downloaded/llama.cpp
     gpus: all

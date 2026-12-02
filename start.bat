@@ -187,8 +187,9 @@ if /i "%IMAGE_MODE%"=="prebuilt" if /i "%PROFILE%"=="cpu" set COMPOSE=%COMPOSE% 
 if /i "%IMAGE_MODE%"=="prebuilt" if /i "%PROFILE%"=="cuda" set COMPOSE=%COMPOSE% -f docker/docker-compose.prebuilt.cuda.yml
 %COMPOSE% config -q || (echo ERROR: Compose configuration is invalid. Check the project files and .env.& goto :failed)
 if not exist .env copy .env.example .env >nul || (echo ERROR: Could not create .env.& goto :failed)
-if not exist models mkdir models
-if not exist cache\huggingface mkdir cache\huggingface
+if not exist models\manual mkdir models\manual
+if not exist models\downloaded\llama.cpp mkdir models\downloaded\llama.cpp
+if not exist models\downloaded\huggingface mkdir models\downloaded\huggingface
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\model-choice.ps1"
 set "MODEL_SETUP_RESULT=!ERRORLEVEL!"
 if "!MODEL_SETUP_RESULT!"=="10" goto :modelDeferred
@@ -203,6 +204,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\compose-start.p
 if errorlevel 1 (echo ERROR: Docker could not start llama.cpp. Review the Docker output above.& goto :failed)
 echo %PROFILE%-%IMAGE_MODE%>.backend
 call :waitForReady
+if errorlevel 2 goto :startupCancelled
 if errorlevel 1 goto :failed
 set /a WAIT_SECONDS=WAIT_COUNT*2
 set "APP_READY_BACKEND=%PROFILE%"
@@ -260,14 +262,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\startup-progres
 goto :mainMenu
 :menuUninstall
 echo This removes the llama.cpp container and project images.
-echo Your .env settings, models and cache will be kept.
+echo Your .env settings and all files under models\ will be kept.
 choice /C YN /N /M "Uninstall llama.cpp? [Y/N] "
 if errorlevel 2 goto :mainMenu
 docker rm -f llama-cpp >nul 2>nul
 docker image rm -f local/llama-cpp:cpu local/llama-cpp:cuda local/llama-cpp:cpu-prebuilt local/llama-cpp:cuda-prebuilt >nul 2>nul
 if exist .backend del .backend
 if exist .image-mode del .image-mode
-echo llama.cpp container and project images removed. Model files and cache were kept.
+echo llama.cpp container and project images removed. Downloaded and local models were kept under models\.
 goto :mainMenu
 :menuModels
 if not defined EXISTING_SERVICE_STATE if not exist .backend if not exist .image-mode (
@@ -275,8 +277,9 @@ if not defined EXISTING_SERVICE_STATE if not exist .backend if not exist .image-
   goto :mainMenu
 )
 if not exist .env copy .env.example .env >nul
-if not exist models mkdir models
-if not exist cache\huggingface mkdir cache\huggingface
+if not exist models\manual mkdir models\manual
+if not exist models\downloaded\llama.cpp mkdir models\downloaded\llama.cpp
+if not exist models\downloaded\huggingface mkdir models\downloaded\huggingface
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\model-choice.ps1"
 if errorlevel 1 goto :mainMenu
 set "FORCE_RECREATE=1"
@@ -411,8 +414,9 @@ if errorlevel 1 (
 goto :menuWaitReady
 :startNewFromInstalledImage
 if not exist .env copy .env.example .env >nul
-if not exist models mkdir models
-if not exist cache\huggingface mkdir cache\huggingface
+if not exist models\manual mkdir models\manual
+if not exist models\downloaded\llama.cpp mkdir models\downloaded\llama.cpp
+if not exist models\downloaded\huggingface mkdir models\downloaded\huggingface
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\model-choice.ps1"
 set "MODEL_SETUP_RESULT=!ERRORLEVEL!"
 if "!MODEL_SETUP_RESULT!"=="10" goto :mainMenu
@@ -428,6 +432,7 @@ goto :menuWaitReady
 set "PROFILE=!START_PROFILE!"
 set "IMAGE_MODE=!START_IMAGE_MODE!"
 call :waitForReady
+if errorlevel 2 goto :startupCancelled
 if errorlevel 1 goto :failed
 set /a WAIT_SECONDS=WAIT_COUNT*2
 set "APP_READY_BACKEND=!PROFILE!"
@@ -456,6 +461,14 @@ echo For CPU mode later, run: start.bat --cpu
 goto :finish
 :cancelled
 echo No llama.cpp container was started. Run start.bat again when you are ready.
+goto :finish
+:startupCancelled
+set RESULT=0
+echo.
+echo [CANCELLED] Stopping llama.cpp startup and the active model download...
+docker stop --time 10 llama-cpp >nul 2>nul
+echo Downloaded files are kept in .\models\downloaded. Incomplete files can resume on the next start.
+if "%HAS_ARGS%"=="0" goto :mainMenu
 goto :finish
 :modelDeferred
 set RESULT=0
@@ -513,8 +526,8 @@ echo   4. Select Apply ^& restart and wait for Docker Desktop to start.
 exit /b 0
 :waitForReady
 set /a WAIT_COUNT=0
-powershell -NoProfile -Command "Write-Host '[ STARTING ]' -ForegroundColor Yellow; Write-Host 'Waiting for the model to download and load. The first download can take a few minutes.'"
-echo Relevant server activity appears below when available. Status updates are shown every 30 seconds.
+powershell -NoProfile -Command "Write-Host '[ STARTING ]' -ForegroundColor Yellow; Write-Host 'Waiting for the model to download and load. Press X at any time to cancel and stop the download.'"
+echo Status and accurate download progress are refreshed every 10 seconds when supported by llama.cpp.
 :waitForReadyLoop
 set "CONTAINER_ID="
 set "CONTAINER_STATE=waiting"
@@ -537,8 +550,13 @@ if !WAIT_REMAINDER! EQU 0 (
   set /a WAIT_SECONDS=WAIT_COUNT*2
   powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\startup-progress.ps1" -ContainerId "!CONTAINER_ID!" -ContainerState "!CONTAINER_STATE!" -HealthStatus "!CONTAINER_HEALTH!" -ElapsedSeconds !WAIT_SECONDS!
 )
-timeout /t 2 /nobreak >nul
+choice /C XN /N /T 2 /D N >nul
+if errorlevel 2 goto :waitForReadyContinue
+if errorlevel 1 goto :waitForReadyCancelled
+:waitForReadyContinue
 goto :waitForReadyLoop
+:waitForReadyCancelled
+exit /b 2
 :waitForReadyFailed
 echo.
 echo ERROR: The container stopped or failed its health check before llama-server was ready.
