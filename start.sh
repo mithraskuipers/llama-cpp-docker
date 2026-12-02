@@ -624,7 +624,6 @@ print_main_menu() {
   printf '\n%sINSTALLATION%s\n' "$color_cyan" "$color_reset"
   printf '  4. Install or reinstall llama.cpp\n'
   printf '  5. Uninstall llama.cpp images and container (keeps all files under models/)\n'
-  printf '  6. Exit  |  Q. Quit\n'
   printf '\n%sMODELS%s\n' "$color_cyan" "$color_reset"
   printf '  7. Add or switch model (downloads if needed and starts the service)\n'
   printf '\n%sCONFIGURATION%s\n' "$color_cyan" "$color_reset"
@@ -635,6 +634,7 @@ print_main_menu() {
   token_status="$(sed -n 's/^[[:space:]]*HF_TOKEN[[:space:]]*=[[:space:]]*//p' .env 2>/dev/null | tail -n 1)"
   if [[ -n "$token_status" ]]; then printf '%sToken: saved (hidden)%s\n' "$color_green" "$color_reset"; else printf '%sToken: not set%s\n' "$color_yellow" "$color_reset"; fi
   printf '  10. Set or remove Hugging Face token\n'
+  printf '\n%sQ. Quit%s (or enter 6)\n' "$color_cyan" "$color_reset"
 }
 menu_hf_token() {
   local token confirm

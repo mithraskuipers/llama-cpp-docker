@@ -70,7 +70,6 @@ Write-Host ''
 Write-Host 'INSTALLATION' -ForegroundColor Cyan
 Write-Host '  4. Install or reinstall llama.cpp'
 Write-Host '  5. Uninstall llama.cpp images and container (keeps all files under models)'
-Write-Host '  6. Exit  |  Q. Quit' -ForegroundColor Gray
 Write-Host ''
 Write-Host 'MODELS' -ForegroundColor Cyan
 Write-Host '  7. Add or switch model (downloads if needed and starts the service)'
@@ -86,6 +85,8 @@ $tokenLine = Get-Content -LiteralPath $envPath -ErrorAction SilentlyContinue | W
 if ($tokenLine -match '^\s*HF_TOKEN\s*=\s*.+$') { Write-Host 'Token: saved (hidden)' -ForegroundColor Green } else { Write-Host 'Token: not set' -ForegroundColor DarkGray }
 Write-Host '  10. Set or remove Hugging Face token'
 Write-Host ''
+Write-Host 'Q. Quit (or enter 6)' -ForegroundColor Gray
+Write-Host ''
 
 while ($true) {
     $selection = Read-Host 'Choose [1-10, Q to quit]'
@@ -96,7 +97,6 @@ while ($true) {
         '3' { exit 23 }
         '4' { exit 24 }
         '5' { exit 25 }
-        '6' { exit 26 }
         '6' { exit 26 }
         '7' { exit 27 }
         '8' { exit 28 }
