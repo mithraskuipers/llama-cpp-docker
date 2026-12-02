@@ -102,16 +102,22 @@ if ($Ready) {
     Write-PanelRow 'Service: running and healthy' Green
     $port = $env:APP_READY_PORT
     if (-not $port) { $port = '8080' }
-    Write-PanelRow "Published port: Windows host $port -> container 8080/tcp"
-    Write-PanelRow "Windows apps and browsers: http://localhost:$port" Cyan
-    Write-PanelRow "WSL mirrored networking: http://localhost:$port" Cyan
-    Write-PanelRow 'WSL2 default NAT: use the Windows host IP for the port.'
-    Write-PanelRow 'HOST_IP=$(ip route show | awk ''/default/ {print $3; exit}'')'
-    Write-PanelRow "Then test: curl http://`$HOST_IP:$port/health"
-    Write-PanelRow "API base URL on Windows: http://localhost:$port/v1" Cyan
-    Write-PanelRow "API base URL in WSL NAT: http://<Windows-host-IP>:$port/v1" Cyan
-    Write-PanelRow 'OpenAI-compatible chat: POST /v1/chat/completions'
-    Write-PanelRow 'Health check: /health    Model list: /v1/models'
+    if ($port -eq 'not published') {
+        Write-PanelRow 'No host port is published for container port 8080/tcp.' Yellow
+        Write-PanelRow 'The service is healthy inside Docker but cannot be reached from Windows or WSL.' Yellow
+        Write-PanelRow 'Choose Restart service to recreate it with the current port settings.' Cyan
+    } else {
+        Write-PanelRow "Published port: Windows host $port -> container 8080/tcp"
+        Write-PanelRow "Windows apps and browsers: http://localhost:$port" Cyan
+        Write-PanelRow "WSL mirrored networking: http://localhost:$port" Cyan
+        Write-PanelRow 'WSL2 default NAT: use the Windows host IP for the port.'
+        Write-PanelRow 'HOST_IP=$(ip route show | awk ''/default/ {print $3; exit}'')'
+        Write-PanelRow "Then test: curl http://`$HOST_IP:$port/health"
+        Write-PanelRow "API base URL on Windows: http://localhost:$port/v1" Cyan
+        Write-PanelRow "API base URL in WSL NAT: http://<Windows-host-IP>:$port/v1" Cyan
+        Write-PanelRow 'OpenAI-compatible chat: POST /v1/chat/completions'
+        Write-PanelRow 'Health check: /health    Model list: /v1/models'
+    }
     Write-PanelRow "Backend: $env:APP_READY_BACKEND ($env:APP_READY_IMAGE image)"
     Write-PanelRow "Started: $elapsedLabel"
     Write-PanelRow "Logs: $env:APP_READY_LOG_COMMAND" DarkGray

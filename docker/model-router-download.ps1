@@ -49,14 +49,15 @@ if (Get-EnvValue 'LLAMA_ARG_HF_FILE') {
 $containerEnv = @(& docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' llama-cpp 2>$null)
 $configuredAsRouter = ($containerEnv -contains 'LLAMA_ROUTER_MODE=true')
 $serviceState = (& docker inspect --format '{{.State.Status}}' llama-cpp 2>$null | Select-Object -First 1)
-if ($serviceState -ne 'running' -or -not $configuredAsRouter) { Invoke-ComposeStart }
+$hostPort = (& docker inspect --format '{{range .NetworkSettings.Ports}}{{range .}}{{.HostPort}}{{end}}{{end}}' llama-cpp 2>$null | Select-Object -First 1)
+if ($serviceState -ne 'running' -or -not $configuredAsRouter -or $hostPort -notmatch '^\d+$') { Invoke-ComposeStart }
 $containerEnv = @(& docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' llama-cpp 2>$null)
 if ($containerEnv -notcontains 'LLAMA_ROUTER_MODE=true') {
     throw 'The container did not start in router mode. It was not used for downloading. Review the saved mode in .env and retry.'
 }
-$hostPort = (& docker port llama-cpp 8080/tcp 2>$null | Select-Object -First 1)
-if ($hostPort -match ':(\d+)$') { $port = [int]$matches[1] }
-else { $port = 0; [void][int]::TryParse((Get-EnvValue 'LLAMA_PORT' '8080'), [ref]$port); if ($port -lt 1) { $port = 8080 } }
+$hostPort = (& docker inspect --format '{{range .NetworkSettings.Ports}}{{range .}}{{.HostPort}}{{end}}{{end}}' llama-cpp 2>$null | Select-Object -First 1)
+if ($hostPort -notmatch '^\d+$') { throw 'The router is running, but Docker did not publish container port 8080. The download cannot reach it from Windows. Check the Docker Compose port mapping and restart the service.' }
+$port = [int]$hostPort
 $baseUrl = "http://127.0.0.1:$port"
 Write-Host "Waiting for the router at $baseUrl..." -ForegroundColor Cyan
 $ready = $false

@@ -142,9 +142,8 @@ wait_for_ready() {
 print_ready() {
   local elapsed="$1" log_command="$2" elapsed_label binding port
   if (( elapsed >= 60 )); then elapsed_label="$((elapsed / 60))m $((elapsed % 60))s"; else elapsed_label="${elapsed}s"; fi
-  binding="$(docker port llama-cpp 8080/tcp 2>/dev/null | head -n 1 || true)"
-  port="${binding##*:}"
-  [[ -n "$port" ]] || port="${LLAMA_PORT:-8080}"
+  port="$(docker inspect --format='{{range .NetworkSettings.Ports}}{{range .}}{{.HostPort}}{{end}}{{end}}' llama-cpp 2>/dev/null || true)"
+  [[ "$port" =~ ^[0-9]+$ ]] || port='not published'
   local width=78 title='LLAMA.CPP IS READY' left_padding right_padding
   local border="+$(printf '%*s' "$width" '' | tr ' ' '-')+"
   print_ready_row() {
@@ -165,14 +164,19 @@ print_ready() {
   printf '%s|%*s%s%*s|%s\n' "$color_green" "$left_padding" '' "$title" "$right_padding" '' "$color_reset"
   printf '%s%s%s\n' "$color_green" "$border" "$color_reset"
   print_ready_row 'Service: running and healthy' "$color_green"
-  print_ready_row "Port: host $port -> container 8080/tcp" "$color_reset"
-  print_ready_row "Windows apps and browsers: http://localhost:$port" "$color_cyan"
-  print_ready_row "WSL mirrored networking: http://localhost:$port" "$color_cyan"
-  print_ready_row 'WSL2 default NAT: use the Windows host IP for the port.' "$color_reset"
-  print_ready_row "HOST_IP=\$(ip route show | awk '/default/ {print \$3; exit}')" "$color_reset"
-  print_ready_row "Then test: curl http://\$HOST_IP:$port/health" "$color_reset"
-  print_ready_row "API base URL on Windows: http://localhost:$port/v1" "$color_cyan"
-  print_ready_row "API base URL in WSL NAT: http://<Windows-host-IP>:$port/v1" "$color_cyan"
+  if [[ "$port" == 'not published' ]]; then
+    print_ready_row 'No host port is published for container port 8080.' "$color_yellow"
+    print_ready_row 'Choose Restart service to recreate the container with its saved port mapping.' "$color_cyan"
+  else
+    print_ready_row "Port: host $port -> container 8080/tcp" "$color_reset"
+    print_ready_row "Windows apps and browsers: http://localhost:$port" "$color_cyan"
+    print_ready_row "WSL mirrored networking: http://localhost:$port" "$color_cyan"
+    print_ready_row 'WSL2 default NAT: use the Windows host IP for the port.' "$color_reset"
+    print_ready_row "HOST_IP=\$(ip route show | awk '/default/ {print \$3; exit}')" "$color_reset"
+    print_ready_row "Then test: curl http://\$HOST_IP:$port/health" "$color_reset"
+    print_ready_row "API base URL on Windows: http://localhost:$port/v1" "$color_cyan"
+    print_ready_row "API base URL in WSL NAT: http://<Windows-host-IP>:$port/v1" "$color_cyan"
+  fi
   print_ready_row 'OpenAI-compatible chat: POST /v1/chat/completions' "$color_reset"
   print_ready_row 'Health check: /health    Model list: /v1/models' "$color_reset"
   print_ready_row "Backend: $profile ($image_mode image)" "$color_reset"
@@ -208,14 +212,19 @@ print_existing_service() {
   elif [[ "$health" == unhealthy ]]; then box_row "Status: container is $state; health is $health" "$color_red"
   else box_row "Status: container is $state; health check is unavailable" "$color_yellow"; fi
   box_row "Container image: $image" "$color_reset"
-  box_row "Port: host $port -> container 8080/tcp" "$color_reset"
-  box_row "Windows apps: http://localhost:$port" "$color_cyan"
-  box_row "WSL mirrored mode: http://localhost:$port" "$color_cyan"
-  box_row 'WSL2 default NAT: run this in WSL to find the Windows host IP:' "$color_reset"
-  box_row "HOST_IP=\$(ip route show | awk '/default/ {print \$3; exit}')" "$color_reset"
-  box_row "Then test: curl http://\$HOST_IP:$port/health" "$color_reset"
-  box_row "API base URL (Windows): http://localhost:$port/v1" "$color_reset"
-  box_row "API base URL (WSL NAT): http://<Windows-host-IP>:$port/v1" "$color_reset"
+  if [[ "$port" == 'not published' ]]; then
+    box_row 'No host port is published for container port 8080.' "$color_yellow"
+    box_row 'Choose Restart service to recreate the container with its saved port mapping.' "$color_cyan"
+  else
+    box_row "Port: host $port -> container 8080/tcp" "$color_reset"
+    box_row "Windows apps: http://localhost:$port" "$color_cyan"
+    box_row "WSL mirrored mode: http://localhost:$port" "$color_cyan"
+    box_row 'WSL2 default NAT: run this in WSL to find the Windows host IP:' "$color_reset"
+    box_row "HOST_IP=\$(ip route show | awk '/default/ {print \$3; exit}')" "$color_reset"
+    box_row "Then test: curl http://\$HOST_IP:$port/health" "$color_reset"
+    box_row "API base URL (Windows): http://localhost:$port/v1" "$color_reset"
+    box_row "API base URL (WSL NAT): http://<Windows-host-IP>:$port/v1" "$color_reset"
+  fi
   box_row 'OpenAI-compatible chat: POST /v1/chat/completions' "$color_reset"
   box_row 'Health check: /health    Model list: /v1/models' "$color_reset"
   box_row 'Live logs: docker logs -f llama-cpp' "$color_reset"
@@ -838,6 +847,14 @@ menu_restart_service() {
     return 0
   fi
   load_saved_configuration
+  if [[ ! "$existing_container_port" =~ ^[0-9]+$ ]]; then
+    printf 'The container has no published host port. Recreating it from the saved Compose settings...\n'
+    start_compose_with_port installed
+    if ! wait_for_ready llama-cpp; then return 0; fi
+    if (( startup_cancelled )); then startup_cancelled=0; return 0; fi
+    print_ready "$ready_elapsed" 'docker logs -f llama-cpp'
+    return 0
+  fi
   printf 'Restarting the existing llama.cpp container. Downloaded model files remain in ./models/downloaded.\n'
   if restart_output="$(docker restart --time 10 llama-cpp 2>&1)"; then
     printf '%s\n' "$restart_output"
@@ -871,7 +888,7 @@ menu_uninstall() {
   return 0
 }
 menu_manage_models() {
-  local router_mode container_router_mode
+  local router_mode container_router_mode container_port
   if [[ ! -f .backend && ! -f .image-mode && -z "$existing_container_state" ]]; then
     echo 'Install llama.cpp first, then use this option to add or switch models.'
     return 0
@@ -883,7 +900,8 @@ menu_manage_models() {
   load_saved_configuration
   if [[ "$router_mode" =~ ^([Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|1|[Oo][Nn])$ ]]; then
     container_router_mode="$(docker inspect --format='{{range .Config.Env}}{{println .}}{{end}}' llama-cpp 2>/dev/null | sed -n 's/^LLAMA_ROUTER_MODE=//p' | tail -n 1)"
-    if [[ "$existing_container_state" != running || ! "$container_router_mode" =~ ^([Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|1|[Oo][Nn])$ ]]; then
+    container_port="$(docker inspect --format='{{range .NetworkSettings.Ports}}{{range .}}{{.HostPort}}{{end}}{{end}}' llama-cpp 2>/dev/null || true)"
+    if [[ "$existing_container_state" != running || ! "$container_router_mode" =~ ^([Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|1|[Oo][Nn])$ || ! "$container_port" =~ ^[0-9]+$ ]]; then
       printf '\nStarting the multi-model service so it can download the selected model...\n'
       start_compose_with_port installed
       if ! wait_for_ready llama-cpp; then return 0; fi
@@ -987,12 +1005,12 @@ run_main_menu() {
     existing_container_state="$(docker inspect --format='{{.State.Status}}' llama-cpp 2>/dev/null || true)"
     existing_container_health='not available'
     existing_container_image='unknown'
-    existing_container_port="${LLAMA_PORT:-8080}"
+    existing_container_port='not published'
     if [[ -n "$existing_container_state" ]]; then
       existing_container_health="$(docker inspect --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' llama-cpp 2>/dev/null || true)"
       existing_container_image="$(docker inspect --format='{{.Config.Image}}' llama-cpp 2>/dev/null || true)"
-      existing_binding="$(docker port llama-cpp 8080/tcp 2>/dev/null | head -n 1 || true)"
-      [[ -n "$existing_binding" ]] && existing_container_port="${existing_binding##*:}"
+      existing_container_port="$(docker inspect --format='{{range .NetworkSettings.Ports}}{{range .}}{{.HostPort}}{{end}}{{end}}' llama-cpp 2>/dev/null || true)"
+      [[ "$existing_container_port" =~ ^[0-9]+$ ]] || existing_container_port='not published'
     fi
     print_main_menu
     printf '\n'
@@ -1104,12 +1122,11 @@ existing_container_port=""
 if [[ -n "$existing_container_state" ]]; then
   existing_container_health="$(docker inspect --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' llama-cpp 2>/dev/null || true)"
   existing_container_image="$(docker inspect --format='{{.Config.Image}}' llama-cpp 2>/dev/null || true)"
-  existing_binding="$(docker port llama-cpp 8080/tcp 2>/dev/null | head -n 1 || true)"
-  existing_container_port="${existing_binding##*:}"
-  [[ -n "$existing_container_port" ]] || existing_container_port="${LLAMA_PORT:-8080}"
+  existing_container_port="$(docker inspect --format='{{range .NetworkSettings.Ports}}{{range .}}{{.HostPort}}{{end}}{{end}}' llama-cpp 2>/dev/null || true)"
+  [[ "$existing_container_port" =~ ^[0-9]+$ ]] || existing_container_port='not published'
   case "$existing_container_state:$existing_container_health" in
-    running:healthy) service_status='RUNNING'; service_details="Healthy on host port $existing_container_port" ;;
-    running:starting) service_status='STARTING'; service_details="Model is loading on host port $existing_container_port" ;;
+    running:healthy) service_status='RUNNING'; if [[ "$existing_container_port" == 'not published' ]]; then service_details='Healthy, but no host port is published'; else service_details="Healthy on host port $existing_container_port"; fi ;;
+    running:starting) service_status='STARTING'; if [[ "$existing_container_port" == 'not published' ]]; then service_details='Model is loading, but no host port is published'; else service_details="Model is loading on host port $existing_container_port"; fi ;;
     running:unhealthy) service_status='UNHEALTHY'; service_details='Container is running but failed its health check' ;;
     running:*) service_status='RUNNING'; service_details="Container is running; health is $existing_container_health" ;;
     *) service_status='STOPPED'; service_details='Installed container is stopped; start script can launch it' ;;

@@ -14,11 +14,12 @@ if [[ ! "$model" =~ ^[^/[:space:]]+/[^/[:space:]]+(:[^/[:space:]]+)?$ ]]; then
 fi
 command -v curl >/dev/null 2>&1 || { echo 'curl is required to download a model.' >&2; exit 2; }
 
-port="$(docker port llama-cpp 8080/tcp 2>/dev/null | sed -E 's/.*:([0-9]+)$/\1/' | head -n 1)"
+port="$(docker inspect --format='{{range .NetworkSettings.Ports}}{{range .}}{{.HostPort}}{{end}}{{end}}' llama-cpp 2>/dev/null || true)"
 if [[ ! "$port" =~ ^[0-9]+$ ]]; then
-  port="$(sed -n 's/^[[:space:]]*LLAMA_PORT[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d " '\"\r")"
+  echo 'The router is running, but Docker has not published container port 8080 to the host.' >&2
+  echo 'Restart the service from the main menu so Docker can recreate it with the saved port mapping.' >&2
+  exit 1
 fi
-[[ "$port" =~ ^[0-9]+$ ]] || port=8080
 base_url="http://127.0.0.1:$port"
 if ! curl -fsS --max-time 3 "$base_url/health" >/dev/null; then
   echo "The llama.cpp router did not respond at $base_url. Check the service status and retry." >&2

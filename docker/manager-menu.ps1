@@ -45,6 +45,7 @@ if ($state -eq 'running') {
     $serviceColor = if ($health -eq 'healthy') { [ConsoleColor]::Green } else { [ConsoleColor]::Yellow }
     Write-Host "Service: RUNNING ($health)" -ForegroundColor $serviceColor
     if ($hostPort) { Write-Host "Address: http://localhost:$hostPort  |  API: http://localhost:$hostPort/v1" -ForegroundColor Cyan }
+    else { Write-Host 'No host port is published. Choose Restart service to recreate the container with its saved port setting.' -ForegroundColor Yellow }
     if ($image) { Write-Host "Image:   $image" -ForegroundColor DarkGray }
 } elseif ($state -eq 'exited' -or $state -eq 'created') {
     Write-Host 'Service: STOPPED. Choose Start service to start the installed container.' -ForegroundColor Yellow

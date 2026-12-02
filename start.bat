@@ -41,8 +41,8 @@ for /f %%S in ('docker inspect --format "{{.State.Status}}" llama-cpp 2^>nul') d
 if defined EXISTING_SERVICE_STATE (
   for /f %%H in ('docker inspect --format "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}" llama-cpp 2^>nul') do set "EXISTING_SERVICE_HEALTH=%%H"
   for /f "delims=" %%I in ('docker inspect --format "{{.Config.Image}}" llama-cpp 2^>nul') do set "EXISTING_SERVICE_IMAGE=%%I"
-  for /f "tokens=2 delims=:" %%P in ('docker port llama-cpp 8080/tcp 2^>nul') do if not defined SERVICE_PORT set "SERVICE_PORT=%%P"
-  if not defined SERVICE_PORT set "SERVICE_PORT=8080"
+  for /f "delims=" %%P in ('docker inspect --format "{{range .NetworkSettings.Ports}}{{range .}}{{.HostPort}}{{end}}{{end}}" llama-cpp 2^>nul') do if not defined SERVICE_PORT set "SERVICE_PORT=%%P"
+  if not defined SERVICE_PORT set "SERVICE_PORT=not published"
   if /i "!EXISTING_SERVICE_STATE!"=="running" (
     if /i "!EXISTING_SERVICE_HEALTH!"=="healthy" (set "SERVICE_STATUS=RUNNING"& set "SERVICE_DETAILS=Healthy on host port !SERVICE_PORT!") else if /i "!EXISTING_SERVICE_HEALTH!"=="starting" (set "SERVICE_STATUS=STARTING"& set "SERVICE_DETAILS=Model is loading on host port !SERVICE_PORT!") else (set "SERVICE_STATUS=UNHEALTHY"& set "SERVICE_DETAILS=Container is running but health is !EXISTING_SERVICE_HEALTH!")
   ) else (
@@ -55,12 +55,12 @@ if not "%HAS_ARGS%"=="0" goto :installationFlow
 set "EXISTING_SERVICE_STATE="
 set "EXISTING_SERVICE_HEALTH="
 set "EXISTING_SERVICE_IMAGE="
-set "SERVICE_PORT=8080"
+set "SERVICE_PORT=not published"
 for /f %%S in ('docker inspect --format "{{.State.Status}}" llama-cpp 2^>nul') do set "EXISTING_SERVICE_STATE=%%S"
 if defined EXISTING_SERVICE_STATE (
   for /f %%H in ('docker inspect --format "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}" llama-cpp 2^>nul') do set "EXISTING_SERVICE_HEALTH=%%H"
   for /f "delims=" %%I in ('docker inspect --format "{{.Config.Image}}" llama-cpp 2^>nul') do set "EXISTING_SERVICE_IMAGE=%%I"
-  for /f "tokens=2 delims=:" %%P in ('docker port llama-cpp 8080/tcp 2^>nul') do set "SERVICE_PORT=%%P"
+  for /f "delims=" %%P in ('docker inspect --format "{{range .NetworkSettings.Ports}}{{range .}}{{.HostPort}}{{end}}{{end}}" llama-cpp 2^>nul') do set "SERVICE_PORT=%%P"
 )
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\manager-menu.ps1"
 set "MENU_ACTION=!ERRORLEVEL!"
@@ -223,8 +223,8 @@ if errorlevel 1 (
 set /a WAIT_SECONDS=WAIT_COUNT*2
 set "APP_READY_BACKEND=%PROFILE%"
 set "APP_READY_IMAGE=%IMAGE_MODE%"
-set "APP_READY_PORT=8080"
-for /f "tokens=2 delims=:" %%P in ('docker port llama-cpp 8080/tcp 2^>nul') do set "APP_READY_PORT=%%P"
+set "APP_READY_PORT=not published"
+for /f "delims=" %%P in ('docker inspect --format "{{range .NetworkSettings.Ports}}{{range .}}{{.HostPort}}{{end}}{{end}}" llama-cpp 2^>nul') do set "APP_READY_PORT=%%P"
 set "APP_READY_LOG_COMMAND=%COMPOSE% logs -f llama"
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\startup-progress.ps1" -ElapsedSeconds !WAIT_SECONDS! -Ready
 if errorlevel 1 (
@@ -283,6 +283,13 @@ if /i "!START_PROFILE!"=="cuda" set COMPOSE=!COMPOSE! -f docker/docker-compose.c
 if /i "!START_IMAGE_MODE!"=="prebuilt" if /i "!START_PROFILE!"=="cpu" set COMPOSE=!COMPOSE! -f docker/docker-compose.prebuilt.yml
 if /i "!START_IMAGE_MODE!"=="prebuilt" if /i "!START_PROFILE!"=="cuda" set COMPOSE=!COMPOSE! -f docker/docker-compose.prebuilt.cuda.yml
 echo Restarting the existing llama.cpp container. Downloaded model files remain in models\downloaded.
+if /i "!SERVICE_PORT!"=="not published" (
+  echo The container has no host port. Recreating it from the saved Compose settings...
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\compose-start.ps1" -Profile "!START_PROFILE!" -ImageMode "!START_IMAGE_MODE!" -StartInstalled
+  if errorlevel 1 goto :mainMenu
+  del "%TEMP%\llama-restart-output.txt" >nul 2>nul
+  goto :menuWaitReady
+)
 docker restart --time 10 llama-cpp >"%TEMP%\llama-restart-output.txt" 2>&1
 if errorlevel 1 (
   type "%TEMP%\llama-restart-output.txt"
@@ -454,15 +461,30 @@ set COMPOSE=docker compose -f docker/docker-compose.yml
 if /i "!START_PROFILE!"=="cuda" set COMPOSE=!COMPOSE! -f docker/docker-compose.cuda.yml
 if /i "!START_IMAGE_MODE!"=="prebuilt" if /i "!START_PROFILE!"=="cpu" set COMPOSE=!COMPOSE! -f docker/docker-compose.prebuilt.yml
 if /i "!START_IMAGE_MODE!"=="prebuilt" if /i "!START_PROFILE!"=="cuda" set COMPOSE=!COMPOSE! -f docker/docker-compose.prebuilt.cuda.yml
+if /i "!SERVICE_PORT!"=="not published" (
+  echo The installed container has no host port. Recreating it from the saved Compose settings...
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\compose-start.ps1" -Profile "!START_PROFILE!" -ImageMode "!START_IMAGE_MODE!" -StartInstalled
+  if errorlevel 1 (
+    if "!HAS_ARGS!"=="0" goto :mainMenu
+    goto :failed
+  )
+  goto :menuWaitReady
+)
 if "!FORCE_RECREATE!"=="1" (
   powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\compose-start.ps1" -Profile "!START_PROFILE!" -ImageMode "!START_IMAGE_MODE!" -StartInstalled
-  if errorlevel 1 goto :failed
+  if errorlevel 1 (
+    if "!HAS_ARGS!"=="0" goto :mainMenu
+    goto :failed
+  )
   set "FORCE_RECREATE=0"
   goto :menuWaitReady
 )
 if defined EXISTING_SERVICE_STATE if /i not "!EXISTING_SERVICE_STATE!"=="running" (
   powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\compose-start.ps1" -Profile "!START_PROFILE!" -ImageMode "!START_IMAGE_MODE!" -StartInstalled
-  if errorlevel 1 goto :failed
+  if errorlevel 1 (
+    if "!HAS_ARGS!"=="0" goto :mainMenu
+    goto :failed
+  )
   goto :menuWaitReady
 )
 if not defined EXISTING_SERVICE_STATE goto :startNewFromInstalledImage
@@ -502,8 +524,8 @@ if errorlevel 1 goto :failed
 set /a WAIT_SECONDS=WAIT_COUNT*2
 set "APP_READY_BACKEND=!PROFILE!"
 set "APP_READY_IMAGE=!IMAGE_MODE!"
-set "APP_READY_PORT=8080"
-for /f "tokens=2 delims=:" %%P in ('docker port llama-cpp 8080/tcp 2^>nul') do set "APP_READY_PORT=%%P"
+set "APP_READY_PORT=not published"
+for /f "delims=" %%P in ('docker inspect --format "{{range .NetworkSettings.Ports}}{{range .}}{{.HostPort}}{{end}}{{end}}" llama-cpp 2^>nul') do set "APP_READY_PORT=%%P"
 set "APP_READY_LOG_COMMAND=docker logs -f llama-cpp"
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\startup-progress.ps1" -ElapsedSeconds !WAIT_SECONDS! -Ready
 goto :mainMenu

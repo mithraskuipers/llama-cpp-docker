@@ -17,7 +17,7 @@ if ($StartInstalled) {
         exit 3
     }
 }
-$composeArgs = @('compose')
+$composeArgs = @('compose', '--env-file', '.env')
 foreach ($file in $composeFiles) { $composeArgs += @('-f', $file) }
 if ($StartInstalled) { $composeArgs += @('up', '-d', '--no-build', '--force-recreate') }
 else { $composeArgs += @('up', '-d', '--build', '--force-recreate') }
@@ -139,8 +139,8 @@ if ($RouterMode) {
 }
 $tempLog = Join-Path $env:TEMP ('llama-compose-start-' + [guid]::NewGuid().ToString('N') + '.log')
 $existingState = (& docker inspect --format '{{.State.Status}}' llama-cpp 2>$null | Select-Object -First 1)
-$existingPort = (& docker port llama-cpp 8080/tcp 2>$null | Select-Object -First 1)
-if ($existingPort) { $existingPort = ($existingPort -split ':')[-1].Trim() }
+$existingPort = (& docker inspect --format '{{range .NetworkSettings.Ports}}{{range .}}{{.HostPort}}{{end}}{{end}}' llama-cpp 2>$null | Select-Object -First 1)
+if ($existingPort) { $existingPort = $existingPort.Trim() }
 
 function Test-PortOccupied {
     param([int]$Port)
@@ -189,6 +189,14 @@ for ($attempt = 0; $attempt -lt 25; $attempt++) {
     }
     $composeExitCode = $LASTEXITCODE
     if ($composeExitCode -eq 0) {
+        $publishedPort = (& docker inspect --format '{{range .NetworkSettings.Ports}}{{range .}}{{.HostPort}}{{end}}{{end}}' llama-cpp 2>$null | Select-Object -First 1)
+        if ($publishedPort -notmatch '^\d+$') {
+            Write-Host 'ERROR: llama.cpp started, but Docker did not publish container port 8080 to the host.' -ForegroundColor Red
+            Write-Host 'The Compose port mapping was not applied. The service cannot be reached from Windows or WSL.' -ForegroundColor Yellow
+            Write-Host 'Review the resolved Compose configuration with: docker compose --env-file .env -f docker/docker-compose.yml config' -ForegroundColor Yellow
+            Remove-Item -LiteralPath $tempLog -Force -ErrorAction SilentlyContinue
+            exit 1
+        }
         if ($port -ne $startingPort) {
             if ($portFromEnvironment) {
                 Write-Host "The service is using port $port. The LLAMA_PORT environment variable overrides .env." -ForegroundColor Yellow
