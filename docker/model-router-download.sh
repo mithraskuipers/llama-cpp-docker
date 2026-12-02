@@ -45,6 +45,9 @@ sleep 1
 payload="$(printf '{"model":"%s","sidecars":["mmproj"]}' "$model")"
 response="$(curl -fsS --max-time 30 -X POST "$base_url/models" -H 'Content-Type: application/json' --data "$payload" 2>&1)" || {
   printf 'The router rejected the download request:\n%s\n' "$response" >&2
+  if printf '%s' "$response" | grep -Eiq '403|401|restricted|authorized|gated'; then
+    printf 'Hugging Face access is required. Open the model page, request or accept access, save an authorized token with option 10, and retry option 7.\n' >&2
+  fi
   echo 'If this image is old, choose Install or reinstall to update llama.cpp.' >&2
   exit 1
 }
@@ -93,7 +96,11 @@ exec 3<&-
 printf '\n'
 if (( failed )); then
   echo 'llama.cpp reported that the model download failed. Recent service logs follow:' >&2
-  docker logs --tail 60 llama-cpp >&2 || true
+  recent_logs="$(docker logs --tail 60 llama-cpp 2>&1 || true)"
+  printf '%s\n' "$recent_logs" >&2
+  if printf '%s' "$recent_logs" | grep -Eiq '403|401|restricted|authorized list|gated|access to model'; then
+    printf '\nHugging Face access is required. Open the model URL in the logs, request or accept access, then save an authorized token with option 10 and retry option 7.\n' >&2
+  fi
   exit 1
 fi
 curl -fsS --max-time 15 "$base_url/models?reload=1" >/dev/null || true

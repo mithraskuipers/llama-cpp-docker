@@ -1,7 +1,8 @@
 param(
     [ValidateSet('cpu', 'cuda')][string]$Profile = 'cpu',
     [ValidateSet('source', 'prebuilt')][string]$ImageMode = 'source',
-    [switch]$StartInstalled
+    [switch]$StartInstalled,
+    [switch]$RouterMode
 )
 
 $composeFiles = @('docker/docker-compose.yml')
@@ -129,6 +130,12 @@ if (Test-Path -LiteralPath $envPath) {
     if ($routerLine -match '^\s*LLAMA_ROUTER_MODE\s*=\s*(.*)$') { $env:LLAMA_ROUTER_MODE = $matches[1].Trim().Trim('"').Trim("'") }
     $modelsMaxLine = Get-Content -LiteralPath $envPath | Where-Object { $_ -match '^\s*LLAMA_MODELS_MAX\s*=' } | Select-Object -Last 1
     if ($modelsMaxLine -match '^\s*LLAMA_MODELS_MAX\s*=\s*(.*)$') { $env:LLAMA_MODELS_MAX = $matches[1].Trim().Trim('"').Trim("'") }
+}
+if ($RouterMode) {
+    $env:LLAMA_ROUTER_MODE = 'true'
+    $env:LLAMA_MODEL = ''
+    $env:LLAMA_ARG_HF_FILE = ''
+    Write-Host 'Starting llama.cpp in router mode without loading the saved single-model selection.' -ForegroundColor Cyan
 }
 $tempLog = Join-Path $env:TEMP ('llama-compose-start-' + [guid]::NewGuid().ToString('N') + '.log')
 $existingState = (& docker inspect --format '{{.State.Status}}' llama-cpp 2>$null | Select-Object -First 1)

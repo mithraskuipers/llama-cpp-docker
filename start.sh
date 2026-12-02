@@ -49,7 +49,7 @@ print_dashboard() {
   printf '+------------------------+------------------+------------------------------------------------------------------------+\n\n'
 }
 wait_for_ready() {
-  local attempt=0 container_id state health recent_logs elapsed target_container="${1:-}" cancel_key progress_sse progress_event done_bytes total_bytes percent bar fill current_stage stage_value
+  local attempt=0 container_id state health recent_logs container_logs elapsed target_container="${1:-}" cancel_key progress_sse progress_event done_bytes total_bytes percent bar fill current_stage stage_value
   cancel_startup() {
     trap - INT
     printf '\n\n%s[ CANCELLED ]%s Stopping llama.cpp startup and the active model download.\n' "$color_yellow" "$color_reset"
@@ -71,16 +71,23 @@ wait_for_ready() {
       state="$(docker inspect --format='{{.State.Status}}' "$container_id" 2>/dev/null || true)"
       if [[ "$state" == exited || "$state" == dead || "$state" == restarting ]]; then
         printf '\nERROR: The llama container stopped during startup. Recent logs:\n' >&2
-        "${compose[@]}" logs --tail=100 llama >&2 || true
-        if "${compose[@]}" logs --tail=100 llama 2>&1 | grep -Eiq '/Maya/'; then
+        container_logs="$("${compose[@]}" logs --tail=100 llama 2>&1 || true)"
+        printf '%s\n' "$container_logs" >&2
+        if printf '%s' "$container_logs" | grep -Eiq '403|401|restricted|authorized list|gated|access to model'; then
+          printf '\n%sHUGGING FACE ACCESS REQUIRED%s\n' "$color_red" "$color_reset" >&2
+          printf 'This model is restricted or requires an authorized Hugging Face account.\n' >&2
+          printf 'Open the model URL shown in the logs, sign in, and request or accept access.\n' >&2
+          printf 'After access is granted, choose option 10 to save an authorized Hugging Face token, then choose option 7 to select the model again.\n' >&2
+          printf 'If you do not want to request access, choose another model in option 7.\n' >&2
+        elif printf '%s' "$container_logs" | grep -Eiq '/Maya/'; then
           printf '\n%sMODEL SELECTION NEEDS ATTENTION%s\n' "$color_red" "$color_reset" >&2
           printf 'Hugging Face selected a Maya patch file. Maya files are not standalone GGUF models.\n' >&2
           printf 'Run option 7 and choose a standalone GGUF variant from the model file list.\n' >&2
           printf 'If that repository contains only Maya patch files, choose another repository or install its patch using the repository instructions.\n' >&2
-        elif "${compose[@]}" logs --tail=100 llama 2>&1 | grep -Eiq 'invalid split file name'; then
+        elif printf '%s' "$container_logs" | grep -Eiq 'invalid split file name'; then
           printf '\nThe selected GGUF split is not a valid model entry point. Choose the first shard (usually *00001-of-*) or another complete GGUF.\n' >&2
         fi
-        fail 'Container stopped before the server became ready.'
+        return 1
       fi
       if [[ "$state" == running ]]; then
         health="$(docker inspect --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container_id" 2>/dev/null || true)"
@@ -130,7 +137,7 @@ wait_for_ready() {
   printf '\nERROR: The container did not become healthy within 10 minutes. It may still be downloading/loading the model. Recent logs:\n' >&2
   "${compose[@]}" ps -a >&2 || true
   "${compose[@]}" logs --tail=100 llama >&2 || true
-  fail 'Server is not ready yet. Check the logs above before closing this window.'
+  return 1
 }
 print_ready() {
   local elapsed="$1" log_command="$2" elapsed_label binding port
@@ -389,6 +396,7 @@ select_model() {
   export LLAMA_MODEL="$model"
   if [[ "${model,,}" == *.gguf ]]; then printf '%sUsing local model: %s%s\n' "$color_green" "$model" "$color_reset"
   elif model_is_cached "$model"; then printf '%sUsing downloaded model: %s%s\n' "$color_green" "$model" "$color_reset"
+  elif [[ "$router_mode" =~ ^([Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|1|[Oo][Nn])$ ]]; then printf '%sSelected model: %s%s\nIt will download into ./models/downloaded now, then appear in the router model list.\n' "$color_cyan" "$model" "$color_reset"
   else printf '%sSelected model: %s%s\nModel files will download during the first server start.\n' "$color_cyan" "$model" "$color_reset"; fi
 }
 select_hf_variant() {
@@ -787,7 +795,7 @@ menu_start_service() {
   if [[ -n "$state" ]]; then
     echo 'Starting the service from its installed image with the current configuration.'
     start_compose_with_port installed
-    wait_for_ready
+    if ! wait_for_ready; then return 0; fi
     if (( startup_cancelled )); then startup_cancelled=0; return 0; fi
     print_ready "$ready_elapsed" "${compose[*]} logs -f llama"
     return 0
@@ -804,7 +812,7 @@ menu_start_service() {
     printf '%s\n' "$profile-$image_mode" > .backend
     start_compose_with_port installed
   fi
-  wait_for_ready llama-cpp
+  if ! wait_for_ready llama-cpp; then return 0; fi
   if (( startup_cancelled )); then startup_cancelled=0; return 0; fi
   print_ready "$ready_elapsed" 'docker logs -f llama-cpp'
   return 0
@@ -841,7 +849,7 @@ menu_restart_service() {
     printf '%s\n' "$restart_output" >&2
     fail 'Could not restart the existing container. The container and downloaded model files were kept.'
   fi
-  wait_for_ready llama-cpp
+  if ! wait_for_ready llama-cpp; then return 0; fi
   if (( startup_cancelled )); then startup_cancelled=0; return 0; fi
   print_ready "$ready_elapsed" 'docker logs -f llama-cpp'
 }
@@ -863,7 +871,7 @@ menu_uninstall() {
   return 0
 }
 menu_manage_models() {
-  local router_mode
+  local router_mode container_router_mode
   if [[ ! -f .backend && ! -f .image-mode && -z "$existing_container_state" ]]; then
     echo 'Install llama.cpp first, then use this option to add or switch models.'
     return 0
@@ -874,10 +882,11 @@ menu_manage_models() {
   select_model
   load_saved_configuration
   if [[ "$router_mode" =~ ^([Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|1|[Oo][Nn])$ ]]; then
-    if [[ "$existing_container_state" != running ]]; then
+    container_router_mode="$(docker inspect --format='{{range .Config.Env}}{{println .}}{{end}}' llama-cpp 2>/dev/null | sed -n 's/^LLAMA_ROUTER_MODE=//p' | tail -n 1)"
+    if [[ "$existing_container_state" != running || ! "$container_router_mode" =~ ^([Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|1|[Oo][Nn])$ ]]; then
       printf '\nStarting the multi-model service so it can download the selected model...\n'
       start_compose_with_port installed
-      wait_for_ready llama-cpp
+      if ! wait_for_ready llama-cpp; then return 0; fi
       if (( startup_cancelled )); then startup_cancelled=0; return 0; fi
     fi
     bash docker/model-router-download.sh "${LLAMA_MODEL:-}" || printf '%sThe router could not add this model. Review the error above and retry.%s\n' "$color_yellow" "$color_reset"
@@ -885,7 +894,7 @@ menu_manage_models() {
   fi
   echo 'Applying the selected model. The service will restart; downloads are stored in ./models/downloaded.'
   start_compose_with_port installed
-  wait_for_ready
+  if ! wait_for_ready; then return 0; fi
   if (( startup_cancelled )); then startup_cancelled=0; return 0; fi
   print_ready "$ready_elapsed" "${compose[*]} logs -f llama"
 }
@@ -962,7 +971,7 @@ menu_configure() {
     if [[ -z "$answer" || "$answer" =~ ^[Yy]([Ee][Ss])?$ ]]; then
       load_saved_configuration
       start_compose_with_port installed
-      wait_for_ready
+      if ! wait_for_ready; then return 0; fi
       if (( startup_cancelled )); then startup_cancelled=0; echo 'Settings were saved. The service is stopped; start it again from the menu when ready.'; return 0; fi
       print_ready "$ready_elapsed" "${compose[*]} logs -f llama"
     else
@@ -1227,7 +1236,7 @@ if [[ "$service_status" == STOPPED ]]; then echo 'The installed llama.cpp contai
 if [[ "$service_status" == 'NOT RUNNING' && ( "$source_image_status" == installed || "$prebuilt_image_status" == installed ) ]]; then echo 'An installed llama.cpp image is available. Starting the selected image now.'; fi
 start_compose_with_port
 printf '%s\n' "$profile-$image_mode" > .backend
-wait_for_ready
+if ! wait_for_ready; then exit 1; fi
 if (( startup_cancelled )); then
   startup_cancelled=0
   if (( has_cli_args == 0 )) && [[ -t 0 ]]; then run_main_menu; fi

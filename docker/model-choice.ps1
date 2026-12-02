@@ -293,5 +293,6 @@ if (Test-ModelCached $selectedModel) {
     Write-Host "Using cached model: $selectedModel" -ForegroundColor Green
 } else {
     Write-Host "Selected model: $selectedModel" -ForegroundColor Cyan
-    Write-Host 'Model files will download into .\models\downloaded during the first server start.' -ForegroundColor Yellow
+    if ($RouterMode) { Write-Host 'The selected model will download into .\models\downloaded now, then appear in the router model list.' -ForegroundColor Yellow }
+    else { Write-Host 'Model files will download into .\models\downloaded during the first server start.' -ForegroundColor Yellow }
 }

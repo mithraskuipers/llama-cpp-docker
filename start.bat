@@ -212,7 +212,14 @@ if errorlevel 1 (echo ERROR: Docker could not start llama.cpp. Review the Docker
 echo %PROFILE%-%IMAGE_MODE%>.backend
 call :waitForReady
 if errorlevel 2 goto :startupCancelled
-if errorlevel 1 goto :failed
+if errorlevel 1 (
+  if "!HAS_ARGS!"=="0" (
+    set RESULT=0
+    echo Returning to the main menu so you can change the model or Hugging Face token.
+    goto :mainMenu
+  )
+  goto :failed
+)
 set /a WAIT_SECONDS=WAIT_COUNT*2
 set "APP_READY_BACKEND=%PROFILE%"
 set "APP_READY_IMAGE=%IMAGE_MODE%"
@@ -453,6 +460,11 @@ if "!FORCE_RECREATE!"=="1" (
   set "FORCE_RECREATE=0"
   goto :menuWaitReady
 )
+if defined EXISTING_SERVICE_STATE if /i not "!EXISTING_SERVICE_STATE!"=="running" (
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\compose-start.ps1" -Profile "!START_PROFILE!" -ImageMode "!START_IMAGE_MODE!" -StartInstalled
+  if errorlevel 1 goto :failed
+  goto :menuWaitReady
+)
 if not defined EXISTING_SERVICE_STATE goto :startNewFromInstalledImage
 if /i "!EXISTING_SERVICE_STATE!"=="running" (
   docker restart llama-cpp >nul
@@ -621,6 +633,16 @@ echo The model may still be downloading or loading. Recent status and logs:
 :waitForReadyDiagnostics
 %COMPOSE% ps -a
 %COMPOSE% logs --tail=100 llama
+%COMPOSE% logs --tail=100 llama 2>&1 | findstr /i /c:"403" /c:"401" /c:"restricted" /c:"authorized list" /c:"gated" >nul
+if not errorlevel 1 (
+  echo.
+  powershell -NoProfile -Command "Write-Host 'HUGGING FACE ACCESS REQUIRED' -ForegroundColor Red"
+  echo This model is restricted or requires an authorized Hugging Face account.
+  echo Open the model URL shown in the server logs, sign in, and request or accept access.
+  echo After access is granted, choose option 10 to save an authorized Hugging Face token.
+  echo Then choose option 7 to select the model again and option 1 to start the service.
+  echo If you do not want to request access, choose another model in option 7.
+)
 %COMPOSE% logs --tail=100 llama 2>&1 | findstr /i /c:"/Maya/" >nul
 if not errorlevel 1 (
   echo.

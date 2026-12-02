@@ -30,7 +30,7 @@ function Invoke-ComposeStart {
     $profile = if ($installation -match '^cuda') { 'cuda' } else { 'cpu' }
     $mode = if ($installation -match 'prebuilt') { 'prebuilt' } else { 'source' }
     Write-Host 'Starting the multi-model service from the installed image...' -ForegroundColor Cyan
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'docker/compose-start.ps1') -Profile $profile -ImageMode $mode -StartInstalled
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'docker/compose-start.ps1') -Profile $profile -ImageMode $mode -StartInstalled -RouterMode
     if ($LASTEXITCODE -ne 0) { throw 'Docker could not start the installed llama.cpp image.' }
 }
 
@@ -46,8 +46,14 @@ if (Get-EnvValue 'LLAMA_ARG_HF_FILE') {
     exit 1
 }
 
+$containerEnv = @(& docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' llama-cpp 2>$null)
+$configuredAsRouter = ($containerEnv -contains 'LLAMA_ROUTER_MODE=true')
 $serviceState = (& docker inspect --format '{{.State.Status}}' llama-cpp 2>$null | Select-Object -First 1)
-if ($serviceState -ne 'running') { Invoke-ComposeStart }
+if ($serviceState -ne 'running' -or -not $configuredAsRouter) { Invoke-ComposeStart }
+$containerEnv = @(& docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' llama-cpp 2>$null)
+if ($containerEnv -notcontains 'LLAMA_ROUTER_MODE=true') {
+    throw 'The container did not start in router mode. It was not used for downloading. Review the saved mode in .env and retry.'
+}
 $hostPort = (& docker port llama-cpp 8080/tcp 2>$null | Select-Object -First 1)
 if ($hostPort -match ':(\d+)$') { $port = [int]$matches[1] }
 else { $port = 0; [void][int]::TryParse((Get-EnvValue 'LLAMA_PORT' '8080'), [ref]$port); if ($port -lt 1) { $port = 8080 } }
@@ -56,6 +62,13 @@ Write-Host "Waiting for the router at $baseUrl..." -ForegroundColor Cyan
 $ready = $false
 for ($attempt = 0; $attempt -lt 90; $attempt++) {
     try { $null = Invoke-RestMethod -Uri "$baseUrl/health" -TimeoutSec 3; $ready = $true; break } catch { Start-Sleep -Seconds 2 }
+    $currentState = (& docker inspect --format '{{.State.Status}}' llama-cpp 2>$null | Select-Object -First 1)
+    if ($currentState -ne 'running') {
+        Write-Host 'The router container stopped before its health endpoint became ready. Recent logs:' -ForegroundColor Red
+        & docker logs --tail 60 llama-cpp
+        throw 'llama.cpp router startup failed. Review the container logs above.'
+    }
+    if ($attempt -gt 0 -and $attempt % 10 -eq 0) { Write-Host "Still waiting for the router health check ($($attempt * 2)s)..." -ForegroundColor DarkGray }
 }
 if (-not $ready) { throw "llama.cpp did not become ready at $baseUrl. Check the service logs and retry." }
 if ($model -match '(?i)\.gguf$') {
@@ -88,6 +101,7 @@ try {
     $postResponse = $client.PostAsync("$baseUrl/models", $postContent).GetAwaiter().GetResult()
     $postText = $postResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult()
     if (-not $postResponse.IsSuccessStatusCode -or $postText -notmatch '"success"\s*:\s*true') {
+        if ($postText -match '(?i)403|401|restricted|authorized|gated') { throw 'Hugging Face denied access to this model. Request or accept access on its Hugging Face page, save an authorized token with option 10, then retry option 7.' }
         throw "The router could not start this download: $postText"
     }
 
@@ -149,7 +163,11 @@ try {
 }
 if ($failed) {
     Write-Host 'llama.cpp reported that the model download failed. Recent service logs:' -ForegroundColor Red
-    & docker logs --tail 60 llama-cpp
+    $recentLogs = @(& docker logs --tail 60 llama-cpp 2>&1) -join [Environment]::NewLine
+    Write-Host $recentLogs
+    if ($recentLogs -match '(?i)403|401|restricted|authorized list|gated|access to model') {
+        Write-Host 'Hugging Face access is required. Open the model URL in the logs, request or accept access, then save an authorized token with option 10 and retry option 7.' -ForegroundColor Yellow
+    }
     exit 1
 }
 try { $null = Invoke-RestMethod -Uri "$baseUrl/models?reload=1" -TimeoutSec 15 } catch { }
