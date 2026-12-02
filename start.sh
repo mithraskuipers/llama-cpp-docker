@@ -532,13 +532,15 @@ prepare_model_folders() {
 }
 start_compose_with_port() {
   local operation="${1:-install}" port_from_environment=0 port_line starting_port candidate attempt attempt_log compose_status failure_text next_port
-  local configured_ctx configured_context_shift
+  local configured_ctx configured_context_shift saved_hf_token
   prepare_model_folders
   configured_ctx="$(sed -n 's/^[[:space:]]*LLAMA_CTX[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d '[:space:]')"
   configured_context_shift="$(sed -n 's/^[[:space:]]*LLAMA_CONTEXT_SHIFT[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d '[:space:]')"
+  saved_hf_token="$(sed -n 's/^[[:space:]]*HF_TOKEN[[:space:]]*=[[:space:]]*//p' .env 2>/dev/null | tail -n 1 | tr -d '\r' | sed -E 's/^"(.*)"$/\1/; s/^\x27(.*)\x27$/\1/')"
   [[ "$configured_ctx" =~ ^[0-9]+$ ]] || configured_ctx=8192
   [[ -n "$configured_context_shift" ]] || configured_context_shift=false
   export LLAMA_CTX="$configured_ctx" LLAMA_CONTEXT_SHIFT="$configured_context_shift"
+  if [[ -n "$saved_hf_token" ]]; then export HF_TOKEN="$saved_hf_token"; else export HF_TOKEN="${HF_TOKEN:-}"; fi
   if [[ -n "${LLAMA_PORT:-}" ]]; then
     starting_port="$LLAMA_PORT"
     port_from_environment=1
@@ -905,10 +907,6 @@ run_main_menu() {
     printf '\n'
   done
 }
-command -v docker >/dev/null 2>&1 || fail 'Docker CLI is missing. Install Docker Engine or Docker Desktop, then rerun.'
-docker info >/dev/null 2>&1 || fail 'Docker daemon is unavailable. Start Docker Engine/Desktop and verify this user can access it.'
-docker compose version >/dev/null 2>&1 || fail 'Docker Compose v2 is missing. Install or enable the Compose plugin.'
-[[ "$(uname -s)" == Linux ]] || fail 'This script supports Linux. On Windows, use start.bat.'
 mode=--auto
 image_mode=source
 image_mode_selected=0
@@ -924,6 +922,68 @@ for arg in "$@"; do
     *) fail "Unknown option: $arg (use --cpu, --cuda, --prebuilt, --source, or --help)" ;;
   esac
 done
+check_project_updates() {
+  local branch upstream behind latest dirty answer
+  if ! command -v git >/dev/null 2>&1 || [[ "$(git rev-parse --is-inside-work-tree 2>/dev/null || true)" != true ]]; then
+    printf 'Automatic update check is unavailable for this folder because it is not a Git checkout.\nLatest project files: https://github.com/mithraskuipers/llama-cpp-docker\n'
+    return 0
+  fi
+  if ! git remote get-url origin >/dev/null 2>&1; then
+    printf '%sUpdate check skipped: this Git checkout has no origin remote.%s\n' "$color_yellow" "$color_reset"
+    return 0
+  fi
+  printf 'Checking for project updates...\n'
+  if ! GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=8' git -c credential.interactive=never -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=10 fetch --quiet origin; then
+    printf '%sCould not reach the project remote. Continuing with the current version.%s\n' "$color_yellow" "$color_reset"
+    return 0
+  fi
+  upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
+  if [[ -z "$upstream" ]]; then
+    branch="$(git branch --show-current 2>/dev/null || true)"
+    if [[ -n "$branch" ]] && git show-ref --verify --quiet "refs/remotes/origin/$branch"; then upstream="origin/$branch"; fi
+  fi
+  if [[ -z "$upstream" ]]; then
+    printf '%sUpdate check unavailable: this branch has no matching upstream branch.%s\n' "$color_yellow" "$color_reset"
+    return 0
+  fi
+  behind="$(git rev-list --count "HEAD..$upstream" 2>/dev/null || echo 0)"
+  if [[ ! "$behind" =~ ^[0-9]+$ ]] || (( behind == 0 )); then
+    printf '%sProject files are up to date.%s\n' "$color_green" "$color_reset"
+    return 0
+  fi
+  latest="$(git log -1 --format='%h  %s' "$upstream" 2>/dev/null || echo 'Update details unavailable')"
+  printf '\n%s+------------------------------------------------------------+%s\n' "$color_cyan" "$color_reset"
+  printf '%s|                 PROJECT UPDATE AVAILABLE                 |%s\n' "$color_cyan" "$color_reset"
+  printf '%s+------------------------------------------------------------+%s\n' "$color_cyan" "$color_reset"
+  printf '  Updates available: %s commit(s)\n  Latest: %s\n' "$behind" "$latest"
+  dirty="$(git status --porcelain 2>/dev/null || true)"
+  if [[ -n "$dirty" ]]; then
+    printf '%sLocal changes were found. Automatic update is paused to protect your files.%s\n' "$color_yellow" "$color_reset"
+    printf 'Save or commit those changes, then start again to update safely.\n\n'
+    return 0
+  fi
+  if [[ ! -t 0 ]]; then
+    printf 'No interactive terminal is available. Continuing with the installed version.\n\n'
+    return 0
+  fi
+  read -r -p 'Update the project now? [y/N] ' answer
+  case "${answer:-N}" in [Yy]|[Yy][Ee][Ss])
+    if git -c merge.ff=only merge --quiet "$upstream"; then
+      printf '%sUpdate installed. Restarting with the updated project files...%s\n' "$color_green" "$color_reset"
+      return 10
+    fi
+    printf '%sThe update could not be applied as a fast-forward. Continuing with the current version.%s\n' "$color_yellow" "$color_reset"
+    ;;
+    *) printf 'Continuing with the current version.\n' ;;
+  esac
+  return 0
+}
+if [[ "$(uname -s)" != Linux ]]; then fail 'This script supports Linux. On Windows, use start.bat.'; fi
+if check_project_updates "$@"; then update_check_result=0; else update_check_result=$?; fi
+if (( update_check_result == 10 )); then exec "$0" "$@"; fi
+command -v docker >/dev/null 2>&1 || fail 'Docker CLI is missing. Install Docker Engine or Docker Desktop, then rerun.'
+docker info >/dev/null 2>&1 || fail 'Docker daemon is unavailable. Start Docker Engine/Desktop and verify this user can access it.'
+docker compose version >/dev/null 2>&1 || fail 'Docker Compose v2 is missing. Install or enable the Compose plugin.'
 service_status='NOT RUNNING'
 service_details='No existing llama.cpp container; an installed image can be started'
 existing_container_state="$(docker inspect --format='{{.State.Status}}' llama-cpp 2>/dev/null || true)"

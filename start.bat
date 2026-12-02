@@ -24,6 +24,10 @@ if /i "%~1"=="--source" (set IMAGE_MODE=source& set IMAGE_MODE_SELECTED=1& shift
 echo ERROR: Unknown option %~1. Use --cpu, --cuda, --prebuilt, --source, or --help.
 goto :failed
 :argsDone
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\update-check.ps1"
+set "UPDATE_CHECK_RESULT=!ERRORLEVEL!"
+if "!UPDATE_CHECK_RESULT!"=="10" goto :updateApplied
+if not "!UPDATE_CHECK_RESULT!"=="0" echo Update check could not complete. Continuing with the current version.
 where docker >nul 2>nul || (echo ERROR: Docker CLI is missing. Install Docker Desktop with Linux containers enabled.& goto :failed)
 docker info >nul 2>nul || (echo ERROR: Docker daemon is unavailable. Start Docker Desktop and wait until it reports Running.& goto :failed)
 docker compose version >nul 2>nul || (echo ERROR: Docker Compose v2 is missing or disabled. Update Docker Desktop.& goto :failed)
@@ -580,6 +584,11 @@ if not errorlevel 1 (
   if not errorlevel 1 echo The selected GGUF split is not a valid entry point. Choose the first shard, usually *00001-of-*, or another complete GGUF.
 )
 exit /b 1
+:updateApplied
+echo.
+echo Restarting start.bat with the updated project files...
+call "%~f0" %*
+exit /b 0
 :failed
 set RESULT=1
 :finish

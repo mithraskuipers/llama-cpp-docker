@@ -94,6 +94,19 @@ if (Test-Path -LiteralPath $envPath) {
     if ($hfFileLine -match '^\s*LLAMA_ARG_HF_FILE\s*=\s*(.*)$') { $hfFileText = $matches[1].Trim().Trim('"').Trim("'") }
 }
 $env:LLAMA_ARG_HF_FILE = $hfFileText
+$tokenLine = ''
+if (Test-Path -LiteralPath $envPath) {
+    $tokenLine = Get-Content -LiteralPath $envPath | Where-Object { $_ -match '^\s*HF_TOKEN\s*=' } | Select-Object -Last 1
+}
+if ($tokenLine -match '^\s*HF_TOKEN\s*=\s*(.*)$') {
+    $tokenText = $matches[1].Trim()
+    if ($tokenText.Length -ge 2 -and (($tokenText.StartsWith('"') -and $tokenText.EndsWith('"')) -or ($tokenText.StartsWith("'") -and $tokenText.EndsWith("'")))) {
+        $tokenText = $tokenText.Substring(1, $tokenText.Length - 2)
+    }
+    $env:HF_TOKEN = $tokenText
+} else {
+    $env:HF_TOKEN = ''
+}
 $contextText = '8192'
 $contextShiftText = 'false'
 if (Test-Path -LiteralPath $envPath) {

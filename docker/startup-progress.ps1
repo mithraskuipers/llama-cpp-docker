@@ -138,7 +138,8 @@ foreach ($line in $sseLines) {
     if ([string]$line -notmatch '^data:\s*(\{.*\})\s*$') { continue }
     $jsonText = ([string]$line -replace '^data:\s*', '').Trim()
     try { $event = ConvertFrom-Json -InputObject $jsonText -ErrorAction Stop } catch { continue }
-    if ($event.event -eq 'download_progress') { $downloadProgress = $event.data }
+    # llama.cpp wraps the per-file counters in data.progress.
+    if ($event.event -eq 'download_progress') { $downloadProgress = $event.data.progress }
     elseif ($event.event -eq 'model_status' -and $event.data.status -eq 'loading') { $loadProgress = $event.data.progress }
 }
 $downloadedBytes = [long]0
@@ -173,5 +174,5 @@ if ($totalBytes -gt 0) {
     $percent = [math]::Min(100, [math]::Floor(100 * [double]$loadProgress.value))
     Write-Host ("  MODEL LOAD      {0}%  {1}" -f $percent,$stage) -ForegroundColor Cyan
 } else {
-    Write-Host '  MODEL STATUS    Downloading or loading. This llama.cpp build has not reported byte progress yet.' -ForegroundColor Cyan
+    Write-Host '  MODEL STATUS    Downloading or loading. Waiting for byte progress from llama.cpp...' -ForegroundColor Cyan
 }
