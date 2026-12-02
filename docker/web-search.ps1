@@ -100,6 +100,7 @@ function Get-ProfileTargets {
         $list = @(& $script:wslCommand.Source --list --quiet 2>$null)
         foreach ($raw in $list) {
             $distro = ([string]$raw -replace "`0",'').Trim().TrimStart('*').Trim(); if (-not $distro) { continue }
+            if ($distro -match '^(?i:docker-desktop(?:-data)?)$') { continue }
             $probe = Invoke-Wsl 'command -v opencode >/dev/null 2>&1' $distro
             $configProbe = Invoke-Wsl 'test -d "${XDG_CONFIG_HOME:-$HOME/.config}/opencode"' $distro
             $dockerProbe = Invoke-Wsl 'docker info >/dev/null 2>&1' $distro
@@ -212,7 +213,9 @@ if ($choice -in @('1','2')) {
                 Write-Host "$($distroTarget.Label): install or expose the OpenCode CLI inside this distro. Check with: command -v opencode" -ForegroundColor Yellow
             }
             if ($distroTarget.Docker -ne 'Available') {
-                Write-Host "$($distroTarget.Label): enable Docker Desktop WSL Integration for this distro, then verify with: docker info" -ForegroundColor Yellow
+                Write-Host "$($distroTarget.Label): the manager could not connect Docker from this distro." -ForegroundColor Yellow
+                Write-Host 'If integration is already enabled, confirm this distro is selected in Docker Desktop > Settings > Resources > WSL Integration, then Apply & Restart.' -ForegroundColor Yellow
+                Write-Host 'Open a new terminal in this distro and run: docker info' -ForegroundColor Yellow
             }
         }
         exit 0
