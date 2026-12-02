@@ -173,15 +173,18 @@ elseif (-not $serviceState) { $serviceState = 'not installed' }
 Write-Host ''
 Write-Host 'WEB SEARCH MANAGER' -ForegroundColor Cyan
 Write-Host "SearXNG service: $serviceState | Search page: http://localhost:$(Get-EnvValue 'SEARXNG_PORT' '8888')" -ForegroundColor Gray
+Write-Host 'Windows setup requirement: the OpenCode CLI (opencode.exe) must be installed and available on PATH.' -ForegroundColor Yellow
+Write-Host 'An OpenCode config folder by itself is not enough to register the SearXNG MCP server.' -ForegroundColor Yellow
 $rows = @(); $selectable = @(); $index = 0
 foreach ($target in $targets) {
     $usable = ($target.OpenCode -eq 'CLI available') -and ($target.Docker -eq 'Available')
     $choice = '-'
     if ($usable) { $index++; $choice=[string]$index; $selectable += $target }
-    $rows += [pscustomobject]@{ Choose=$choice; Environment=$target.Label; OpenCode=$target.OpenCode; Docker=$target.Docker; WebSearch=if($target.Configured){'Configured'}else{'Not configured'} }
+    $openCodeStatus = if ($target.OpenCode -eq 'Config found') { 'Config found, CLI missing' } else { $target.OpenCode }
+    $rows += [pscustomobject]@{ Choose=$choice; Environment=$target.Label; OpenCode=$openCodeStatus; Docker=$target.Docker; WebSearch=if($target.Configured){'Configured'}else{'Not configured'} }
 }
 $rows | Format-Table -AutoSize | Out-Host
-Write-Host '  1. Configure or update web search in an environment'
+Write-Host '  1. Configure or update web search (Windows requires OpenCode CLI)'
 Write-Host '  2. Undo web search setup in an environment'
 Write-Host '  3. Start or repair SearXNG'
 Write-Host '  4. Stop SearXNG'
@@ -193,7 +196,15 @@ while ($true) {
     Write-Host 'Choose 1 to 5, or Q.' -ForegroundColor Yellow
 }
 if ($choice -in @('1','2')) {
-    if ($selectable.Count -eq 0) { Write-Host 'No environment has both the OpenCode CLI and Docker available. Start OpenCode from an environment with Docker access, then retry.' -ForegroundColor Yellow; exit 0 }
+    if ($selectable.Count -eq 0) {
+        Write-Host 'No environment has both the OpenCode CLI and Docker available.' -ForegroundColor Yellow
+        if ($targets[0].OpenCode -eq 'Config found') {
+            Write-Host 'Windows has an OpenCode config folder, but the OpenCode CLI is missing from PATH.' -ForegroundColor Yellow
+            Write-Host 'Install the Windows CLI from https://opencode.ai/download, reopen this manager, then choose this option again.' -ForegroundColor Yellow
+        }
+        Write-Host 'For WSL, install the OpenCode CLI and Docker CLI inside the same distribution, then retry.' -ForegroundColor Yellow
+        exit 0
+    }
     for ($i=0; $i -lt $selectable.Count; $i++) { Write-Host ('  {0}. {1} {2}' -f ($i+1),$selectable[$i].Label,$(if($selectable[$i].Configured){'[configured]'}else{'[not configured]'})) }
     while ($true) { $targetChoice=Read-Host "Choose an environment [1-$($selectable.Count)], or Q to cancel"; if($targetChoice -match '^(?i:q)$'){exit 0}; if($targetChoice -match '^\d+$' -and [int]$targetChoice -ge 1 -and [int]$targetChoice -le $selectable.Count){break}; Write-Host 'Choose one of the listed numbers.' -ForegroundColor Yellow }
     $target=$selectable[[int]$targetChoice-1]
