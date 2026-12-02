@@ -48,8 +48,8 @@ print_dashboard() {
 }
 wait_for_ready() {
   local attempt=0 container_id state health recent_logs elapsed
-  printf 'Waiting for llama-server to finish model download/loading and pass its health check (up to 10 minutes).\n'
-  printf 'Every 10 seconds, startup progress and recent server logs will be shown below.\n'
+  printf '\n%s[ STARTING ]%s Docker is ready. Waiting for the model to download and load.\n' "$color_yellow" "$color_reset"
+  printf 'The first model download can take a few minutes. Updates appear when there is useful activity.\n'
   while (( attempt < 300 )); do
     state=waiting
     health=starting
@@ -63,20 +63,23 @@ wait_for_ready() {
       fi
       if [[ "$state" == running ]]; then
         health="$(docker inspect --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container_id" 2>/dev/null || true)"
-        [[ "$health" == healthy ]] && return 0
+        if [[ "$health" == healthy ]]; then ready_elapsed=$((attempt * 2)); return 0; fi
       fi
     fi
     sleep 2
     ((attempt+=1))
-    if (( attempt % 5 == 0 )); then
+    if (( attempt % 15 == 0 )); then
       elapsed=$((attempt * 2))
-      printf '\n  Startup status after %d seconds: container %s, health %s.\n' "$elapsed" "${state:-waiting}" "${health:-starting}"
-      if [[ -n "$container_id" ]]; then
-        recent_logs="$(docker logs --since 10s --tail 40 "$container_id" 2>&1 || true)"
-        if [[ -n "$recent_logs" ]]; then printf '  Recent llama-server output:\n%s\n' "$recent_logs"
-        else printf '  No new server log lines in the last 10 seconds; model transfer or loading may be quiet.\n'; fi
-      else
-        printf '  Waiting for Docker to create the container.\n'
+      printf '\n  Still starting after %d seconds. Container: %s. Server: %s.\n' "$elapsed" "${state:-waiting}" "${health:-initializing}"
+    fi
+    if (( attempt % 5 == 0 )) && [[ -n "$container_id" ]]; then
+      recent_logs="$(docker logs --since 10s --tail 40 "$container_id" 2>&1 || true)"
+      if [[ -n "$recent_logs" ]]; then
+        printf '\n  %sSERVER ACTIVITY%s\n' "$color_cyan" "$color_reset"
+        while IFS= read -r line; do
+          if [[ "$line" == *'model loaded'* || "$line" == *'listening on'* ]]; then printf '  %s%s%s\n' "$color_green" "$line" "$color_reset"
+          else printf '    %s\n' "$line"; fi
+        done <<< "$recent_logs"
       fi
     fi
   done
@@ -84,6 +87,15 @@ wait_for_ready() {
   "${compose[@]}" ps -a >&2 || true
   "${compose[@]}" logs --tail=100 llama >&2 || true
   fail 'Server is not ready yet. Check the logs above before closing this window.'
+}
+print_ready() {
+  local elapsed="$1" log_command="$2" elapsed_label
+  if (( elapsed >= 60 )); then elapsed_label="$((elapsed / 60))m $((elapsed % 60))s"; else elapsed_label="${elapsed}s"; fi
+  printf '\n%s+------------------------------------------------------------------+%s\n' "$color_green" "$color_reset"
+  printf '%s|                     LLAMA.CPP IS READY                         |%s\n' "$color_green" "$color_reset"
+  printf '%s+------------------------------------------------------------------+%s\n' "$color_green" "$color_reset"
+  printf '  Service:   running and healthy\n  Address:   http://localhost:8080\n  Backend:   %s (%s image)\n  Started:   %s\n  Logs:      %s\n  Stop:      ./stop.sh\n' "$profile" "$image_mode" "$elapsed_label" "$log_command"
+  printf '%s+------------------------------------------------------------------+%s\n\n' "$color_green" "$color_reset"
 }
 command -v docker >/dev/null 2>&1 || fail 'Docker CLI is missing. Install Docker Engine or Docker Desktop, then rerun.'
 docker info >/dev/null 2>&1 || fail 'Docker daemon is unavailable. Start Docker Engine/Desktop and verify this user can access it.'
@@ -219,4 +231,4 @@ echo "Starting llama.cpp ($profile, $image_mode image). The first source build m
 "${compose[@]}" up -d --build || fail 'Startup failed. Review Docker output above; check network access and free disk space.'
 printf '%s\n' "$profile-$image_mode" > .backend
 wait_for_ready
-echo 'Ready at http://localhost:8080. View logs with docker compose -f docker/docker-compose.yml logs -f llama; stop with ./stop.sh.'
+print_ready "$ready_elapsed" "${compose[*]} logs -f llama"

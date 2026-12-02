@@ -147,8 +147,17 @@ echo Starting llama.cpp (%PROFILE%, %IMAGE_MODE% image). The first source build 
 echo %PROFILE%-%IMAGE_MODE%>.backend
 call :waitForReady
 if errorlevel 1 goto :failed
-echo Ready at http://localhost:8080. View logs with: %COMPOSE% logs -f llama
-echo Stop with stop.bat
+set /a WAIT_SECONDS=WAIT_COUNT*2
+set "APP_READY_BACKEND=%PROFILE%"
+set "APP_READY_IMAGE=%IMAGE_MODE%"
+set "APP_READY_LOG_COMMAND=%COMPOSE% logs -f llama"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\startup-progress.ps1" -ElapsedSeconds !WAIT_SECONDS! -Ready
+if errorlevel 1 (
+  echo LLAMA.CPP IS READY at http://localhost:8080
+  echo Backend: %PROFILE% (%IMAGE_MODE% image)
+  echo Logs: %COMPOSE% logs -f llama
+  echo Stop: stop.bat
+)
 goto :finish
 :help
 echo Usage: start.bat [--cpu ^| --cuda]
@@ -220,8 +229,8 @@ echo   4. Select Apply ^& restart and wait for Docker Desktop to start.
 exit /b 0
 :waitForReady
 set /a WAIT_COUNT=0
-echo Waiting for llama-server to finish model download/loading and pass its health check (up to 10 minutes).
-echo Every 10 seconds, the current container state and recent server output will be shown.
+powershell -NoProfile -Command "Write-Host '[ STARTING ]' -ForegroundColor Yellow; Write-Host 'Waiting for the model to download and load. The first download can take a few minutes.'"
+echo Relevant server activity appears below when available. Status updates are shown every 30 seconds.
 :waitForReadyLoop
 set "CONTAINER_ID="
 set "CONTAINER_STATE=waiting"
@@ -241,15 +250,7 @@ if !WAIT_COUNT! GEQ 300 goto :waitForReadyTimeout
 set /a WAIT_REMAINDER=WAIT_COUNT %% 5
 if !WAIT_REMAINDER! EQU 0 (
   set /a WAIT_SECONDS=WAIT_COUNT*2
-  echo.
-  echo   Startup status after !WAIT_SECONDS! seconds: container !CONTAINER_STATE!, health !CONTAINER_HEALTH!.
-  if defined CONTAINER_ID (
-    echo   Recent llama-server output from the last 10 seconds:
-    echo   If no log lines appear, the download or model loading may be quiet.
-    docker logs --since 10s --tail 40 !CONTAINER_ID!
-  ) else (
-    echo   Waiting for Docker to create the container.
-  )
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\startup-progress.ps1" -ContainerId "!CONTAINER_ID!" -ContainerState "!CONTAINER_STATE!" -HealthStatus "!CONTAINER_HEALTH!" -ElapsedSeconds !WAIT_SECONDS!
 )
 timeout /t 2 /nobreak >nul
 goto :waitForReadyLoop
