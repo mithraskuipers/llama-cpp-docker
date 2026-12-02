@@ -22,6 +22,7 @@ services:
       LLAMA_HOST: 0.0.0.0
       LLAMA_PORT: 8080
       LLAMA_CTX: ${LLAMA_CTX:-8192}
+      LLAMA_CONTEXT_SHIFT: ${LLAMA_CONTEXT_SHIFT:-false}
       LLAMA_NGL: ${LLAMA_NGL:-0}
       LLAMA_CACHE: /cache/llama.cpp
       HF_HOME: /cache/huggingface

@@ -212,6 +212,18 @@ save_port_to_env() {
     END { if (!written) print "LLAMA_PORT=" port }
   ' .env > "$tmp" && mv -- "$tmp" .env || fail 'Could not save the selected port in .env.'
 }
+save_setting_to_env() {
+  local key="$1" value="$2" tmp=".env.setting-$$.tmp"
+  awk -v key="$key" -v value="$value" '
+    BEGIN { written=0; pattern="^[[:space:]]*" key "[[:space:]]*=" }
+    $0 ~ pattern {
+      if (!written) { print key "=" value; written=1 }
+      next
+    }
+    { print }
+    END { if (!written) print key "=" value }
+  ' .env > "$tmp" && mv -- "$tmp" .env || fail "Could not save $key in .env."
+}
 save_model_to_env() {
   local model="$1" escaped_model tmp=".env.model-$$.tmp"
   escaped_model="$(printf '%s' "$model" | sed 's/\\/\\\\/g; s/"/\\"/g')"
@@ -304,6 +316,12 @@ select_model() {
 }
 start_compose_with_port() {
   local operation="${1:-install}" port_from_environment=0 port_line starting_port candidate attempt attempt_log compose_status failure_text next_port
+  local configured_ctx configured_context_shift
+  configured_ctx="$(sed -n 's/^[[:space:]]*LLAMA_CTX[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d '[:space:]')"
+  configured_context_shift="$(sed -n 's/^[[:space:]]*LLAMA_CONTEXT_SHIFT[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d '[:space:]')"
+  [[ "$configured_ctx" =~ ^[0-9]+$ ]] || configured_ctx=8192
+  [[ -n "$configured_context_shift" ]] || configured_context_shift=false
+  export LLAMA_CTX="$configured_ctx" LLAMA_CONTEXT_SHIFT="$configured_context_shift"
   if [[ -n "${LLAMA_PORT:-}" ]]; then
     starting_port="$LLAMA_PORT"
     port_from_environment=1
@@ -358,8 +376,12 @@ start_compose_with_port() {
   fail "Could not find an available host port after 25 attempts starting at $starting_port. Set LLAMA_PORT in .env to a free port."
 }
 print_main_menu() {
-  local service_summary configured_model
+  local service_summary configured_model configured_ctx configured_shift
   configured_model="$(sed -n 's/^[[:space:]]*LLAMA_MODEL[[:space:]]*=[[:space:]]*//p' .env 2>/dev/null | tail -n 1 | sed -E 's/^"(.*)"$/\1/; s/^\x27(.*)\x27$/\1/')"
+  configured_ctx="$(sed -n 's/^[[:space:]]*LLAMA_CTX[[:space:]]*=[[:space:]]*//p' .env 2>/dev/null | tail -n 1)"
+  configured_shift="$(sed -n 's/^[[:space:]]*LLAMA_CONTEXT_SHIFT[[:space:]]*=[[:space:]]*//p' .env 2>/dev/null | tail -n 1)"
+  [[ "$configured_ctx" =~ ^[0-9]+$ ]] || configured_ctx=8192
+  [[ "$configured_shift" =~ ^([Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|1|[Oo][Nn])$ ]] && configured_shift=ON || configured_shift=OFF
   case "$existing_container_state" in
     running)
       if [[ "$existing_container_health" == healthy ]]; then service_summary="RUNNING and healthy on port $existing_container_port"
@@ -375,6 +397,7 @@ print_main_menu() {
   printf 'Service: %s\n' "$service_summary"
   if [[ -n "$configured_model" ]]; then printf '%sConfigured model: %s%s\n' "$color_cyan" "$configured_model" "$color_reset"
   else printf '%sConfigured model: none (use option 7 to choose one)%s\n' "$color_yellow" "$color_reset"; fi
+  printf 'Context window: %s tokens | Context shifting: %s\n' "$configured_ctx" "$configured_shift"
   printf '\n%sSERVICE AND ACCESS%s\n' "$color_cyan" "$color_reset"
   printf '  1. Start service / show its address\n'
   printf '  2. Stop service\n'
@@ -385,6 +408,8 @@ print_main_menu() {
   printf '  6. Exit\n'
   printf '\n%sMODELS%s\n' "$color_cyan" "$color_reset"
   printf '  7. Add or switch model (downloads if needed and starts the service)\n'
+  printf '\n%sCONFIGURATION%s\n' "$color_cyan" "$color_reset"
+  printf '  8. Configure context window and context shifting\n'
 }
 load_saved_configuration() {
   local backend='' saved_mode='' candidate expected_image
@@ -446,7 +471,7 @@ load_saved_configuration() {
   fi
 }
 menu_start_service() {
-  local state="$existing_container_state" start_output model_was_missing=0
+  local state="$existing_container_state"
   if [[ "$state" == running && "$existing_container_health" != unhealthy ]]; then
     print_existing_service "$state" "$existing_container_health" "$existing_container_port" "$existing_container_image"
     return 0
@@ -459,28 +484,14 @@ menu_start_service() {
   if ! grep -Eq '^[[:space:]]*LLAMA_MODEL[[:space:]]*=[[:space:]]*[^[:space:]]' .env; then
     echo 'No model is configured. Choose one before starting the service.'
     select_model
-    model_was_missing=1
   fi
   load_saved_configuration
   if [[ -n "$state" ]]; then
-    if [[ "$state" == restarting || "$model_was_missing" == 1 ]]; then
-      echo 'Recreating the service from the selected model and installed image.'
-      start_compose_with_port installed
-      wait_for_ready
-      print_ready "$ready_elapsed" "${compose[*]} logs -f llama"
-      return 0
-    fi
-    if [[ "$state" == running ]]; then start_output="$(docker restart llama-cpp 2>&1)" || state=restart_failed
-    else start_output="$(docker start llama-cpp 2>&1)" || state=start_failed; fi
-    if [[ "$state" == restart_failed || "$state" == start_failed ]]; then
-      if printf '%s' "$start_output" | grep -Eiq 'port is already allocated|address already in use|ports are not available|failed to bind host port|only one usage of each socket address|forbidden by its access permissions'; then
-        printf '%sThe saved port is busy. Trying an available port and reusing the installed image...%s\n' "$color_yellow" "$color_reset"
-        start_compose_with_port installed
-      else
-        printf '%s\n' "$start_output" >&2
-        fail 'Could not start the installed llama.cpp container.'
-      fi
-    fi
+    echo 'Starting the service from its installed image with the current configuration.'
+    start_compose_with_port installed
+    wait_for_ready
+    print_ready "$ready_elapsed" "${compose[*]} logs -f llama"
+    return 0
   else
     if [[ ! -f .backend && ! -f .image-mode ]]; then echo 'No installed image or saved installation. Choose 4 to install llama.cpp.'; return 0; fi
     local expected_image='local/llama-cpp:cpu'
@@ -532,6 +543,49 @@ menu_manage_models() {
   wait_for_ready
   print_ready "$ready_elapsed" "${compose[*]} logs -f llama"
 }
+menu_configure() {
+  [[ -f .env ]] || cp .env.example .env || fail 'Could not create .env.'
+  local current_ctx current_shift new_ctx answer
+  current_ctx="$(sed -n 's/^[[:space:]]*LLAMA_CTX[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d '[:space:]')"
+  current_shift="$(sed -n 's/^[[:space:]]*LLAMA_CONTEXT_SHIFT[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d '[:space:]')"
+  [[ "$current_ctx" =~ ^[0-9]+$ ]] || current_ctx=8192
+  [[ "$current_shift" =~ ^([Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|1|[Oo][Nn])$ ]] && current_shift=true || current_shift=false
+  printf '\n%sLLAMA.CPP CONFIGURATION%s\n' "$color_cyan" "$color_reset"
+  printf 'Context window: %s tokens. Larger values use more system and GPU memory, and the model may impose a lower maximum.\n' "$current_ctx"
+  while true; do
+    read -r -p "New context size in tokens (512 to 1048576, Enter keeps $current_ctx): " new_ctx
+    new_ctx="${new_ctx:-$current_ctx}"
+    [[ "$new_ctx" =~ ^[0-9]+$ ]] && (( new_ctx >= 512 && new_ctx <= 1048576 )) && break
+    printf '%sEnter a whole number between 512 and 1048576.%s\n' "$color_yellow" "$color_reset"
+  done
+  printf '\nContext shifting can discard older tokens during generation to make room for more output.\n'
+  printf '%sIt does not enlarge the context or preserve discarded text. Oversized OpenCode chat history may still be rejected; use OpenCode compaction for long conversations.%s\n' "$color_yellow" "$color_reset"
+  while true; do
+    read -r -p "Enable context shifting? [y/N] (current: $current_shift): " answer
+    answer="${answer:-$current_shift}"
+    case "${answer,,}" in
+      y|yes|true|1|on) current_shift=true; break ;;
+      n|no|false|0|off) current_shift=false; break ;;
+      *) printf '%sEnter Y or N.%s\n' "$color_yellow" "$color_reset" ;;
+    esac
+  done
+  save_setting_to_env LLAMA_CTX "$new_ctx"
+  save_setting_to_env LLAMA_CONTEXT_SHIFT "$current_shift"
+  printf '%sSaved: context %s tokens, context shifting %s.%s\n' "$color_green" "$new_ctx" "$current_shift" "$color_reset"
+  if [[ "$existing_container_state" == running ]]; then
+    read -r -p 'Restart llama.cpp now to apply the settings? [Y/n] ' answer
+    if [[ -z "$answer" || "$answer" =~ ^[Yy]([Ee][Ss])?$ ]]; then
+      load_saved_configuration
+      start_compose_with_port installed
+      wait_for_ready
+      print_ready "$ready_elapsed" "${compose[*]} logs -f llama"
+    else
+      echo 'Settings saved. Stop, then start the service to apply them.'
+    fi
+  else
+    echo 'Settings saved. They will apply the next time you start the service.'
+  fi
+}
 run_main_menu() {
   local choice
   while true; do
@@ -546,7 +600,7 @@ run_main_menu() {
       [[ -n "$existing_binding" ]] && existing_container_port="${existing_binding##*:}"
     fi
     print_main_menu
-    if ! read -r -p 'Choose [1-7]: ' choice; then echo 'No changes made.'; exit 0; fi
+    if ! read -r -p 'Choose [1-8]: ' choice; then echo 'No changes made.'; exit 0; fi
     case "$choice" in
       1) menu_start_service ;;
       2) menu_stop_service ;;
@@ -557,7 +611,8 @@ run_main_menu() {
       5) menu_uninstall ;;
       6) echo 'No changes made.'; exit 0 ;;
       7) menu_manage_models ;;
-      *) echo 'Choose a number from 1 to 7.' >&2 ;;
+      8) menu_configure ;;
+      *) echo 'Choose a number from 1 to 8.' >&2 ;;
     esac
     printf '\n'
   done

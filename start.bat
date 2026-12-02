@@ -67,6 +67,7 @@ if "!MENU_ACTION!"=="24" goto :installationFlow
 if "!MENU_ACTION!"=="25" goto :menuUninstall
 if "!MENU_ACTION!"=="26" goto :finish
 if "!MENU_ACTION!"=="27" goto :menuModels
+if "!MENU_ACTION!"=="28" goto :menuConfigure
 echo ERROR: The main menu could not read your selection.
 goto :failed
 :installationFlow
@@ -229,6 +230,7 @@ if /i "!EXISTING_SERVICE_IMAGE!"=="local/llama-cpp:cuda-prebuilt" set "START_BAC
 if /i "!EXISTING_SERVICE_IMAGE!"=="local/llama-cpp:cpu-prebuilt" set "START_BACKEND=cpu-prebuilt"
 if /i "!EXISTING_SERVICE_IMAGE!"=="local/llama-cpp:cuda" set "START_BACKEND=cuda-source"
 if /i "!EXISTING_SERVICE_IMAGE!"=="local/llama-cpp:cpu" set "START_BACKEND=cpu-source"
+set "FORCE_RECREATE=1"
 goto :startSavedConfiguration
 :menuStop
 if not defined EXISTING_SERVICE_STATE (
@@ -277,6 +279,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\model-choice.ps
 if errorlevel 1 goto :mainMenu
 set "FORCE_RECREATE=1"
 goto :startSavedConfiguration
+:menuConfigure
+if not exist .env copy .env.example .env >nul
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\configure.ps1"
+if errorlevel 1 goto :mainMenu
+if /i "!EXISTING_SERVICE_STATE!"=="running" (
+  choice /C YN /N /M "Restart the running service now to apply settings? [Y/N] "
+  if errorlevel 2 (
+    echo Settings saved. Stop, then start the service to apply them.
+    goto :mainMenu
+  )
+  set "FORCE_RECREATE=1"
+  goto :startSavedConfiguration
+)
+echo Settings saved. They will apply the next time you start the service.
+goto :mainMenu
 :startSavedConfiguration
 if not defined EXISTING_SERVICE_STATE if not exist .backend if not exist .image-mode (
   echo No saved installation configuration was found.

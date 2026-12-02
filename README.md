@@ -33,6 +33,8 @@ Run the same `llama-server` project on Windows (Docker Desktop with Linux contai
 
 The **MODELS** section in the main menu contains **Add or switch model**. Choose a Hugging Face model or a local GGUF; the manager saves the selection, recreates the service, and downloads the model if it is not already cached. The service serves one selected model at a time, while previously downloaded models remain in `cache/` for later switches.
 
+The **CONFIGURATION** section lets you set the context window size and enable or disable llama.cpp context shifting. Context shifting can discard older tokens during generation, but it does not enlarge the context or preserve discarded text. It does not reliably shorten oversized OpenCode conversation requests; use OpenCode's own compaction for long coding sessions. Settings are saved in `.env`; changing them restarts a running service if you choose to apply them immediately.
+
 Starting with no arguments opens the service and installation manager. Passing flags skips that menu and goes directly to install or reinstall: use `start.bat --cpu` or `./start.sh --cpu` to force CPU, `--cuda` to require CUDA, and `--prebuilt` or `--source` to choose the image method. CUDA-required mode exits with setup guidance instead of falling back if GPU support is unavailable.
 
 For non-interactive use, set `LLAMA_MODEL` in `.env` or in the environment. For a local file, use `models/name.gguf` after placing it in `models/`. For gated Hugging Face repositories, set `HF_TOKEN` in `.env`. To avoid a download, choose the defer option; the launcher exits without starting the server and asks again next time.
@@ -67,7 +69,7 @@ curl http://localhost:8080/v1/chat/completions \
 
 - Windows: `stop.bat`; Linux: `./stop.sh`. The launcher records the selected backend so stop uses the matching Compose configuration. You may pass `--cuda` to the stop script to override that record.
 - Logs: `docker compose -f docker/docker-compose.yml logs -f llama`; for CUDA use `docker compose -f docker/docker-compose.yml -f docker/docker-compose.cuda.yml logs -f llama`.
-- Settings in `.env`: `LLAMA_PORT` (8080), `LLAMA_CTX` (8192), `LLAMA_MODEL`, `HF_TOKEN`, `LLAMA_NGL` (GPU layers), and `LLAMA_CPP_REF`.
+- Settings in `.env`: `LLAMA_PORT` (8080), `LLAMA_CTX` (8192), `LLAMA_CONTEXT_SHIFT` (false), `LLAMA_MODEL`, `HF_TOKEN`, `LLAMA_NGL` (GPU layers), and `LLAMA_CPP_REF`.
 - Model files persist in `models/`; llama.cpp downloads persist under `cache/`.
 - `docker compose -f docker/docker-compose.yml down` stops the CPU service without deleting model/cache data. Include both compose files as above for CUDA. `--rmi local` also removes the built image.
 

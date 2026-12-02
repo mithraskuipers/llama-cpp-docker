@@ -3,6 +3,7 @@ set -Eeuo pipefail
 model="${LLAMA_MODEL:-}"
 port="${LLAMA_PORT:-8080}"
 ctx="${LLAMA_CTX:-8192}"
+context_shift="${LLAMA_CONTEXT_SHIFT:-false}"
 ngl="${LLAMA_NGL:-0}"
 host="${LLAMA_HOST:-0.0.0.0}"
 server_bin="${LLAMA_SERVER_BIN:-llama-server}"
@@ -45,5 +46,8 @@ if [[ "${model,,}" == *.gguf ]]; then
   set -- -m "$model"
 elif [[ "$model" == */* ]]; then set -- -hf "$model"
 else echo "Model must be a GGUF path or Hugging Face repo: $model" >&2; exit 2; fi
-echo "Starting llama-server at http://localhost:${port} (context ${ctx})"
+if [[ "${context_shift,,}" == true || "${context_shift,,}" == yes || "$context_shift" == 1 || "${context_shift,,}" == on ]]; then
+  set -- "$@" --context-shift
+fi
+echo "Starting llama-server at http://localhost:${port} (context ${ctx}; context shifting ${context_shift})"
 exec "$server_bin" "$@" --host "$host" --port "$port" --ctx-size "$ctx" --n-gpu-layers "$ngl"

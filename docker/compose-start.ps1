@@ -53,6 +53,16 @@ if ([string]::IsNullOrWhiteSpace($modelText)) {
 # The model picker runs in a child PowerShell process. Read its saved choice
 # here so Compose cannot pass an empty inherited LLAMA_MODEL into the container.
 $env:LLAMA_MODEL = $modelText
+$contextText = '8192'
+$contextShiftText = 'false'
+if (Test-Path -LiteralPath $envPath) {
+    $contextLine = Get-Content -LiteralPath $envPath | Where-Object { $_ -match '^\s*LLAMA_CTX\s*=' } | Select-Object -Last 1
+    if ($contextLine -match '^\s*LLAMA_CTX\s*=\s*(.*)$') { $contextText = $matches[1].Trim().Trim('"').Trim("'") }
+    $shiftLine = Get-Content -LiteralPath $envPath | Where-Object { $_ -match '^\s*LLAMA_CONTEXT_SHIFT\s*=' } | Select-Object -Last 1
+    if ($shiftLine -match '^\s*LLAMA_CONTEXT_SHIFT\s*=\s*(.*)$') { $contextShiftText = $matches[1].Trim().Trim('"').Trim("'") }
+}
+$env:LLAMA_CTX = $contextText
+$env:LLAMA_CONTEXT_SHIFT = $contextShiftText
 $tempLog = Join-Path $env:TEMP ('llama-compose-start-' + [guid]::NewGuid().ToString('N') + '.log')
 $existingState = (& docker inspect --format '{{.State.Status}}' llama-cpp 2>$null | Select-Object -First 1)
 $existingPort = (& docker port llama-cpp 8080/tcp 2>$null | Select-Object -First 1)

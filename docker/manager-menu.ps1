@@ -23,10 +23,16 @@ foreach ($tag in @('local/llama-cpp:cpu-prebuilt','local/llama-cpp:cuda-prebuilt
 $gpuNames = @(& nvidia-smi --query-gpu=name --format=csv,noheader 2>$null)
 if ($LASTEXITCODE -ne 0) { $gpuNames = @() }
 $configuredModel = ''
+$configuredContext = '8192'
+$configuredShift = 'false'
 $envPath = Join-Path (Get-Location) '.env'
 if (Test-Path -LiteralPath $envPath) {
     $modelLine = Get-Content -LiteralPath $envPath | Where-Object { $_ -match '^\s*LLAMA_MODEL\s*=' } | Select-Object -Last 1
     if ($modelLine -match '^\s*LLAMA_MODEL\s*=\s*(.*)$') { $configuredModel = $matches[1].Trim().Trim('"').Trim("'") }
+    $contextLine = Get-Content -LiteralPath $envPath | Where-Object { $_ -match '^\s*LLAMA_CTX\s*=' } | Select-Object -Last 1
+    if ($contextLine -match '^\s*LLAMA_CTX\s*=\s*(.*)$') { $configuredContext = $matches[1].Trim().Trim('"').Trim("'") }
+    $shiftLine = Get-Content -LiteralPath $envPath | Where-Object { $_ -match '^\s*LLAMA_CONTEXT_SHIFT\s*=' } | Select-Object -Last 1
+    if ($shiftLine -match '^\s*LLAMA_CONTEXT_SHIFT\s*=\s*(.*)$') { $configuredShift = $matches[1].Trim().Trim('"').Trim("'") }
 }
 
 Write-Host ''
@@ -51,6 +57,8 @@ if ($gpuNames.Count -gt 0) { Write-Host ('NVIDIA GPU: ' + ($gpuNames -join ', ')
 else { Write-Host 'NVIDIA GPU: not detected (CPU mode remains available)' -ForegroundColor DarkGray }
 if ($configuredModel) { Write-Host "Configured model: $configuredModel" -ForegroundColor Cyan }
 else { Write-Host 'Configured model: none (use Add or switch model)' -ForegroundColor Yellow }
+$shiftLabel = if ($configuredShift -match '^(?i:true|yes|1|on)$') { 'ON' } else { 'OFF' }
+Write-Host "Context window: $configuredContext tokens | Context shifting: $shiftLabel" -ForegroundColor Cyan
 
 Write-Host ''
 Write-Host 'SERVICE AND ACCESS' -ForegroundColor Cyan
@@ -65,9 +73,12 @@ Write-Host '  6. Exit'
 Write-Host ''
 Write-Host 'MODELS' -ForegroundColor Cyan
 Write-Host '  7. Add or switch model (downloads if needed and starts the service)'
+Write-Host ''
+Write-Host 'CONFIGURATION' -ForegroundColor Cyan
+Write-Host '  8. Configure context window and context shifting'
 
 while ($true) {
-    $selection = Read-Host 'Choose [1-7]'
+    $selection = Read-Host 'Choose [1-8]'
     switch ($selection) {
         '1' { exit 21 }
         '2' { exit 22 }
@@ -76,6 +87,7 @@ while ($true) {
         '5' { exit 25 }
         '6' { exit 26 }
         '7' { exit 27 }
-        default { Write-Host 'Enter a number from 1 to 7.' -ForegroundColor Yellow }
+        '8' { exit 28 }
+        default { Write-Host 'Enter a number from 1 to 8.' -ForegroundColor Yellow }
     }
 }
