@@ -293,6 +293,14 @@ if errorlevel 1 (
   if not "!MODEL_SETUP_RESULT!"=="0" goto :failed
   set "FORCE_RECREATE=1"
 )
+set "START_BACKEND="
+if exist .backend set /p START_BACKEND=<.backend
+if /i "!EXISTING_SERVICE_IMAGE!"=="local/llama-cpp:cuda-prebuilt" set "START_BACKEND=cuda-prebuilt"
+if /i "!EXISTING_SERVICE_IMAGE!"=="local/llama-cpp:cpu-prebuilt" set "START_BACKEND=cpu-prebuilt"
+if /i "!EXISTING_SERVICE_IMAGE!"=="local/llama-cpp:cuda" set "START_BACKEND=cuda-source"
+if /i "!EXISTING_SERVICE_IMAGE!"=="local/llama-cpp:cpu" set "START_BACKEND=cpu-source"
+if /i "!START_BACKEND!"=="cuda" set "START_BACKEND=cuda-source"
+if /i "!START_BACKEND!"=="cpu" set "START_BACKEND=cpu-source"
 set "START_PROFILE=cpu"
 set "START_IMAGE_MODE=source"
 if /i "!START_BACKEND!"=="cuda-prebuilt" (set "START_PROFILE=cuda"& set "START_IMAGE_MODE=prebuilt")
