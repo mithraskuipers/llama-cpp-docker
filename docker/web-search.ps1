@@ -165,7 +165,11 @@ function Undo-WindowsTarget {
 
 if (-not (Test-Path -LiteralPath $envPath)) { Copy-Item (Join-Path $root '.env.example') $envPath }
 $targets = @(Get-ProfileTargets)
-$serviceState = (Invoke-NativeCapture 'docker' @('inspect','--format={{.State.Status}}','llama-cpp-searxng')).Output.Trim(); if (-not $serviceState) { $serviceState='not installed' }
+$serviceProbe = Invoke-NativeCapture 'docker' @('inspect','--format={{.State.Status}}','llama-cpp-searxng')
+$serviceState = $serviceProbe.Output.Trim()
+if ($serviceProbe.ExitCode -ne 0 -and $serviceState -match '(?i)no such (object|container)|not found') { $serviceState = 'not installed' }
+elseif ($serviceProbe.ExitCode -ne 0) { $serviceState = 'unavailable' }
+elseif (-not $serviceState) { $serviceState = 'not installed' }
 Write-Host ''
 Write-Host 'WEB SEARCH MANAGER' -ForegroundColor Cyan
 Write-Host "SearXNG service: $serviceState | Search page: http://localhost:$(Get-EnvValue 'SEARXNG_PORT' '8888')" -ForegroundColor Gray
