@@ -313,7 +313,9 @@ select_model() {
     2)
       read -r -p 'Hugging Face model repo (user/model or user/model:quantization): ' model
       [[ "$model" =~ ^[^/[:space:]]+/[^/[:space:]]+(:[^/[:space:]]+)?$ ]] || fail 'Enter a model repo in the form user/model or user/model:quantization.'
-      if [[ "${model,,}" != huihui-ai/huihui-deepseek-v4.1-flash-1017-abliterated-gguf* && "$model" != *:* ]]; then select_hf_variant "$model"; fi
+      if [[ "${model,,}" != huihui-ai/huihui-deepseek-v4.1-flash-1017-abliterated-gguf* && "$model" != *:* ]]; then
+        select_hf_variant "$model" || fail 'Model selection cancelled. No model was changed or started.'
+      fi
       ;;
     3)
       ((${#local_models[@]})) || fail 'No local GGUF files found. Add one to ./models, then run start.sh again.'
@@ -328,7 +330,7 @@ select_model() {
   if [[ "${model,,}" == huihui-ai/huihui-deepseek-v4.1-flash-1017-abliterated-gguf* ]]; then
     printf '\n%sThis repository contains Maya patch files that llama.cpp cannot load by themselves.%s\n' "$color_yellow" "$color_reset"
     printf 'Select a standalone GGUF variant from the repository file list.\n'
-    local model_base="${model%%:*}"; select_hf_variant "$model_base"
+    local model_base="${model%%:*}"; select_hf_variant "$model_base" || fail 'Model selection cancelled. No model was changed or started.'
     if [[ -n "$selected_hf_file" ]]; then model="$model_base"
     fi
   fi
@@ -343,9 +345,9 @@ select_model() {
   else printf '%sSelected model: %s%s\nModel files will download during the first server start.\n' "$color_cyan" "$model" "$color_reset"; fi
 }
 select_hf_variant() {
-  local repo="$1" api_file json_file rows_file curl_config selected token line_number
-  command -v curl >/dev/null 2>&1 || { printf 'curl is required to list Hugging Face model files. Enter a quantization suffix manually instead.\n'; return 0; }
-  command -v python3 >/dev/null 2>&1 || { read -r -p 'GGUF file or quantization tag (for example Q4_K_M): ' selected_hf_file; return 0; }
+  local repo="$1" api_file json_file rows_file curl_config selected token line_number selected_variant selected_size selected_parts selected_size_label
+  command -v curl >/dev/null 2>&1 || { printf 'curl is required to list Hugging Face model files.\n'; return 1; }
+  command -v python3 >/dev/null 2>&1 || { printf 'Python 3 is required to read the Hugging Face model list.\n'; return 1; }
   api_file="https://huggingface.co/api/models/${repo}/tree/main?recursive=true&expand=true"
   json_file="$(mktemp)" || fail 'Unable to create a temporary model list file.'
   rows_file="$(mktemp)" || fail 'Unable to create a temporary variant list file.'
@@ -354,44 +356,99 @@ select_hf_variant() {
   token="$(sed -n 's/^[[:space:]]*HF_TOKEN[[:space:]]*=[[:space:]]*//p' .env 2>/dev/null | tail -n 1 | tr -d '\r\"' | sed "s/^'//;s/'$//")"
   if [[ -n "$token" ]]; then printf 'header = "Authorization: Bearer %s"\n' "$token" > "$curl_config"; fi
   printf '\n%sAvailable standalone GGUF variants for %s%s\n' "$color_cyan" "$repo" "$color_reset"
-  if ! curl -fsSL --max-time 30 --config "$curl_config" "$api_file" -o "$json_file"; then rm -f -- "$json_file" "$rows_file" "$curl_config"; printf 'Could not retrieve the Hugging Face file list. You can enter a quantization tag instead.\n'; read -r -p 'Quantization tag (for example Q4_K_M), or press Enter for automatic selection: ' selected; [[ -n "$selected" ]] && model="$repo:$selected"; return 0; fi
+  if ! curl -fsSL --max-time 30 --config "$curl_config" "$api_file" -o "$json_file"; then
+    rm -f -- "$json_file" "$rows_file" "$curl_config"
+    printf 'Could not retrieve the Hugging Face file list.\n'
+    read -r -p 'Enter a quantization tag (for example Q4_K_M), or press Enter to cancel: ' selected
+    [[ -n "$selected" ]] || return 1
+    model="$repo:$selected"; return 0
+  fi
   rm -f -- "$curl_config"; unset token
-  python3 - "$json_file" "$rows_file" <<'PY'
+  if ! python3 - "$repo" "$json_file" "$rows_file" <<'PY'
 import json, sys, re
 try:
-    data=json.load(open(sys.argv[1], encoding='utf-8'))
-    entries={item.get('path',''): (item.get('size',0) or 0) for item in data}
-    rows=[]
-    for p,size in entries.items():
-        low=p.lower()
-        shard=re.search(r'-(\d{5})-of-\d{5}\.gguf$',low)
-        if low.endswith('.gguf') and not low.startswith('maya/') and '/maya/' not in low and 'mmproj' not in low and (not shard or shard.group(1)=='00001'):
-            if shard:
-                stem=p[:-len(shard.group(0))]
-                total=shard.group(0).split('-of-')[-1][:-5]
-                size=sum(value for name,value in entries.items() if re.fullmatch(re.escape(stem)+r'-\d{5}-of-'+total+r'\.gguf',name,re.I))
-            rows.append((p,size))
-    with open(sys.argv[2], 'w', encoding='utf-8') as out:
-        for i,(p,size) in enumerate(rows[:80],1):
-            out.write(p+'\n')
-            amount=f'{size/1024**3:.1f} GB' if size >= 1024**3 else (f'{size/1024**2:.0f} MB' if size else 'size unavailable')
-            print(f'  {i:2}. {p}  ({amount})')
-    if not rows: print('No standalone GGUF model files found in this repository.')
-    elif len(rows)>80: print(f'Showing the first 80 of {len(rows)} files.')
+    repo=sys.argv[1]
+    data=json.load(open(sys.argv[2], encoding='utf-8'))
+    if isinstance(data,dict):
+        raw_paths=data.get('path',[]); raw_sizes=data.get('size',[])
+        raw_paths=raw_paths if isinstance(raw_paths,list) else [raw_paths]
+        raw_sizes=raw_sizes if isinstance(raw_sizes,list) else [raw_sizes]
+        records=[{'path':path,'size':raw_sizes[i] if i<len(raw_sizes) else 0} for i,path in enumerate(raw_paths)]
+    else: records=data
+    entries={}
+    for item in records:
+        if not isinstance(item,dict): continue
+        paths=item.get('path',''); sizes=item.get('size',0)
+        paths=paths if isinstance(paths,list) else [paths]
+        sizes=sizes if isinstance(sizes,list) else [sizes]
+        for i,path in enumerate(paths):
+            try: size=int(sizes[i] if i<len(sizes) else 0)
+            except (TypeError,ValueError): size=0
+            entries[path]=size
+    known=repo.lower()=='huihui-ai/huihui-deepseek-v4.1-flash-1017-abliterated-gguf'
+    grouped={}
+    for path,size in entries.items():
+        low=path.lower()
+        parts=path.split('/')
+        if not low.endswith('.gguf') or 'mmproj' in low: continue
+        if any(part.lower() in ('maya','strata','unsloth') or part.lower().startswith('patch') for part in parts[:-1]): continue
+        if known and (len(parts)<2 or parts[0] not in ('UD-IQ1_M','UD-IQ1_S')): continue
+        shard=re.search(r'-(\d{5})-of-(\d{5})\.gguf$',path,re.I)
+        if shard and shard.group(1)!='00001': continue
+        total=1
+        if shard:
+            total=int(shard.group(2))
+            stem=path[:-len(shard.group(0))]
+            pattern=re.compile(re.escape(stem)+r'-\d{5}-of-'+str(total)+r'\.gguf$',re.I)
+            matches=[(name,value) for name,value in entries.items() if pattern.fullmatch(name)]
+            if len(matches)!=total: continue
+            size=sum(value for _,value in matches)
+            name=parts[0] if known else stem.split('/')[-1]
+        else:
+            name=path.rsplit('/',1)[-1][:-5]
+        grouped[name]=(path,size,total)
+    rows=sorted(grouped.items(), key=lambda item: (0 if item[0]=='UD-IQ1_S' else 1 if item[0]=='UD-IQ1_M' else 2,item[0].lower()))
+    if not rows:
+        print('No complete standalone GGUF model files were found. Patch folders, projector files, and incomplete split models cannot be started directly.')
+        sys.exit(4)
+    with open(sys.argv[3], 'w', encoding='utf-8') as out:
+        for name,(path,size,parts) in rows[:80]: out.write(f'{name}\t{path}\t{size}\t{parts}\n')
+    print('MODEL VARIANTS')
+    print('  Repository: '+repo)
+    print('  Complete models only. Patch files and auxiliary projectors are excluded.')
+    print('')
+    print(f"  {'No.':>3}  {'MODEL VARIANT':<34} {'DOWNLOAD SIZE':>13} {'FILES':>8}")
+    print(f"  {'---':>3}  {'-'*34} {'-'*13} {'-'*8}")
+    for i,(variant,(path,size,parts)) in enumerate(rows[:80],1):
+        name=variant if known else path.rsplit('/',1)[-1][:-5]
+        amount=f'{size/1024**3:.1f} GB' if size >= 1024**3 else (f'{size/1024**2:.0f} MB' if size else 'unknown')
+        count=f'{parts} parts' if parts>1 else '1 file'
+        print(f'  {i:3}. {name:<34.34} {amount:>13} {count:>8}')
+    if known:
+        print('')
+        print('  This repository has one model family with quantization choices, not different parameter counts.')
+        print('  UD-IQ1_S is smaller; UD-IQ1_M is larger. Both require hundreds of GB of disk space.')
+        print('  Choose a different repository in the previous menu for a different model size. Patch variants need manual steps.')
+    print('')
 except Exception as e:
-    print(f'ERROR\t{e}')
+    print(f'Could not read the Hugging Face file list: {e}')
+    sys.exit(5)
 PY
+  then rm -f -- "$json_file" "$rows_file"; return 1; fi
   rm -f -- "$json_file"
-  printf 'Maya patch folder entries are intentionally hidden: they are patches, not standalone loadable models. Split GGUFs list only their first shard.\n'
-  read -r -p 'Enter the file number, a quantization tag, or press Enter for llama.cpp auto-selection: ' selected
-  if [[ -z "$selected" ]]; then rm -f -- "$rows_file"; return 0; fi
+  printf 'Split models are listed once with their combined size.\n'
+  printf '  0. Cancel and return to model setup\n'
+  read -r -p 'Choose a model number, enter another quantization tag, or enter 0 to cancel: ' selected
+  if [[ -z "$selected" || "$selected" == 0 ]]; then rm -f -- "$rows_file"; return 1; fi
   if [[ "$selected" =~ ^[0-9]+$ ]]; then
     line_number="$selected"
-    selected_hf_file="$(sed -n "${line_number}p" "$rows_file")"
+    IFS=$'\t' read -r selected_variant selected_hf_file selected_size selected_parts < <(sed -n "${line_number}p" "$rows_file")
     rm -f -- "$rows_file"
-    [[ -n "$selected_hf_file" ]] || { printf 'That file selection was invalid.\n'; return 0; }
+    [[ -n "$selected_hf_file" ]] || { printf 'That file selection was invalid; no model was selected.\n'; return 1; }
     model="$repo"
-    printf 'Selected GGUF file: %s\n' "$selected_hf_file"
+    if (( selected_size >= 1073741824 )); then selected_size_label="$(awk -v b="$selected_size" 'BEGIN {printf "%.1f GB", b/1073741824}')"
+    else selected_size_label="$(awk -v b="$selected_size" 'BEGIN {printf "%.0f MB", b/1048576}')"; fi
+    printf 'Selected model: %s; %s total across %s file(s).\n' "$selected_variant" "$selected_size_label" "$selected_parts"
   else
     rm -f -- "$rows_file"
     model="$repo:$selected"

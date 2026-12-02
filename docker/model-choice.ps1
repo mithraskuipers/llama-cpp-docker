@@ -57,57 +57,110 @@ function Save-HfFile([string]$File) {
 }
 
 function Select-HfVariant([string]$Repo) {
-    function Convert-ApiSize($Value) {
-        foreach ($candidate in $Value) {
-            $parsed = [long]0
-            if ([long]::TryParse([string]$candidate, [ref]$parsed)) { return $parsed }
-        }
-        return [long]0
-    }
     $headers = @{}
     $tokenLine = Get-Content -LiteralPath $envPath -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*HF_TOKEN\s*=' } | Select-Object -Last 1
     if ($tokenLine -match '^\s*HF_TOKEN\s*=\s*(.+)$') { $headers.Authorization = "Bearer $($matches[1].Trim().Trim('"').Trim("'"))" }
     $uri = "https://huggingface.co/api/models/$Repo/tree/main?recursive=true&expand=true"
-    try { $files = @(Invoke-RestMethod -Uri $uri -Headers $headers -TimeoutSec 30 -ErrorAction Stop) }
+    try {
+        $response = Invoke-WebRequest -UseBasicParsing -Uri $uri -Headers $headers -TimeoutSec 30 -ErrorAction Stop
+        $tree = ConvertFrom-Json -InputObject $response.Content
+    }
     catch {
-        Write-Host 'Could not retrieve the Hugging Face file list. Enter a quantization tag or press Enter for automatic selection.' -ForegroundColor Yellow
-        return (Read-Host 'Quantization tag (for example Q4_K_M)').Trim()
-    }
-    $ggufFiles = @($files | Where-Object { $_.path -match '\.gguf$' -and $_.path -notmatch '(^|/)Maya(/|$)|mmproj' })
-    $variants = @()
-    foreach ($file in $ggufFiles) {
-        $path = [string]$file.path
-        if ($path -match '^(.*)-(\d{5})-of-(\d{5})(\.gguf)$') {
-            if ($matches[2] -ne '00001') { continue }
-            $prefix = [regex]::Escape($matches[1]); $total = $matches[3]
-            $pattern = "^$prefix-\d{5}-of-$total\.gguf$"
-            $totalSize = [long]0
-            foreach ($part in $ggufFiles) { if ([string]$part.path -match $pattern) { $totalSize += Convert-ApiSize $part.size } }
-            $variants += [pscustomobject]@{ path=$path; size=$totalSize }
-        } else { $variants += [pscustomobject]@{ path=$path; size=(Convert-ApiSize $file.size) } }
-    }
-    $variants = @($variants | Sort-Object path)
-    if ($variants.Count -eq 0) {
-        Write-Host 'No standalone GGUF model files were found. This repository may contain only patch files or files llama.cpp cannot load directly.' -ForegroundColor Red
-        if ($Repo -match '^huihui-ai/Huihui-DeepSeek-V4\.1-Flash-1017-abliterated-GGUF$') {
-            Write-Host 'Its Maya directory contains patch files. The repository instructions say these cannot be loaded directly.' -ForegroundColor Yellow
-        }
+        Write-Host 'Could not retrieve the Hugging Face file list. Enter a quantization tag, or cancel and try again later.' -ForegroundColor Yellow
+        $tag = (Read-Host 'Quantization tag (for example Q4_K_M), or Enter to cancel').Trim()
+        if ($tag) { return ':' + $tag.TrimStart(':') }
         return $null
     }
-    Write-Host "`nStandalone GGUF variants in $Repo" -ForegroundColor Cyan
+
+    # Windows PowerShell can expose a JSON object's repeated properties as arrays.
+    # Normalize each path/size pair before filtering so the whole tree is never
+    # accidentally displayed as one long model name.
+    $files = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($entry in @($tree)) {
+        $paths = @($entry.path)
+        $sizes = @($entry.size)
+        for ($i = 0; $i -lt $paths.Count; $i++) {
+            $path = [string]$paths[$i]
+            if ([string]::IsNullOrWhiteSpace($path)) { continue }
+            $size = [long]0
+            $sizeIndex = if ($sizes.Count -eq $paths.Count) { $i } else { 0 }
+            if ($sizes.Count -gt 0) { [void][long]::TryParse([string]$sizes[$sizeIndex], [ref]$size) }
+            $files.Add([pscustomobject]@{ Path=$path; Size=$size })
+        }
+    }
+    $isDeepseekRepo = $Repo -match '^huihui-ai/Huihui-DeepSeek-V4\.1-Flash-1017-abliterated-GGUF$'
+    $ggufFiles = @($files | Where-Object {
+        $parts = $_.Path -split '/'
+        $_.Path -match '\.gguf$' -and $_.Path -notmatch 'mmproj' -and
+        -not ($parts | Where-Object { $_ -match '^(?i:Maya|Strata|unsloth|patch.*)$' }) -and
+        (-not $isDeepseekRepo -or ($parts.Count -gt 1 -and $parts[0] -match '^UD-IQ1_[MS]$'))
+    })
+
+    $variantsByName = @{}
+    foreach ($file in $ggufFiles) {
+        $path = [string]$file.Path
+        $leaf = [IO.Path]::GetFileName($path)
+        $variantName = [IO.Path]::GetFileNameWithoutExtension($leaf)
+        if ($path -match '^(.*)-(\d{5})-of-(\d{5})\.gguf$') {
+            if ($matches[2] -ne '00001') { continue }
+            $base = $matches[1]; $totalParts = [int]$matches[3]
+            $variantName = if ($isDeepseekRepo) { ($path -split '/')[0] } else { [IO.Path]::GetFileName($base) }
+            $totalSize = [long]0
+            $partCount = 0
+            foreach ($part in $ggufFiles) {
+                if ([string]$part.Path -match (('^{0}-\d{{5}}-of-{1}\.gguf$' -f [regex]::Escape($base),$totalParts))) {
+                    $totalSize += [long]$part.Size
+                    $partCount++
+                }
+            }
+            if ($partCount -ne $totalParts) {
+                Write-Host "Skipping incomplete split model $variantName ($partCount of $totalParts files found)." -ForegroundColor Yellow
+                continue
+            }
+        } else { $totalSize = [long]$file.Size; $partCount = 1 }
+        $variantsByName[$variantName] = [pscustomobject]@{ Name=$variantName; Path=$path; Size=$totalSize; Parts=$partCount }
+    }
+    if ($isDeepseekRepo) {
+        $variants = @()
+        foreach ($variantName in @('UD-IQ1_S','UD-IQ1_M')) {
+            if ($variantsByName.ContainsKey($variantName)) { $variants += $variantsByName[$variantName] }
+        }
+    } else { $variants = @($variantsByName.Values | Sort-Object Name) }
+    if ($variants.Count -eq 0) {
+        Write-Host 'No complete, standalone GGUF models were found in this repository.' -ForegroundColor Red
+        Write-Host 'Patch folders, projector files, and incomplete split models are excluded because they cannot be started as a model on their own.' -ForegroundColor Yellow
+        return $null
+    }
+    Write-Host "`nMODEL VARIANTS" -ForegroundColor Cyan
+    Write-Host "Repository: $Repo" -ForegroundColor DarkGray
+    Write-Host 'Complete models only. Patch files and auxiliary projectors are hidden.' -ForegroundColor DarkGray
+    Write-Host ''
+    Write-Host ('  {0,3}  {1,-34} {2,13} {3,8}' -f 'No.','MODEL VARIANT','DOWNLOAD SIZE','FILES') -ForegroundColor Cyan
+    Write-Host ('  {0,3}  {1,-34} {2,13} {3,8}' -f '---','----------------------------------','-------------','-----') -ForegroundColor DarkGray
     $shown = @($variants | Select-Object -First 80)
     for ($i=0; $i -lt $shown.Count; $i++) {
-        $size = if ($shown[$i].size) { if ($shown[$i].size -ge 1GB) { '{0:N1} GB' -f ($shown[$i].size / 1GB) } else { '{0:N0} MB' -f ($shown[$i].size / 1MB) } } else { 'size unavailable' }
-        Write-Host ('  {0,2}. {1}  ({2})' -f ($i+1),$shown[$i].path,$size) -ForegroundColor Green
+        $size = if ($shown[$i].Size -ge 1GB) { '{0:N1} GB' -f ($shown[$i].Size / 1GB) } elseif ($shown[$i].Size -ge 1MB) { '{0:N0} MB' -f ($shown[$i].Size / 1MB) } else { 'unknown' }
+        $parts = if ($shown[$i].Parts -gt 1) { "$($shown[$i].Parts) parts" } else { '1 file' }
+        Write-Host ('  {0,3}. {1,-34} {2,13} {3,8}' -f ($i+1),$shown[$i].Name,$size,$parts) -ForegroundColor Green
     }
-    if ($variants.Count -gt 80) { Write-Host 'Showing first 80 files. Enter a quantization tag to target another variant.' -ForegroundColor DarkGray }
-    Write-Host 'Maya patch files and secondary GGUF shards are hidden. For split models, choose a complete standalone file.' -ForegroundColor DarkGray
-    $answer = Read-Host 'Choose a file number, enter a quantization tag, or press Enter for llama.cpp auto-selection'
-    if ([string]::IsNullOrWhiteSpace($answer)) { return '' }
+    if ($isDeepseekRepo) {
+        Write-Host ''
+        Write-Host 'These are quantization choices for the same model, not different parameter counts.' -ForegroundColor Yellow
+        Write-Host 'UD-IQ1_S is smaller; UD-IQ1_M is larger. Both require hundreds of GB of disk space.' -ForegroundColor Yellow
+        Write-Host 'Choose a different repository for a different model size. Patch variants need separate manual steps and are not listed.' -ForegroundColor Yellow
+    }
+    Write-Host ''
+    Write-Host '  0. Cancel and return to model setup' -ForegroundColor DarkGray
+    $answer = Read-Host 'Choose a model number, enter another quantization tag, or enter 0 to cancel'
+    if ([string]::IsNullOrWhiteSpace($answer) -or $answer -eq '0') { return $null }
     $index = 0
     if ([int]::TryParse($answer,[ref]$index)) {
         if ($index -lt 1 -or $index -gt $shown.Count) { Write-Host 'That file number is not in the list.' -ForegroundColor Red; return $null }
-        return [string]$shown[$index-1].path
+        $selected = $shown[$index-1]
+        $selectedSize = if ($selected.Size -ge 1GB) { '{0:N1} GB' -f ($selected.Size / 1GB) } else { '{0:N0} MB' -f ($selected.Size / 1MB) }
+        $selectedFiles = if ($selected.Parts -gt 1) { "$($selected.Parts) files" } else { '1 file' }
+        Write-Host "Selected: $($selected.Name), $selectedSize total across $selectedFiles." -ForegroundColor Green
+        return [string]$selected.Path
     }
     return ':' + $answer.Trim().TrimStart(':')
 }
@@ -175,17 +228,17 @@ $selectedHfFile = ''
 if ($selectedModel -notmatch '\.gguf$') {
     if ($selectedModel -match '^huihui-ai/Huihui-DeepSeek-V4\.1-Flash-1017-abliterated-GGUF(?::.*)?$') {
         Write-Host ''
-        Write-Host 'This repository has many model variants, and its Maya folder contains patch files that llama.cpp cannot load directly.' -ForegroundColor Yellow
-        Write-Host 'Choose a standalone GGUF below. Model sizes are shown before downloading.' -ForegroundColor Yellow
+        Write-Host 'This repository mixes complete model files with patch data that cannot be loaded directly.' -ForegroundColor Yellow
+        Write-Host 'Choose a complete model below. The table shows total size before any download starts.' -ForegroundColor Yellow
         $repoBase = ($selectedModel -split ':',2)[0]
         $previousTag = if ($selectedModel -match ':([^:]+)$') { $matches[1] } else { '' }
         $variant = Select-HfVariant $repoBase
-        if ($null -eq $variant) { Write-Host 'Model selection cancelled. Choose a different repository.' -ForegroundColor Yellow; exit 2 }
+        if ($null -eq $variant) { Write-Host 'Model selection cancelled. No model was changed or started.' -ForegroundColor Yellow; exit 10 }
         $selectedModel = $repoBase
         if ($variant.StartsWith(':')) { $selectedModel += $variant } elseif ($variant) { $selectedHfFile = $variant } elseif ($previousTag) { $selectedModel += ":$previousTag" }
     } elseif ($choice -eq '2' -and $selectedModel -notmatch ':') {
         $variant = Select-HfVariant $selectedModel
-        if ($null -eq $variant) { exit 2 }
+        if ($null -eq $variant) { Write-Host 'Model selection cancelled. No model was changed or started.' -ForegroundColor Yellow; exit 10 }
         if ($variant.StartsWith(':')) { $selectedModel += $variant } elseif ($variant) { $selectedHfFile = $variant }
     }
 }
