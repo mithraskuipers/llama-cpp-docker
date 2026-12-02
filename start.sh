@@ -624,7 +624,7 @@ print_main_menu() {
   printf '\n%sINSTALLATION%s\n' "$color_cyan" "$color_reset"
   printf '  4. Install or reinstall llama.cpp\n'
   printf '  5. Uninstall llama.cpp images and container (keeps all files under models/)\n'
-  printf '  6. Exit\n'
+  printf '  6. Exit  |  Q. Quit\n'
   printf '\n%sMODELS%s\n' "$color_cyan" "$color_reset"
   printf '  7. Add or switch model (downloads if needed and starts the service)\n'
   printf '\n%sCONFIGURATION%s\n' "$color_cyan" "$color_reset"
@@ -831,18 +831,57 @@ menu_manage_models() {
 }
 menu_configure() {
   [[ -f .env ]] || cp .env.example .env || fail 'Could not create .env.'
-  local current_ctx current_shift new_ctx answer
+  local current_ctx current_shift new_ctx answer ram_gib gpu_lines gpu_free_mib backend recommendation=4096 resource_basis preset_choice gpu_line
   current_ctx="$(sed -n 's/^[[:space:]]*LLAMA_CTX[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d '[:space:]')"
   current_shift="$(sed -n 's/^[[:space:]]*LLAMA_CONTEXT_SHIFT[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d '[:space:]')"
   [[ "$current_ctx" =~ ^[0-9]+$ ]] || current_ctx=8192
   [[ "$current_shift" =~ ^([Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|1|[Oo][Nn])$ ]] && current_shift=true || current_shift=false
   printf '\n%sLLAMA.CPP CONFIGURATION%s\n' "$color_cyan" "$color_reset"
-  printf 'Context window: %s tokens. Larger values use more system and GPU memory, and the model may impose a lower maximum.\n' "$current_ctx"
+  ram_gib="$(awk '/MemTotal:/ {printf "%d", ($2 / 1024 / 1024 + 0.5)}' /proc/meminfo 2>/dev/null || true)"
+  [[ "$ram_gib" =~ ^[0-9]+$ ]] || ram_gib=0
+  gpu_lines=''; gpu_free_mib=0
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    gpu_lines="$(nvidia-smi --query-gpu=name,memory.total,memory.free --format=csv,noheader,nounits 2>/dev/null || true)"
+    gpu_free_mib="$(printf '%s\n' "$gpu_lines" | awk -F, 'NF >= 3 {gsub(/[[:space:]]/,"",$3); if ($3+0 > max) max=$3+0} END {print max+0}')"
+  fi
+  backend="$(cat .backend 2>/dev/null || true)"
+  if [[ "$backend" == cuda* && -n "$gpu_lines" && "$gpu_free_mib" =~ ^[0-9]+$ ]]; then
+    resource_basis="free NVIDIA GPU memory ($(awk -v n="$gpu_free_mib" 'BEGIN {printf "%.1f", n/1024}') GiB)"
+    if (( gpu_free_mib >= 24576 )); then recommendation=32768
+    elif (( gpu_free_mib >= 12288 )); then recommendation=16384
+    elif (( gpu_free_mib >= 8192 )); then recommendation=8192; fi
+  else
+    resource_basis="system RAM (${ram_gib} GiB)"
+    if (( ram_gib >= 96 )); then recommendation=32768
+    elif (( ram_gib >= 48 )); then recommendation=16384
+    elif (( ram_gib >= 24 )); then recommendation=8192; fi
+  fi
+  printf 'Current context: %s tokens | System memory: %s GiB\n' "$current_ctx" "$ram_gib"
+  if [[ -n "$gpu_lines" ]]; then while IFS= read -r gpu_line; do [[ -n "$gpu_line" ]] && printf 'NVIDIA GPU: %s\n' "$gpu_line"; done <<< "$gpu_lines"
+  else printf 'NVIDIA GPU memory: not detected; recommendation uses system RAM.\n'; fi
+  printf '%sSuggested for this setup: %s tokens, based on %s.%s\n' "$color_green" "$recommendation" "$resource_basis" "$color_reset"
+  printf '%sThis is a conservative estimate. The selected model, GPU offload, and other running apps affect the real limit.%s\n' "$color_yellow" "$color_reset"
+  local preset_values=(4096 8192 16384 32768 65536) preset_labels=('Low memory / short prompts' 'Balanced' 'Longer prompts (more memory)' 'Long context (high memory use)' 'Very long context (may exceed machine or model)') i marker
+  printf '\nChoose a context preset:\n'
+  for i in "${!preset_values[@]}"; do
+    marker=''
+    [[ "${preset_values[$i]}" == "$recommendation" ]] && marker=' [suggested]'
+    [[ "${preset_values[$i]}" == "$current_ctx" ]] && marker+=' [current]'
+    printf '  %d. %6s tokens  %s%s\n' "$((i+1))" "${preset_values[$i]}" "${preset_labels[$i]}" "$marker"
+  done
+  printf '  6. Enter a custom value\n\n'
   while true; do
-    read -r -p "New context size in tokens (512 to 1048576, Enter keeps $current_ctx): " new_ctx
-    new_ctx="${new_ctx:-$current_ctx}"
-    [[ "$new_ctx" =~ ^[0-9]+$ ]] && (( new_ctx >= 512 && new_ctx <= 1048576 )) && break
-    printf '%sEnter a whole number between 512 and 1048576.%s\n' "$color_yellow" "$color_reset"
+    read -r -p 'Choose [1-6]: ' preset_choice
+    if [[ "$preset_choice" =~ ^[1-5]$ ]]; then new_ctx="${preset_values[$((preset_choice-1))]}"; break
+    elif [[ "$preset_choice" == 6 ]]; then
+      while true; do
+        read -r -p 'Custom context size (512 to 1048576 tokens): ' new_ctx
+        [[ "$new_ctx" =~ ^[0-9]+$ ]] && (( new_ctx >= 512 && new_ctx <= 1048576 )) && break
+        printf '%sEnter a whole number between 512 and 1048576.%s\n' "$color_yellow" "$color_reset"
+      done
+      break
+    fi
+    printf '%sChoose a number from 1 to 6.%s\n' "$color_yellow" "$color_reset"
   done
   printf '\nContext shifting can discard older tokens during generation to make room for more output.\n'
   printf '%sIt does not enlarge the context or preserve discarded text. Oversized OpenCode chat history may still be rejected; use OpenCode compaction for long conversations.%s\n' "$color_yellow" "$color_reset"
@@ -888,8 +927,9 @@ run_main_menu() {
     fi
     print_main_menu
     printf '\n'
-    if ! read -r -p 'Choose [1-10]: ' choice; then echo 'No changes made.'; exit 0; fi
+    if ! read -r -p 'Choose [1-10, Q to quit]: ' choice; then echo 'No changes made.'; exit 0; fi
     case "$choice" in
+      q|Q) echo 'Goodbye.'; exit 0 ;;
       1) menu_start_service ;;
       2) menu_stop_service ;;
       3)
@@ -902,7 +942,7 @@ run_main_menu() {
       8) menu_configure ;;
       9) menu_model_cache ;;
       10) menu_hf_token ;;
-      *) echo 'Choose a number from 1 to 10.' >&2 ;;
+      *) echo 'Choose a number from 1 to 10, or Q to quit.' >&2 ;;
     esac
     printf '\n'
   done

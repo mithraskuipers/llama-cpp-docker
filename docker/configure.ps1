@@ -30,16 +30,75 @@ function Set-Setting {
 }
 
 $currentContext = Get-Setting 'LLAMA_CTX' '8192'
+$gpuRows = @()
+$nvidiaCommand = Get-Command nvidia-smi -ErrorAction SilentlyContinue
+$gpuQuery = @()
+if ($nvidiaCommand) { $gpuQuery = @(& $nvidiaCommand.Source --query-gpu=name,memory.total,memory.free --format=csv,noheader,nounits 2>$null) }
+if ($nvidiaCommand -and $LASTEXITCODE -eq 0) {
+    foreach ($row in $gpuQuery) {
+        if ([string]$row -match '^\s*(.*?),\s*(\d+)\s*,\s*(\d+)\s*$') {
+            $gpuRows += [pscustomobject]@{ Name = $matches[1].Trim(); Total = [int]$matches[2]; Free = [int]$matches[3] }
+        }
+    }
+}
+$systemRamGiB = 0
+try { $systemRamGiB = [math]::Round((Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).TotalVisibleMemorySize / 1MB, 0) } catch {
+    try { $systemRamGiB = [math]::Round((Get-WmiObject Win32_OperatingSystem -ErrorAction Stop).TotalVisibleMemorySize / 1MB, 0) } catch { }
+}
+$backendPath = Join-Path (Get-Location) '.backend'
+$isCuda = (Test-Path -LiteralPath $backendPath) -and ((Get-Content -LiteralPath $backendPath -TotalCount 1) -match '^cuda')
+$recommendation = 4096
+$resourceBasis = "system RAM ($systemRamGiB GiB)"
+if ($isCuda -and $gpuRows.Count -gt 0) {
+    $gpuMemoryMiB = ($gpuRows | Measure-Object -Property Free -Maximum).Maximum
+    $resourceBasis = "free NVIDIA GPU memory ($([math]::Round($gpuMemoryMiB / 1024, 1)) GiB)"
+    if ($gpuMemoryMiB -ge 24576) { $recommendation = 32768 }
+    elseif ($gpuMemoryMiB -ge 12288) { $recommendation = 16384 }
+    elseif ($gpuMemoryMiB -ge 8192) { $recommendation = 8192 }
+} else {
+    if ($systemRamGiB -ge 96) { $recommendation = 32768 }
+    elseif ($systemRamGiB -ge 48) { $recommendation = 16384 }
+    elseif ($systemRamGiB -ge 24) { $recommendation = 8192 }
+}
 Write-Host ''
 Write-Host 'LLAMA.CPP CONFIGURATION' -ForegroundColor Cyan
 Write-Host 'Context window size is measured in tokens. Larger values use more system and GPU memory, and the model may impose a lower maximum.' -ForegroundColor Yellow
 Write-Host "Current context window: $currentContext tokens" -ForegroundColor Cyan
+Write-Host "System memory: $systemRamGiB GiB" -ForegroundColor DarkGray
+if ($gpuRows.Count -gt 0) {
+    foreach ($gpu in $gpuRows) { Write-Host ("NVIDIA GPU: {0} | {1:N1} GiB total, {2:N1} GiB currently free" -f $gpu.Name,($gpu.Total / 1024),($gpu.Free / 1024)) -ForegroundColor DarkGray }
+} else { Write-Host 'NVIDIA GPU memory: not detected; recommendation uses system RAM.' -ForegroundColor DarkGray }
+Write-Host "Suggested for this setup: $recommendation tokens, based on $resourceBasis. This is a conservative estimate; the selected model, GPU offload, and other running apps affect the real limit." -ForegroundColor Green
+Write-Host ''
+Write-Host 'Choose a context preset:' -ForegroundColor Cyan
+$presets = @(4096,8192,16384,32768,65536)
+for ($index = 0; $index -lt $presets.Count; $index++) {
+    $value = $presets[$index]
+    $label = switch ($value) {
+        4096 { 'Low memory / short prompts' }
+        8192 { 'Balanced' }
+        16384 { 'Longer prompts (use more memory)' }
+        32768 { 'Long context (high memory use)' }
+        65536 { 'Very long context (may exceed this machine or model)' }
+    }
+    $marker = if ([string]$value -eq [string]$recommendation) { '  (suggested)' } else { '' }
+    if ([string]$value -eq [string]$currentContext) { $marker += '  (current)' }
+    Write-Host ("  {0}. {1,6} tokens  {2}{3}" -f ($index + 1),$value,$label,$marker)
+}
+Write-Host '  6. Enter a custom value' -ForegroundColor Gray
 while ($true) {
-    $newContext = Read-Host "New context size in tokens (Enter keeps $currentContext)"
-    if ([string]::IsNullOrWhiteSpace($newContext)) { $newContext = $currentContext }
-    $parsedContext = 0
-    if ([int]::TryParse($newContext, [ref]$parsedContext) -and $parsedContext -ge 512 -and $parsedContext -le 1048576) { break }
-    Write-Host 'Enter a whole number between 512 and 1048576.' -ForegroundColor Yellow
+    $presetChoice = Read-Host 'Choose [1-6]'
+    if ($presetChoice -match '^[1-5]$') { $parsedContext = $presets[[int]$presetChoice - 1]; break }
+    if ($presetChoice -eq '6') {
+        while ($true) {
+            $newContext = Read-Host 'Custom context size in tokens (512 to 1048576)'
+            $parsedContext = 0
+            if ([int]::TryParse($newContext, [ref]$parsedContext) -and $parsedContext -ge 512 -and $parsedContext -le 1048576) { break }
+            Write-Host 'Enter a whole number between 512 and 1048576.' -ForegroundColor Yellow
+        }
+        break
+    }
+    Write-Host 'Choose a number from 1 to 6.' -ForegroundColor Yellow
 }
 
 $currentShift = (Get-Setting 'LLAMA_CONTEXT_SHIFT' 'false') -match '^(?i:true|yes|1|on)$'

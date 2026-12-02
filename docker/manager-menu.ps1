@@ -70,7 +70,7 @@ Write-Host ''
 Write-Host 'INSTALLATION' -ForegroundColor Cyan
 Write-Host '  4. Install or reinstall llama.cpp'
 Write-Host '  5. Uninstall llama.cpp images and container (keeps all files under models)'
-Write-Host '  6. Exit'
+Write-Host '  6. Exit  |  Q. Quit' -ForegroundColor Gray
 Write-Host ''
 Write-Host 'MODELS' -ForegroundColor Cyan
 Write-Host '  7. Add or switch model (downloads if needed and starts the service)'
@@ -88,18 +88,20 @@ Write-Host '  10. Set or remove Hugging Face token'
 Write-Host ''
 
 while ($true) {
-    $selection = Read-Host 'Choose [1-10]'
+    $selection = Read-Host 'Choose [1-10, Q to quit]'
     switch ($selection) {
+        { $_ -match '^(?i:q)$' } { exit 26 }
         '1' { exit 21 }
         '2' { exit 22 }
         '3' { exit 23 }
         '4' { exit 24 }
         '5' { exit 25 }
         '6' { exit 26 }
+        '6' { exit 26 }
         '7' { exit 27 }
         '8' { exit 28 }
         '9' { exit 29 }
         '10' { exit 30 }
-        default { Write-Host 'Enter a number from 1 to 10.' -ForegroundColor Yellow }
+        default { Write-Host 'Enter a number from 1 to 10, or Q to quit.' -ForegroundColor Yellow }
     }
 }
