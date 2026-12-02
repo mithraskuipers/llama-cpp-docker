@@ -202,12 +202,15 @@ class Manager:
             if health == "unhealthy":
                 return "RUNNING (health check failed)", "red"
             return "RUNNING", "green"
-        if status in ("exited", "dead", "created"):
+        if status == "created":
+            return "NOT STARTED", "gray"
+        if status == "exited":
             exit_code = state.get("ExitCode")
-            detail = f", last exit code {exit_code}" if exit_code is not None else ""
-            if health not in ("not available", "none"):
-                detail += f", last health check {health}"
-            return f"STOPPED{detail}", "yellow"
+            if exit_code in (None, 0):
+                return "STOPPED", "gray"
+            return "FAILED", "yellow"
+        if status == "dead":
+            return "FAILED", "red"
         return status.upper(), "yellow"
 
     def explain_container_failure(self, output: str) -> None:
@@ -272,12 +275,23 @@ class Manager:
         env = self.env()
         state = (container or {}).get("State", {})
         health = (state.get("Health") or {}).get("Status", "not available")
+        service_status, _ = self.container_status(state) if container else ("NOT INSTALLED", "gray")
+        if not container:
+            service_details = "Install image to create the service"
+        elif (state.get("Status") or "").lower() == "running":
+            service_details = f"health: {health}"
+        elif service_status in ("STOPPED", "NOT STARTED"):
+            service_details = "Ready to start"
+        elif state.get("ExitCode") not in (None, 0):
+            service_details = f"last exit code: {state.get('ExitCode')}"
+        else:
+            service_details = "Review service output for details"
         rows = [
             ("Docker Engine", "RUNNING", "daemon connection"),
             ("Docker Compose v2", "AVAILABLE", "Compose plugin"),
             ("NVIDIA GPU", "DETECTED" if gpus else "NOT DETECTED", "; ".join(f"{g['name']} (driver {g['driver']})" for g in gpus) or "CPU mode remains available"),
             ("Docker GPU access", gpu_access.upper(), "CUDA test container"),
-            ("llama.cpp service", str(state.get("Status", "NOT INSTALLED")).upper(), f"health: {health}"),
+            ("llama.cpp service", service_status, service_details),
             ("Backend selected", profile, "GPU passthrough available" if gpu_access == "available" else "CPU fallback or selected"),
             ("Source image", "INSTALLED" if self.image_for(profile, "source") in images else "NOT INSTALLED", self.image_for(profile, "source")),
             ("Prebuilt image", "INSTALLED" if self.image_for(profile, "prebuilt") in images else "NOT INSTALLED", self.image_for(profile, "prebuilt")),
@@ -292,7 +306,7 @@ class Manager:
         self.say("| Check                | Status         | Details                                          |")
         self.say("+----------------------+----------------+--------------------------------------------------+")
         for label, status, details in rows:
-            color = "green" if status in ("RUNNING", "AVAILABLE", "DETECTED", "INSTALLED") else "yellow" if status in ("STARTING", "NOT INSTALLED") else "red"
+            color = "green" if status in ("RUNNING", "AVAILABLE", "DETECTED", "INSTALLED") else "gray" if status in ("STOPPED", "NOT STARTED") else "yellow" if status in ("STARTING", "NOT INSTALLED") or status.startswith("FAILED") else "red"
             colored_status = self.paint(status, color) + (" " * max(0, 16 - len(status)))
             self.say(f"| {label:<20} | {colored_status} | {details[:48]:<48} |")
         self.say("+----------------------+----------------+--------------------------------------------------+\n")
@@ -806,16 +820,20 @@ class Manager:
             port = self.container_port(container)
             status, color = self.container_status(state)
             self.say(f"Service: {status}", color)
-            if port:
+            if port and state.get("Running"):
                 self.say(f"Address: http://localhost:{port}\nAPI: http://localhost:{port}/v1\nModel list: http://localhost:{port}/v1/models")
                 self.say("WSL NAT clients may need the Windows host IP; mirrored networking can use localhost.")
             elif (state.get("Status") or "").lower() == "running":
                 self.say("No host port is published for container port 8080.", "red")
             else:
                 configured_port = self.configured_container_port(container)
-                self.say(f"Configured host port: {configured_port} (inactive while the service is stopped).", "gray")
-                self.say("Choose 1 to start the installed service. Choose 3 to restart it.", "cyan")
-                if state.get("ExitCode") not in (None, 0):
+                if state.get("ExitCode") in (None, 0) and (state.get("Status") or "").lower() != "dead":
+                    self.say(f"Address when started: http://localhost:{configured_port}", "gray")
+                    self.say("Choose 1 to start the service.", "cyan")
+                else:
+                    self.say(f"Configured host port: {configured_port}", "gray")
+                    self.say("Choose 1 to retry startup or 4 to review the last container output.", "cyan")
+                if state.get("ExitCode") not in (None, 0) or (state.get("Status") or "").lower() == "dead":
                     self.say("Last container output:", "yellow")
                     logs = self.docker("logs", "--tail=25", "llama-cpp").stdout.strip()
                     if logs:
@@ -1169,19 +1187,20 @@ class Manager:
                     service += f" on host port {port}" if port else " - no host port is published"
                     if not port:
                         service_color = "red"
-                else:
-                    configured_port = self.configured_container_port(container)
-                    service += f"; configured host port {configured_port} is inactive"
                 self.say(f"Service: {service}", service_color)
-                if (state.get("Status") or "").lower() in ("exited", "dead") and state.get("ExitCode") not in (None, 0):
+                if ((state.get("Status") or "").lower() in ("exited", "dead") and state.get("ExitCode") not in (None, 0)) or (state.get("Status") or "").lower() == "dead":
+                    if state.get("ExitCode") not in (None, 0):
+                        self.say(f"Last start failed with exit code {state.get('ExitCode')}.", "yellow")
                     logs = self.docker("logs", "--tail=80", "llama-cpp").stdout
                     self.say(self.container_failure_hint(logs), "yellow")
                     self.say("Choose 1 to retry startup or 4 to review the last container output.", "cyan")
+                elif (state.get("Status") or "").lower() in ("exited", "created"):
+                    self.say("Choose 1 to start the service.", "gray")
                 self.say(f"Image: {container.get('Config', {}).get('Image', 'unknown')}", "gray")
             elif self.installed_images():
-                self.say("Service: STOPPED. Choose Start service to start the installed container.", "yellow")
+                self.say("Service: NOT RUNNING. Choose 1 to start it from the installed image.", "gray")
             else:
-                self.say("Service: NOT INSTALLED. Choose Install or reinstall to set it up.", "yellow")
+                self.say("Service: NOT INSTALLED. Choose 5 to install llama.cpp.", "gray")
             env = self.env()
             self.say(f"Installed images: {', '.join(self.installed_images()) or 'none'}")
             gpus, _ = self.nvidia(check_docker=False)
