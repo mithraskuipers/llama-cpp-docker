@@ -136,12 +136,20 @@ function Install-WindowsPlugin([string]$BaseURL, [int]$Context, [bool]$RouterMod
 
 function Invoke-Wsl([string]$Command, [string]$Distro = '') {
     # Transport arbitrary shell scripts as base64 so PowerShell, wsl.exe, and
-    # bash do not reinterpret quotes, parentheses, or newlines in the payload.
+    # the distro shell do not reinterpret quotes, parentheses, or newlines.
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Command))
-    $wrapper = "printf %s $encoded | base64 -d | bash"
-    if ($Distro) { $output = @(& $script:wslCommand.Source --distribution $Distro --exec bash -lc $wrapper 2>$null) }
-    else { $output = @(& $script:wslCommand.Source --exec bash -lc $wrapper 2>$null) }
-    return [pscustomobject]@{ Output = ($output -join [Environment]::NewLine); ExitCode = $LASTEXITCODE }
+    $wrapper = "printf %s $encoded | base64 -d | sh"
+    $previousPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        if ($Distro) { $output = @(& $script:wslCommand.Source --distribution $Distro --exec sh -c $wrapper 2>&1) }
+        else { $output = @(& $script:wslCommand.Source --exec sh -c $wrapper 2>&1) }
+        $exitCode = $LASTEXITCODE
+    } catch {
+        $output = @($_.Exception.Message)
+        $exitCode = 1
+    } finally { $ErrorActionPreference = $previousPreference }
+    return [pscustomobject]@{ Output = ($output -join [Environment]::NewLine); ExitCode = $exitCode }
 }
 
 function Install-WslPlugin([string]$BaseURL, [int]$Context, [bool]$RouterMode, [string]$Distro) {
@@ -171,8 +179,13 @@ $script:wslCommand = Get-Command wsl.exe -ErrorAction SilentlyContinue
 $wslProfiles = @()
 $wslDefaultDistro = ''
 if ($script:wslCommand) {
-    $verboseList = @(& $script:wslCommand.Source --list --verbose 2>$null) -join "`n"
-    $listOutput = @(& $script:wslCommand.Source --list --quiet 2>$null)
+    $previousPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $verboseList = @(& $script:wslCommand.Source --list --verbose 2>&1) -join "`n"
+        $listOutput = @(& $script:wslCommand.Source --list --quiet 2>$null)
+    } catch { $verboseList = ''; $listOutput = @() }
+    finally { $ErrorActionPreference = $previousPreference }
     foreach ($rawDistro in $listOutput) {
         $distro = ([string]$rawDistro -replace "`0", '').Trim().TrimStart('*').Trim()
         if (-not $distro) { continue }
