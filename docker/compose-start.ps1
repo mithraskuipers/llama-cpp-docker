@@ -1,6 +1,7 @@
 param(
     [ValidateSet('cpu', 'cuda')][string]$Profile = 'cpu',
-    [ValidateSet('source', 'prebuilt')][string]$ImageMode = 'source'
+    [ValidateSet('source', 'prebuilt')][string]$ImageMode = 'source',
+    [switch]$StartInstalled
 )
 
 $composeFiles = @('docker/docker-compose.yml')
@@ -9,7 +10,8 @@ if ($ImageMode -eq 'prebuilt' -and $Profile -eq 'cpu') { $composeFiles += 'docke
 if ($ImageMode -eq 'prebuilt' -and $Profile -eq 'cuda') { $composeFiles += 'docker/docker-compose.prebuilt.cuda.yml' }
 $composeArgs = @('compose')
 foreach ($file in $composeFiles) { $composeArgs += @('-f', $file) }
-$composeArgs += @('up', '-d', '--build', '--force-recreate')
+if ($StartInstalled) { $composeArgs += @('up', '-d', '--no-build', '--force-recreate') }
+else { $composeArgs += @('up', '-d', '--build', '--force-recreate') }
 
 $portFromEnvironment = -not [string]::IsNullOrWhiteSpace($env:LLAMA_PORT)
 $portText = $env:LLAMA_PORT
@@ -71,8 +73,13 @@ for ($attempt = 0; $attempt -lt 25; $attempt++) {
     $env:LLAMA_PORT = [string]$port
     if ($port -eq $startingPort) { Write-Host "Starting llama.cpp on host port $port..." }
     else { Write-Host "Trying host port $port..." -ForegroundColor Cyan }
-    if (Test-Path -LiteralPath $tempLog) { Remove-Item -LiteralPath $tempLog -Force }
-    & docker @composeArgs 2>&1 | Tee-Object -FilePath $tempLog
+    [System.IO.File]::WriteAllText($tempLog, '')
+    & docker @composeArgs 2>&1 | ForEach-Object {
+        if ($_ -is [System.Management.Automation.ErrorRecord]) { $line = $_.Exception.Message }
+        else { $line = [string]$_ }
+        [Console]::Out.WriteLine($line)
+        [System.IO.File]::AppendAllText($tempLog, $line + [Environment]::NewLine)
+    }
     $composeExitCode = $LASTEXITCODE
     if ($composeExitCode -eq 0) {
         if ($port -ne $startingPort) {

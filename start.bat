@@ -11,8 +11,10 @@ set CUDA_DETAILS=GPU container test has not run
 set GPU_NAMES=No NVIDIA GPU detected
 set GPU_DRIVER=
 set STATUS_SHOWN=0
+set HAS_ARGS=0
 :parseArgs
 if "%~1"=="" goto :argsDone
+set HAS_ARGS=1
 if /i "%~1"=="--help" goto :help
 if /i "%~1"=="-h" goto :help
 if /i "%~1"=="--cpu" (set MODE=cpu& shift & goto :parseArgs)
@@ -30,9 +32,11 @@ set "SERVICE_DETAILS=No existing container; an installed image can be started"
 set "SERVICE_PORT="
 set "EXISTING_SERVICE_STATE="
 set "EXISTING_SERVICE_HEALTH="
+set "EXISTING_SERVICE_IMAGE="
 for /f %%S in ('docker inspect --format "{{.State.Status}}" llama-cpp 2^>nul') do set "EXISTING_SERVICE_STATE=%%S"
 if defined EXISTING_SERVICE_STATE (
   for /f %%H in ('docker inspect --format "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}" llama-cpp 2^>nul') do set "EXISTING_SERVICE_HEALTH=%%H"
+  for /f "delims=" %%I in ('docker inspect --format "{{.Config.Image}}" llama-cpp 2^>nul') do set "EXISTING_SERVICE_IMAGE=%%I"
   for /f "tokens=2 delims=:" %%P in ('docker port llama-cpp 8080/tcp 2^>nul') do if not defined SERVICE_PORT set "SERVICE_PORT=%%P"
   if not defined SERVICE_PORT set "SERVICE_PORT=8080"
   if /i "!EXISTING_SERVICE_STATE!"=="running" (
@@ -42,11 +46,29 @@ if defined EXISTING_SERVICE_STATE (
     set "SERVICE_DETAILS=Installed container is stopped; start script can launch it"
   )
 )
-if /i "%MODE%"=="auto" if "%IMAGE_MODE_SELECTED%"=="0" if /i "!EXISTING_SERVICE_STATE!"=="running" if /i not "!EXISTING_SERVICE_HEALTH!"=="unhealthy" (
-  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\startup-progress.ps1" -Existing
-  if errorlevel 1 echo llama.cpp is already running. Open http://localhost:!SERVICE_PORT!.
-  goto :finish
+:mainMenu
+if not "%HAS_ARGS%"=="0" goto :installationFlow
+set "EXISTING_SERVICE_STATE="
+set "EXISTING_SERVICE_HEALTH="
+set "EXISTING_SERVICE_IMAGE="
+set "SERVICE_PORT=8080"
+for /f %%S in ('docker inspect --format "{{.State.Status}}" llama-cpp 2^>nul') do set "EXISTING_SERVICE_STATE=%%S"
+if defined EXISTING_SERVICE_STATE (
+  for /f %%H in ('docker inspect --format "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}" llama-cpp 2^>nul') do set "EXISTING_SERVICE_HEALTH=%%H"
+  for /f "delims=" %%I in ('docker inspect --format "{{.Config.Image}}" llama-cpp 2^>nul') do set "EXISTING_SERVICE_IMAGE=%%I"
+  for /f "tokens=2 delims=:" %%P in ('docker port llama-cpp 8080/tcp 2^>nul') do set "SERVICE_PORT=%%P"
 )
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\manager-menu.ps1"
+set "MENU_ACTION=!ERRORLEVEL!"
+if "!MENU_ACTION!"=="21" goto :menuStart
+if "!MENU_ACTION!"=="22" goto :menuStop
+if "!MENU_ACTION!"=="23" goto :menuStatus
+if "!MENU_ACTION!"=="24" goto :installationFlow
+if "!MENU_ACTION!"=="25" goto :menuUninstall
+if "!MENU_ACTION!"=="26" goto :finish
+echo ERROR: The main menu could not read your selection.
+goto :failed
+:installationFlow
 where nvidia-smi >nul 2>nul
 if not errorlevel 1 (
   set "GPU_NAMES="
@@ -191,7 +213,122 @@ if errorlevel 1 (
   echo Logs: %COMPOSE% logs -f llama
   echo Stop: stop.bat
 )
+if "%HAS_ARGS%"=="0" goto :mainMenu
 goto :finish
+:menuStart
+if /i "!EXISTING_SERVICE_STATE!"=="running" if /i not "!EXISTING_SERVICE_HEALTH!"=="unhealthy" (
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\startup-progress.ps1" -Existing
+  goto :mainMenu
+)
+set "START_BACKEND="
+if exist .backend set /p START_BACKEND=<.backend
+if /i "!START_BACKEND!"=="cuda" set "START_BACKEND=cuda-source"
+if /i "!START_BACKEND!"=="cpu" set "START_BACKEND=cpu-source"
+if /i "!EXISTING_SERVICE_IMAGE!"=="local/llama-cpp:cuda-prebuilt" set "START_BACKEND=cuda-prebuilt"
+if /i "!EXISTING_SERVICE_IMAGE!"=="local/llama-cpp:cpu-prebuilt" set "START_BACKEND=cpu-prebuilt"
+if /i "!EXISTING_SERVICE_IMAGE!"=="local/llama-cpp:cuda" set "START_BACKEND=cuda-source"
+if /i "!EXISTING_SERVICE_IMAGE!"=="local/llama-cpp:cpu" set "START_BACKEND=cpu-source"
+goto :startSavedConfiguration
+:menuStop
+if not defined EXISTING_SERVICE_STATE (
+  echo llama.cpp is not installed yet. Choose Install or reinstall from the main menu.
+  goto :mainMenu
+)
+if /i "!EXISTING_SERVICE_STATE!"=="exited" (
+  echo llama.cpp is already stopped. Its container and installed image are preserved.
+  goto :mainMenu
+)
+if /i "!EXISTING_SERVICE_STATE!"=="created" (
+  echo llama.cpp is already stopped. Its container and installed image are preserved.
+  goto :mainMenu
+)
+docker stop llama-cpp
+if errorlevel 1 (echo ERROR: Could not stop llama.cpp.& goto :failed)
+echo llama.cpp is stopped. Choose 1 in the main menu to start it again.
+goto :mainMenu
+:menuStatus
+if not defined EXISTING_SERVICE_STATE (
+  echo No llama.cpp container is installed. Choose 4 to install it.
+  goto :mainMenu
+)
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\startup-progress.ps1" -Existing
+goto :mainMenu
+:menuUninstall
+echo This removes the llama.cpp container and project images.
+echo Your .env settings, models and cache will be kept.
+choice /C YN /N /M "Uninstall llama.cpp? [Y/N] "
+if errorlevel 2 goto :mainMenu
+docker rm -f llama-cpp >nul 2>nul
+docker image rm -f local/llama-cpp:cpu local/llama-cpp:cuda local/llama-cpp:cpu-prebuilt local/llama-cpp:cuda-prebuilt >nul 2>nul
+if exist .backend del .backend
+if exist .image-mode del .image-mode
+echo llama.cpp container and project images removed. Model files and cache were kept.
+goto :mainMenu
+:startSavedConfiguration
+if not defined EXISTING_SERVICE_STATE if not exist .backend if not exist .image-mode (
+  echo No saved installation configuration was found.
+  echo Choose 4 in the main menu to install or reinstall llama.cpp.
+  goto :mainMenu
+)
+set "START_PROFILE=cpu"
+set "START_IMAGE_MODE=source"
+if /i "!START_BACKEND!"=="cuda-prebuilt" (set "START_PROFILE=cuda"& set "START_IMAGE_MODE=prebuilt")
+if /i "!START_BACKEND!"=="cpu-prebuilt" set "START_IMAGE_MODE=prebuilt"
+if /i "!START_BACKEND!"=="cuda-source" set "START_PROFILE=cuda"
+if not defined EXISTING_SERVICE_STATE (
+  if exist .backend goto :startSavedCompose
+  if exist .image-mode set /p START_IMAGE_MODE=<.image-mode
+  if /i "!START_IMAGE_MODE!"=="prebuilt" (
+    docker image inspect local/llama-cpp:cuda-prebuilt >nul 2>nul && set "START_PROFILE=cuda"
+  ) else (
+    docker image inspect local/llama-cpp:cuda >nul 2>nul && set "START_PROFILE=cuda"
+  )
+)
+:startSavedCompose
+set COMPOSE=docker compose -f docker/docker-compose.yml
+if /i "!START_PROFILE!"=="cuda" set COMPOSE=!COMPOSE! -f docker/docker-compose.cuda.yml
+if /i "!START_IMAGE_MODE!"=="prebuilt" if /i "!START_PROFILE!"=="cpu" set COMPOSE=!COMPOSE! -f docker/docker-compose.prebuilt.yml
+if /i "!START_IMAGE_MODE!"=="prebuilt" if /i "!START_PROFILE!"=="cuda" set COMPOSE=!COMPOSE! -f docker/docker-compose.prebuilt.cuda.yml
+if not defined EXISTING_SERVICE_STATE goto :startNewFromInstalledImage
+if /i "!EXISTING_SERVICE_STATE!"=="running" (
+  docker restart llama-cpp >nul
+) else (
+  docker start llama-cpp >nul 2>"%TEMP%\llama-start-error.txt"
+)
+if errorlevel 1 (
+  echo The saved container could not bind its configured port. Selecting an available port and reusing the installed image...
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\compose-start.ps1" -Profile "!START_PROFILE!" -ImageMode "!START_IMAGE_MODE!" -StartInstalled
+  if errorlevel 1 goto :failed
+)
+goto :menuWaitReady
+:startNewFromInstalledImage
+if not exist .env copy .env.example .env >nul
+if not exist models mkdir models
+if not exist cache\huggingface mkdir cache\huggingface
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\model-choice.ps1"
+set "MODEL_SETUP_RESULT=!ERRORLEVEL!"
+if "!MODEL_SETUP_RESULT!"=="10" goto :mainMenu
+if not "!MODEL_SETUP_RESULT!"=="0" goto :failed
+set "LLAMA_MODEL="
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\compose-start.ps1" -Profile "!START_PROFILE!" -ImageMode "!START_IMAGE_MODE!" -StartInstalled
+if errorlevel 1 (
+  echo The installed image could not start the service. Choose Install or reinstall to rebuild the image.
+  goto :failed
+)
+goto :menuWaitReady
+:menuWaitReady
+set "PROFILE=!START_PROFILE!"
+set "IMAGE_MODE=!START_IMAGE_MODE!"
+call :waitForReady
+if errorlevel 1 goto :failed
+set /a WAIT_SECONDS=WAIT_COUNT*2
+set "APP_READY_BACKEND=!PROFILE!"
+set "APP_READY_IMAGE=!IMAGE_MODE!"
+set "APP_READY_PORT=8080"
+for /f "tokens=2 delims=:" %%P in ('docker port llama-cpp 8080/tcp 2^>nul') do set "APP_READY_PORT=%%P"
+set "APP_READY_LOG_COMMAND=docker logs -f llama-cpp"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\startup-progress.ps1" -ElapsedSeconds !WAIT_SECONDS! -Ready
+goto :mainMenu
 :help
 echo Usage: start.bat [--cpu ^| --cuda]
 echo        start.bat [--cpu ^| --cuda] [--prebuilt ^| --source]
@@ -214,6 +351,7 @@ echo No llama.cpp container was started. Run start.bat again when you are ready.
 goto :finish
 :modelDeferred
 set RESULT=0
+if "%HAS_ARGS%"=="0" goto :mainMenu
 goto :finish
 :showDashboard
 set "APP_DOCKER_ENGINE=RUNNING"

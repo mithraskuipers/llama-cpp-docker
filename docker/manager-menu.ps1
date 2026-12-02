@@ -1,0 +1,69 @@
+param()
+
+$container = $null
+$state = 'not installed'
+$health = 'not available'
+$hostPort = ''
+$image = ''
+$inspectText = & docker inspect llama-cpp 2>$null
+if ($LASTEXITCODE -eq 0 -and $inspectText) {
+    $container = (($inspectText -join [Environment]::NewLine) | ConvertFrom-Json)[0]
+    $state = [string]$container.State.Status
+    if ($container.State.Health) { $health = [string]$container.State.Health.Status }
+    $bindings = $container.NetworkSettings.Ports.'8080/tcp'
+    if ($bindings -and $bindings.Count -gt 0) { $hostPort = [string]$bindings[0].HostPort }
+    $image = [string]$container.Config.Image
+}
+
+$installedImages = @()
+foreach ($tag in @('local/llama-cpp:cpu-prebuilt','local/llama-cpp:cuda-prebuilt','local/llama-cpp:cpu','local/llama-cpp:cuda')) {
+    & docker image inspect $tag *> $null
+    if ($LASTEXITCODE -eq 0) { $installedImages += $tag }
+}
+$gpuNames = @(& nvidia-smi --query-gpu=name --format=csv,noheader 2>$null)
+if ($LASTEXITCODE -ne 0) { $gpuNames = @() }
+
+Write-Host ''
+Write-Host 'LLAMA.CPP MANAGER' -ForegroundColor Cyan
+Write-Host '============================================================' -ForegroundColor DarkGray
+if ($state -eq 'running') {
+    $serviceColor = if ($health -eq 'healthy') { [ConsoleColor]::Green } else { [ConsoleColor]::Yellow }
+    Write-Host "Service: RUNNING ($health)" -ForegroundColor $serviceColor
+    if ($hostPort) { Write-Host "Address: http://localhost:$hostPort  |  API: http://localhost:$hostPort/v1" -ForegroundColor Cyan }
+    if ($image) { Write-Host "Image:   $image" -ForegroundColor DarkGray }
+} elseif ($state -eq 'exited' -or $state -eq 'created') {
+    Write-Host 'Service: STOPPED. Choose Start service to start the installed container.' -ForegroundColor Yellow
+    if ($image) { Write-Host "Image:   $image" -ForegroundColor DarkGray }
+    if ($hostPort) { Write-Host "Port:    host $hostPort -> container 8080/tcp" -ForegroundColor DarkGray }
+} else {
+    if ($installedImages.Count -gt 0) { Write-Host 'Service: NOT RUNNING. Choose Start service to create it from an installed image.' -ForegroundColor Yellow }
+    else { Write-Host 'Service: NOT INSTALLED. Choose Install or reinstall to set it up.' -ForegroundColor Yellow }
+}
+if ($installedImages.Count -gt 0) { Write-Host ('Installed images: ' + ($installedImages -join ', ')) -ForegroundColor Green }
+else { Write-Host 'Installed images: none' -ForegroundColor DarkGray }
+if ($gpuNames.Count -gt 0) { Write-Host ('NVIDIA GPU: ' + ($gpuNames -join ', ')) -ForegroundColor Green }
+else { Write-Host 'NVIDIA GPU: not detected (CPU mode remains available)' -ForegroundColor DarkGray }
+
+Write-Host ''
+Write-Host 'SERVICE AND ACCESS' -ForegroundColor Cyan
+Write-Host '  1. Start service / show its address'
+Write-Host '  2. Stop service'
+Write-Host '  3. Show status and connection instructions'
+Write-Host ''
+Write-Host 'INSTALLATION' -ForegroundColor Cyan
+Write-Host '  4. Install or reinstall llama.cpp'
+Write-Host '  5. Uninstall llama.cpp images and container (keeps models and cache)'
+Write-Host '  6. Exit'
+
+while ($true) {
+    $selection = Read-Host 'Choose [1-6]'
+    switch ($selection) {
+        '1' { exit 21 }
+        '2' { exit 22 }
+        '3' { exit 23 }
+        '4' { exit 24 }
+        '5' { exit 25 }
+        '6' { exit 26 }
+        default { Write-Host 'Enter a number from 1 to 6.' -ForegroundColor Yellow }
+    }
+}

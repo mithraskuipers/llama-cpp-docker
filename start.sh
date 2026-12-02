@@ -48,13 +48,14 @@ print_dashboard() {
   printf '+------------------------+------------------+------------------------------------------------------------------------+\n\n'
 }
 wait_for_ready() {
-  local attempt=0 container_id state health recent_logs elapsed
+  local attempt=0 container_id state health recent_logs elapsed target_container="${1:-}"
   printf '\n%s[ STARTING ]%s Docker is ready. Waiting for the model to download and load.\n' "$color_yellow" "$color_reset"
   printf 'The first model download can take a few minutes. Updates appear when there is useful activity.\n'
   while (( attempt < 300 )); do
     state=waiting
     health=starting
-    container_id="$("${compose[@]}" ps -aq llama 2>/dev/null | head -n 1)"
+    if [[ -n "$target_container" ]]; then container_id="$(docker inspect --format='{{.Id}}' "$target_container" 2>/dev/null || true)"
+    else container_id="$("${compose[@]}" ps -aq llama 2>/dev/null | head -n 1)"; fi
     if [[ -n "$container_id" ]]; then
       state="$(docker inspect --format='{{.State.Status}}' "$container_id" 2>/dev/null || true)"
       if [[ "$state" == exited || "$state" == dead ]]; then
@@ -134,7 +135,8 @@ print_ready() {
 print_existing_service() {
   local state="$1" health="$2" port="$3" image="$4" title status_color width=78
   local border title_left title_right
-  if [[ "$health" == healthy ]]; then title='LLAMA.CPP IS ALREADY RUNNING'; status_color="$color_green"
+  if [[ "$state" != running ]]; then title='LLAMA.CPP IS STOPPED'; status_color="$color_yellow"
+  elif [[ "$health" == healthy ]]; then title='LLAMA.CPP IS ALREADY RUNNING'; status_color="$color_green"
   elif [[ "$health" == starting ]]; then title='LLAMA.CPP IS STARTING'; status_color="$color_yellow"
   elif [[ "$health" == unhealthy ]]; then title='LLAMA.CPP NEEDS ATTENTION'; status_color="$color_red"
   else title='LLAMA.CPP IS RUNNING'; status_color="$color_green"; fi
@@ -143,6 +145,15 @@ print_existing_service() {
   printf '\n%s%s%s\n' "$status_color" "$border" "$color_reset"
   printf '%s|%*s%s%*s|%s\n' "$status_color" "$title_left" '' "$title" "$title_right" '' "$color_reset"
   printf '%s%s%s\n' "$status_color" "$border" "$color_reset"
+  if [[ "$state" != running ]]; then
+    box_row 'Service: stopped. The installed container is ready to start.' "$color_yellow"
+    box_row "Container image: $image" "$color_reset"
+    box_row "Configured port: host $port -> container 8080/tcp" "$color_reset"
+    box_row 'Next step: return to the main menu and choose 1. Start service.' "$color_cyan"
+    box_row 'Models and cache are preserved while stopped.' "$color_reset"
+    printf '%s%s%s\n\n' "$status_color" "$border" "$color_reset"
+    return 0
+  fi
   if [[ "$health" == healthy ]]; then box_row 'Status: running and healthy' "$color_green"
   elif [[ "$health" == starting ]]; then box_row 'Status: running; model is still loading' "$color_yellow"
   elif [[ "$health" == unhealthy ]]; then box_row "Status: container is $state; health is $health" "$color_red"
@@ -292,7 +303,7 @@ select_model() {
   else printf '%sSelected model: %s%s\nModel files will download during the first server start.\n' "$color_cyan" "$model" "$color_reset"; fi
 }
 start_compose_with_port() {
-  local port_from_environment=0 port_line starting_port candidate attempt attempt_log compose_status failure_text next_port
+  local operation="${1:-install}" port_from_environment=0 port_line starting_port candidate attempt attempt_log compose_status failure_text next_port
   if [[ -n "${LLAMA_PORT:-}" ]]; then
     starting_port="$LLAMA_PORT"
     port_from_environment=1
@@ -316,7 +327,14 @@ start_compose_with_port() {
     if (( candidate == starting_port )); then printf 'Starting llama.cpp on host port %s...\n' "$candidate"
     else printf '%sTrying host port %s...%s\n' "$color_cyan" "$candidate" "$color_reset"; fi
     : > "$attempt_log"
-    if "${compose[@]}" up -d --build --force-recreate 2>&1 | tee "$attempt_log"; then
+    if [[ "$operation" == installed ]]; then
+      if "${compose[@]}" up -d --no-build --force-recreate 2>&1 | tee "$attempt_log"; then compose_status=0; else compose_status="${PIPESTATUS[0]}"; fi
+    elif "${compose[@]}" up -d --build --force-recreate 2>&1 | tee "$attempt_log"; then
+      compose_status=0
+    else
+      compose_status="${PIPESTATUS[0]}"
+    fi
+    if (( compose_status == 0 )); then
       if (( candidate != starting_port )); then
         if (( port_from_environment )); then
           printf 'Using host port %s for this start. The LLAMA_PORT environment variable overrides .env.\n' "$candidate"
@@ -327,8 +345,6 @@ start_compose_with_port() {
       fi
       rm -f -- "$attempt_log"
       return 0
-    else
-      compose_status="${PIPESTATUS[0]}"
     fi
     failure_text="$(cat -- "$attempt_log")"
     if printf '%s' "$failure_text" | grep -Eiq 'port is already allocated|address already in use|ports are not available|failed to bind host port|only one usage of each socket address|forbidden by its access permissions'; then
@@ -341,6 +357,148 @@ start_compose_with_port() {
   rm -f -- "$attempt_log"
   fail "Could not find an available host port after 25 attempts starting at $starting_port. Set LLAMA_PORT in .env to a free port."
 }
+print_main_menu() {
+  local service_summary
+  case "$existing_container_state" in
+    running)
+      if [[ "$existing_container_health" == healthy ]]; then service_summary="RUNNING and healthy on port $existing_container_port"
+      else service_summary="RUNNING; health is $existing_container_health on port $existing_container_port"; fi ;;
+    exited|created) service_summary="STOPPED; choose 1 to start the installed container (port $existing_container_port)" ;;
+    *)
+      if [[ -f .backend || -f .image-mode ]]; then service_summary='NOT RUNNING; choose 1 to start the saved installation'
+      else service_summary='NOT INSTALLED; choose 4 to install llama.cpp'; fi ;;
+  esac
+  printf '\n%s============================================================%s\n' "$color_cyan" "$color_reset"
+  printf '%s                    LLAMA.CPP MANAGER%s\n' "$color_cyan" "$color_reset"
+  printf '%s============================================================%s\n' "$color_cyan" "$color_reset"
+  printf 'Service: %s\n' "$service_summary"
+  printf '\n%sSERVICE AND ACCESS%s\n' "$color_cyan" "$color_reset"
+  printf '  1. Start service / show its address\n'
+  printf '  2. Stop service\n'
+  printf '  3. Show status and connection instructions\n'
+  printf '\n%sINSTALLATION%s\n' "$color_cyan" "$color_reset"
+  printf '  4. Install or reinstall llama.cpp\n'
+  printf '  5. Uninstall llama.cpp images and container (keeps models and cache)\n'
+  printf '  6. Exit\n'
+}
+load_saved_configuration() {
+  local backend=''
+  if [[ -n "$existing_container_image" ]]; then
+    case "$existing_container_image" in
+      local/llama-cpp:cuda-prebuilt) backend=cuda-prebuilt ;;
+      local/llama-cpp:cpu-prebuilt) backend=cpu-prebuilt ;;
+      local/llama-cpp:cuda) backend=cuda-source ;;
+      local/llama-cpp:cpu) backend=cpu-source ;;
+    esac
+  fi
+  if [[ -z "$backend" && -f .backend ]]; then read -r backend < .backend || true; fi
+  if [[ -z "$backend" ]]; then
+    image_mode=source
+    [[ -f .image-mode ]] && read -r image_mode < .image-mode || true
+    case "$image_mode" in prebuilt|source) ;; *) image_mode=source ;; esac
+    if [[ "$image_mode" == prebuilt ]] && docker image inspect local/llama-cpp:cuda-prebuilt >/dev/null 2>&1; then backend=cuda-prebuilt
+    elif [[ "$image_mode" == source ]] && docker image inspect local/llama-cpp:cuda >/dev/null 2>&1; then backend=cuda-source
+    elif [[ "$image_mode" == prebuilt ]]; then backend=cpu-prebuilt
+    else backend=cpu-source; fi
+  fi
+  case "$backend" in
+    cuda-prebuilt) profile=cuda; image_mode=prebuilt ;;
+    cpu-prebuilt) profile=cpu; image_mode=prebuilt ;;
+    cuda|cuda-source) profile=cuda; image_mode=source ;;
+    cpu-source) profile=cpu; image_mode=source ;;
+    *) fail "Cannot read saved installation type '$backend'. Choose Install or reinstall." ;;
+  esac
+  compose=(docker compose -f docker/docker-compose.yml)
+  [[ "$profile" == cuda ]] && compose+=( -f docker/docker-compose.cuda.yml )
+  if [[ "$image_mode" == prebuilt ]]; then
+    if [[ "$profile" == cuda ]]; then compose+=( -f docker/docker-compose.prebuilt.cuda.yml ); else compose+=( -f docker/docker-compose.prebuilt.yml ); fi
+  fi
+}
+menu_start_service() {
+  local state="$existing_container_state" start_output
+  if [[ "$state" == running && "$existing_container_health" != unhealthy ]]; then
+    print_existing_service "$state" "$existing_container_health" "$existing_container_port" "$existing_container_image"
+    return 0
+  fi
+  load_saved_configuration
+  if [[ -n "$state" ]]; then
+    if [[ "$state" == running ]]; then start_output="$(docker restart llama-cpp 2>&1)" || state=restart_failed
+    else start_output="$(docker start llama-cpp 2>&1)" || state=start_failed; fi
+    if [[ "$state" == restart_failed || "$state" == start_failed ]]; then
+      if printf '%s' "$start_output" | grep -Eiq 'port is already allocated|address already in use|ports are not available|failed to bind host port|only one usage of each socket address|forbidden by its access permissions'; then
+        printf '%sThe saved port is busy. Trying an available port and reusing the installed image...%s\n' "$color_yellow" "$color_reset"
+        start_compose_with_port installed
+      else
+        printf '%s\n' "$start_output" >&2
+        fail 'Could not start the installed llama.cpp container.'
+      fi
+    fi
+  else
+    if [[ ! -f .backend && ! -f .image-mode ]]; then echo 'No installed image or saved installation. Choose 4 to install llama.cpp.'; return 0; fi
+    local expected_image='local/llama-cpp:cpu'
+    if [[ "$profile" == cuda && "$image_mode" == prebuilt ]]; then expected_image=local/llama-cpp:cuda-prebuilt
+    elif [[ "$profile" == cuda ]]; then expected_image=local/llama-cpp:cuda
+    elif [[ "$image_mode" == prebuilt ]]; then expected_image=local/llama-cpp:cpu-prebuilt; fi
+    if ! docker image inspect "$expected_image" >/dev/null 2>&1; then echo "The saved image $expected_image is not installed. Choose 4 to install or reinstall llama.cpp."; return 0; fi
+    [[ -f .env ]] || cp .env.example .env || fail 'Could not create .env.'
+    mkdir -p models cache/huggingface
+    select_model
+    printf '%s\n' "$profile-$image_mode" > .backend
+    start_compose_with_port installed
+  fi
+  wait_for_ready llama-cpp
+  print_ready "$ready_elapsed" 'docker logs -f llama-cpp'
+  return 0
+}
+menu_stop_service() {
+  if [[ "$existing_container_state" != running ]]; then
+    [[ -n "$existing_container_state" ]] && echo 'llama.cpp is already stopped. Its container and image are preserved.' || echo 'llama.cpp is not installed yet. Choose 4 to install it.'
+    return 0
+  fi
+  docker stop llama-cpp || fail 'Could not stop llama.cpp. Check Docker output.'
+  echo 'llama.cpp is stopped. Run ./start.sh and choose 1 to start it again. Models and cache were preserved.'
+  return 0
+}
+menu_uninstall() {
+  local answer
+  printf 'This removes the llama.cpp container and project images.\nYour .env settings, models and cache will be kept.\n'
+  read -r -p 'Uninstall llama.cpp? [y/N] ' answer
+  case "${answer:-N}" in [Yy]|[Yy][Ee][Ss]) ;; *) echo 'Uninstall cancelled.'; return 0 ;; esac
+  docker rm -f llama-cpp >/dev/null 2>&1 || true
+  docker image rm -f local/llama-cpp:cpu local/llama-cpp:cuda local/llama-cpp:cpu-prebuilt local/llama-cpp:cuda-prebuilt >/dev/null 2>&1 || true
+  rm -f -- .backend .image-mode
+  echo 'llama.cpp container and project images removed. Model files and cache were kept.'
+  return 0
+}
+run_main_menu() {
+  local choice
+  while true; do
+    existing_container_state="$(docker inspect --format='{{.State.Status}}' llama-cpp 2>/dev/null || true)"
+    existing_container_health='not available'
+    existing_container_image='unknown'
+    existing_container_port="${LLAMA_PORT:-8080}"
+    if [[ -n "$existing_container_state" ]]; then
+      existing_container_health="$(docker inspect --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' llama-cpp 2>/dev/null || true)"
+      existing_container_image="$(docker inspect --format='{{.Config.Image}}' llama-cpp 2>/dev/null || true)"
+      existing_binding="$(docker port llama-cpp 8080/tcp 2>/dev/null | head -n 1 || true)"
+      [[ -n "$existing_binding" ]] && existing_container_port="${existing_binding##*:}"
+    fi
+    print_main_menu
+    if ! read -r -p 'Choose [1-6]: ' choice; then echo 'No changes made.'; exit 0; fi
+    case "$choice" in
+      1) menu_start_service ;;
+      2) menu_stop_service ;;
+      3)
+        if [[ -n "$existing_container_state" ]]; then print_existing_service "$existing_container_state" "$existing_container_health" "$existing_container_port" "$existing_container_image"
+        else echo 'llama.cpp is not installed yet. Choose 4 to install it.'; fi ;;
+      4) main_menu_action=install; return 0 ;;
+      5) menu_uninstall ;;
+      6) echo 'No changes made.'; exit 0 ;;
+      *) echo 'Choose a number from 1 to 6.' >&2 ;;
+    esac
+    printf '\n'
+  done
+}
 command -v docker >/dev/null 2>&1 || fail 'Docker CLI is missing. Install Docker Engine or Docker Desktop, then rerun.'
 docker info >/dev/null 2>&1 || fail 'Docker daemon is unavailable. Start Docker Engine/Desktop and verify this user can access it.'
 docker compose version >/dev/null 2>&1 || fail 'Docker Compose v2 is missing. Install or enable the Compose plugin.'
@@ -348,6 +506,9 @@ docker compose version >/dev/null 2>&1 || fail 'Docker Compose v2 is missing. In
 mode=--auto
 image_mode=source
 image_mode_selected=0
+main_menu_action=''
+has_cli_args=0
+(( $# == 0 )) || has_cli_args=1
 for arg in "$@"; do
   case "$arg" in
     --help|-h) echo 'Usage: ./start.sh [--cpu | --cuda] [--prebuilt | --source]'; echo 'Interactive starts scan status and offer a numbered image choice.'; echo 'Use --prebuilt or --source to skip the choice.'; exit 0 ;;
@@ -376,11 +537,8 @@ if [[ -n "$existing_container_state" ]]; then
     running:*) service_status='RUNNING'; service_details="Container is running; health is $existing_container_health" ;;
     *) service_status='STOPPED'; service_details='Installed container is stopped; start script can launch it' ;;
   esac
-  if [[ "$mode" == --auto && "$image_mode_selected" == 0 && "$existing_container_state" == running && "$existing_container_health" != unhealthy ]]; then
-    print_existing_service "$existing_container_state" "$existing_container_health" "$existing_container_port" "$existing_container_image"
-    exit 0
-  fi
 fi
+if (( has_cli_args == 0 )) && [[ -t 0 ]]; then run_main_menu; fi
 gpu_names='No NVIDIA GPU detected'
 gpu_driver=''
 if command -v nvidia-smi >/dev/null 2>&1; then

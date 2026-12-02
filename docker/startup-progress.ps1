@@ -41,7 +41,8 @@ if ($Existing) {
     $port = 'not published'
     if ($bindings -and $bindings.Count -gt 0) { $port = [string]$bindings[0].HostPort }
     $image = [string]$container.Config.Image
-    if ($health -eq 'healthy') { $title = 'LLAMA.CPP IS ALREADY RUNNING'; $statusColor = [ConsoleColor]::Green }
+    if ($state -ne 'running') { $title = 'LLAMA.CPP IS STOPPED'; $statusColor = [ConsoleColor]::Yellow }
+    elseif ($health -eq 'healthy') { $title = 'LLAMA.CPP IS ALREADY RUNNING'; $statusColor = [ConsoleColor]::Green }
     elseif ($health -eq 'starting') { $title = 'LLAMA.CPP IS STARTING'; $statusColor = [ConsoleColor]::Yellow }
     elseif ($health -eq 'unhealthy') { $title = 'LLAMA.CPP NEEDS ATTENTION'; $statusColor = [ConsoleColor]::Red }
     else { $title = 'LLAMA.CPP IS RUNNING'; $statusColor = [ConsoleColor]::Green }
@@ -50,6 +51,16 @@ if ($Existing) {
     Write-Host ('+' + ('-' * $script:PanelWidth) + '+') -ForegroundColor $statusColor
     Write-PanelTitle $title $statusColor
     Write-Host ('+' + ('-' * $script:PanelWidth) + '+') -ForegroundColor $statusColor
+    if ($state -ne 'running') {
+        Write-PanelRow 'Service: stopped. The installed container is ready to start.' Yellow
+        Write-PanelRow "Container image: $image"
+        if ($port -ne 'not published') { Write-PanelRow "Configured port: host $port -> container 8080/tcp" }
+        Write-PanelRow 'Next step: return to the main menu and choose 1. Start service.' Cyan
+        Write-PanelRow 'Models and cache are preserved while the service is stopped.'
+        Write-Host ('+' + ('-' * $script:PanelWidth) + '+') -ForegroundColor $statusColor
+        Write-Host ''
+        exit 0
+    }
     Write-PanelRow "Service: $state; health: $health" $statusColor
     Write-PanelRow "Container image: $image"
     Write-PanelRow "Published port: Windows host $port -> container 8080/tcp"
