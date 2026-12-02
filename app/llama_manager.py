@@ -1168,12 +1168,18 @@ class Manager:
 
     def menu(self) -> int:
         self.ensure_env()
-        if not self.docker_ready():
+        if self.cli_args and not self.docker_ready():
             return 1
         self.update_check()
         if self.cli_args:
             profile, mode = self.cli_args
             return 0 if self.install(profile, mode) else 1
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            try:
+                from tui import run as run_tui
+            except ImportError as exc:
+                raise RuntimeError("The terminal interface could not load. Restart with start.bat or ./start.sh to repair its private environment.") from exc
+            return run_tui(self)
         while True:
             container = self.inspect()
             state = (container or {}).get("State", {})

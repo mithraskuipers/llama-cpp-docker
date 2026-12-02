@@ -43,6 +43,18 @@ def main() -> int:
                 marker.unlink()
             if not marker.exists():
                 print("Installing Python dependencies into .venv...")
+                pip_check = subprocess.run(
+                    [str(python), "-m", "pip", "--version"],
+                    cwd=ROOT,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+                if pip_check.returncode:
+                    print("Preparing the private package installer...")
+                    bootstrap = subprocess.run([str(python), "-m", "ensurepip", "--upgrade"], cwd=ROOT)
+                    if bootstrap.returncode:
+                        return fail("Could not prepare pip in .venv. Recreate the .venv folder and retry.")
                 result = subprocess.run(
                     [str(python), "-m", "pip", "install", "--disable-pip-version-check", "-r", str(REQUIREMENTS)],
                     cwd=ROOT,
