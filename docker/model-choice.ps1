@@ -57,6 +57,13 @@ function Save-HfFile([string]$File) {
 }
 
 function Select-HfVariant([string]$Repo) {
+    function Convert-ApiSize($Value) {
+        foreach ($candidate in $Value) {
+            $parsed = [long]0
+            if ([long]::TryParse([string]$candidate, [ref]$parsed)) { return $parsed }
+        }
+        return [long]0
+    }
     $headers = @{}
     $tokenLine = Get-Content -LiteralPath $envPath -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*HF_TOKEN\s*=' } | Select-Object -Last 1
     if ($tokenLine -match '^\s*HF_TOKEN\s*=\s*(.+)$') { $headers.Authorization = "Bearer $($matches[1].Trim().Trim('"').Trim("'"))" }
@@ -74,9 +81,10 @@ function Select-HfVariant([string]$Repo) {
             if ($matches[2] -ne '00001') { continue }
             $prefix = [regex]::Escape($matches[1]); $total = $matches[3]
             $pattern = "^$prefix-\d{5}-of-$total\.gguf$"
-            $totalSize = [long](($ggufFiles | Where-Object { $_.path -match $pattern } | Measure-Object size -Sum).Sum)
+            $totalSize = [long]0
+            foreach ($part in $ggufFiles) { if ([string]$part.path -match $pattern) { $totalSize += Convert-ApiSize $part.size } }
             $variants += [pscustomobject]@{ path=$path; size=$totalSize }
-        } else { $variants += [pscustomobject]@{ path=$path; size=[long]$file.size } }
+        } else { $variants += [pscustomobject]@{ path=$path; size=(Convert-ApiSize $file.size) } }
     }
     $variants = @($variants | Sort-Object path)
     if ($variants.Count -eq 0) {
