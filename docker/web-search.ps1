@@ -200,7 +200,10 @@ if ($choice -in @('1','2')) {
         Write-Host 'No environment has both the OpenCode CLI and Docker available.' -ForegroundColor Yellow
         if ($targets[0].OpenCode -eq 'Config found') {
             Write-Host 'Windows has an OpenCode config folder, but the OpenCode CLI is missing from PATH.' -ForegroundColor Yellow
-            Write-Host 'Install the Windows CLI from https://opencode.ai/download, reopen this manager, then choose this option again.' -ForegroundColor Yellow
+            Write-Host 'Install the Windows CLI by running this from Command Prompt or PowerShell when Git Bash is on PATH:' -ForegroundColor Yellow
+            Write-Host '  curl -fsSL https://opencode.ai/v2/install | bash' -ForegroundColor Cyan
+            Write-Host 'If bash is not recognized, run the command in Git Bash. Do not run it in WSL to configure Windows OpenCode.' -ForegroundColor Yellow
+            Write-Host 'Then reopen this manager and choose this option again.' -ForegroundColor Yellow
         }
         Write-Host 'For WSL, install the OpenCode CLI and Docker CLI inside the same distribution, then retry.' -ForegroundColor Yellow
         exit 0
