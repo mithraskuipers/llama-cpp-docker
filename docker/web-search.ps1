@@ -192,71 +192,118 @@ $serviceState = $serviceProbe.Output.Trim()
 if ($serviceProbe.ExitCode -ne 0 -and $serviceState -match '(?i)no such (object|container)|not found') { $serviceState = 'not installed' }
 elseif ($serviceProbe.ExitCode -ne 0) { $serviceState = 'unavailable' }
 elseif (-not $serviceState) { $serviceState = 'not installed' }
-Write-Host ''
-Write-Host 'WEB SEARCH MANAGER' -ForegroundColor Cyan
-Write-Host "SearXNG service: $serviceState | Search page: http://localhost:$(Get-EnvValue 'SEARXNG_PORT' '8888')" -ForegroundColor Gray
-Write-Host 'Windows setup requirement: the OpenCode CLI (opencode.exe) must be installed and available on PATH.' -ForegroundColor Yellow
-Write-Host 'An OpenCode config folder by itself is not enough to register the SearXNG MCP server.' -ForegroundColor Yellow
-Write-Host 'WSL setup requirement: OpenCode CLI and Docker must both work inside the selected WSL distro.' -ForegroundColor Yellow
-Write-Host 'In Docker Desktop, enable Settings > Resources > WSL Integration for that distro. A Windows CLI install does not count for WSL.' -ForegroundColor Yellow
-$rows = @(); $selectable = @(); $index = 0
-foreach ($target in $targets) {
-    $usable = ($target.OpenCode -eq 'CLI available') -and ($target.Docker -eq 'Available')
-    $choice = '-'
-    if ($usable) { $index++; $choice=[string]$index; $selectable += $target }
-    $openCodeStatus = if ($target.OpenCode -eq 'Config found') { 'Config found, CLI missing' } else { $target.OpenCode }
-    $rows += [pscustomobject]@{ Choose=$choice; Environment=$target.Label; OpenCode=$openCodeStatus; Docker=$target.Docker; WebSearch=if($target.Configured){'Configured'}else{'Not configured'} }
+
+function Get-TargetBlockers($Target) {
+    $blockers = @()
+    if ($Target.OpenCode -ne 'CLI available') {
+        $blockers += if ($Target.OpenCode -eq 'Config found') { 'OpenCode CLI missing' } else { 'OpenCode not found' }
+    }
+    if ($Target.Docker -ne 'Available') { $blockers += 'Docker unavailable' }
+    return $blockers
 }
-$rows | Format-Table -AutoSize | Out-Host
-Write-Host '  1. Configure or update web search (Windows requires OpenCode CLI)'
-Write-Host '  2. Undo web search setup in an environment'
-Write-Host '  3. Start or repair SearXNG'
-Write-Host '  4. Stop SearXNG'
-Write-Host '  5. Remove SearXNG container (keeps config and data)'
-while ($true) {
-    $choice=Read-Host 'Choose [1-5], or Q to return'
-    if ($choice -match '^(?i:q)$') { Write-Host 'Returning to the main menu.'; exit 0 }
-    if ($choice -in @('1','2','3','4','5')) { break }
-    Write-Host 'Choose 1 to 5, or Q.' -ForegroundColor Yellow
-}
-if ($choice -in @('1','2')) {
-    if ($selectable.Count -eq 0) {
-        Write-Host 'No environment has both the OpenCode CLI and Docker available.' -ForegroundColor Yellow
-        if ($targets[0].OpenCode -eq 'Config found') {
-            Write-Host 'Windows has an OpenCode config folder, but the OpenCode CLI is missing from PATH.' -ForegroundColor Yellow
-            Write-Host 'Install the Windows CLI by running this from Command Prompt or PowerShell when Git Bash is on PATH:' -ForegroundColor Yellow
-            Write-Host '  curl -fsSL https://opencode.ai/v2/install | bash' -ForegroundColor Cyan
-            Write-Host 'If bash is not recognized, run the command in Git Bash. Do not run it in WSL to configure Windows OpenCode.' -ForegroundColor Yellow
-            Write-Host 'Then reopen this manager and choose this option again.' -ForegroundColor Yellow
+function Show-TargetGuidance($Target) {
+    if ($Target.Distro) {
+        if ($Target.OpenCode -ne 'CLI available') {
+            Write-Host 'Open a terminal in this WSL distro and verify: command -v opencode' -ForegroundColor Yellow
+            Write-Host 'Install the OpenCode CLI inside this distro. A Windows install is separate.' -ForegroundColor Yellow
         }
-        foreach ($distroTarget in @($targets | Where-Object { $_.Distro })) {
-            if ($distroTarget.OpenCode -ne 'CLI available') {
-                Write-Host "$($distroTarget.Label): install or expose the OpenCode CLI inside this distro. Check with: command -v opencode" -ForegroundColor Yellow
-            }
-            if ($distroTarget.Docker -ne 'Available') {
-                Write-Host "$($distroTarget.Label): the manager could not connect Docker from this distro." -ForegroundColor Yellow
-                Write-Host 'If integration is already enabled, confirm this distro is selected in Docker Desktop > Settings > Resources > WSL Integration, then Apply & Restart.' -ForegroundColor Yellow
-                Write-Host 'Open a new terminal in this distro and run: docker info' -ForegroundColor Yellow
-            }
+        if ($Target.Docker -ne 'Available') {
+            Write-Host 'Enable this distro in Docker Desktop > Settings > Resources > WSL Integration, then Apply & Restart.' -ForegroundColor Yellow
+            Write-Host 'In a new terminal in this distro, verify: docker info' -ForegroundColor Yellow
+        }
+    } elseif ($Target.OpenCode -ne 'CLI available') {
+        Write-Host 'Install the Windows OpenCode CLI. Run this in Git Bash, or in Command Prompt when Git Bash is on PATH:' -ForegroundColor Yellow
+        Write-Host '  curl -fsSL https://opencode.ai/v2/install | bash' -ForegroundColor Cyan
+        Write-Host 'Then open a new terminal and verify: opencode --version' -ForegroundColor Yellow
+    }
+}
+
+Write-Host ''
+Write-Host 'WEB SEARCH' -ForegroundColor Cyan
+$serviceLabel = if ($serviceState -eq 'running') { 'Running' } elseif ($serviceState -eq 'not installed') { 'Not installed' } elseif ($serviceState -eq 'unavailable') { 'Status unavailable' } else { 'Stopped' }
+$serviceColor = if ($serviceState -eq 'running') { 'Green' } elseif ($serviceState -eq 'unavailable') { 'Red' } else { 'Gray' }
+Write-Host ('  SearXNG  {0}' -f $serviceLabel) -ForegroundColor $serviceColor
+Write-Host "  Address  http://localhost:$(Get-EnvValue 'SEARXNG_PORT' '8888')" -ForegroundColor Gray
+Write-Host '  Profile setup needs OpenCode CLI and Docker in that same environment.' -ForegroundColor Gray
+Write-Host '  WSL profiles also need Docker Desktop integration enabled for that distro.' -ForegroundColor Gray
+Write-Host ''
+Write-Host 'OPENCODE PROFILES' -ForegroundColor Cyan
+foreach ($target in $targets) {
+    $blockers = @(Get-TargetBlockers $target)
+    Write-Host "  $($target.Label)" -ForegroundColor Cyan
+    Write-Host ('    Web search  {0}' -f $(if ($target.Configured) { 'Configured' } else { 'Not configured' })) -ForegroundColor $(if ($target.Configured) { 'Green' } else { 'Gray' })
+    if ($blockers.Count -eq 0) {
+        Write-Host '    Setup       Ready' -ForegroundColor Green
+    } else {
+        Write-Host ('    Setup       Needs {0}' -f ($blockers -join ' and ')) -ForegroundColor Yellow
+    }
+}
+Write-Host ''
+Write-Host 'OPENCODE' -ForegroundColor Cyan
+Write-Host '  1. Manage an OpenCode profile'
+Write-Host ''
+Write-Host 'SEARXNG SERVICE' -ForegroundColor Cyan
+Write-Host '  2. Start or repair SearXNG'
+Write-Host '  3. Stop SearXNG'
+Write-Host '  4. Remove the container (keeps settings and data)'
+Write-Host ''
+Write-Host '  Q. Back to the main menu' -ForegroundColor Gray
+Write-Host ''
+while ($true) {
+    $choice=Read-Host 'Select an option'
+    if ($choice -match '^(?i:q)$') { Write-Host 'Returning to the main menu.'; exit 0 }
+    if ($choice -in @('1','2','3','4')) { break }
+    Write-Host 'Enter 1 to 4, or Q to go back.' -ForegroundColor Yellow
+}
+switch ($choice) {
+    '1' {
+        if ($targets.Count -eq 0) { Write-Host 'No OpenCode profiles were detected.' -ForegroundColor Yellow; exit 0 }
+        Write-Host ''
+        Write-Host 'SELECT AN OPENCODE PROFILE' -ForegroundColor Cyan
+        for ($i=0; $i -lt $targets.Count; $i++) {
+            $target = $targets[$i]
+            $blockers = @(Get-TargetBlockers $target)
+            $profileState = if ($target.Configured) { 'Configured' } else { 'Not configured' }
+            if ($blockers.Count -gt 0) { $profileState += '; needs ' + ($blockers -join ' and ') }
+            Write-Host ('  {0}. {1}' -f ($i + 1), $target.Label) -ForegroundColor Cyan
+            Write-Host ('     {0}' -f $profileState) -ForegroundColor $(if ($blockers.Count -gt 0) { 'Yellow' } elseif ($target.Configured) { 'Green' } else { 'Gray' })
+        }
+        Write-Host ''
+        while ($true) {
+            $targetChoice = Read-Host "Select a profile [1-$($targets.Count)], or Q to go back"
+            if ($targetChoice -match '^(?i:q)$') { exit 0 }
+            if ($targetChoice -match '^\d+$' -and [int]$targetChoice -ge 1 -and [int]$targetChoice -le $targets.Count) { break }
+            Write-Host 'Enter one of the listed numbers, or Q to go back.' -ForegroundColor Yellow
+        }
+        $target = $targets[[int]$targetChoice - 1]
+        $blockers = @(Get-TargetBlockers $target)
+        Write-Host ''
+        Write-Host "PROFILE: $($target.Label)" -ForegroundColor Cyan
+        Write-Host ('Web search: ' + $(if ($target.Configured) { 'Configured' } else { 'Not configured' })) -ForegroundColor $(if ($target.Configured) { 'Green' } else { 'Gray' })
+        if ($blockers.Count -eq 0) { Write-Host '  1. Configure or repair web search' }
+        elseif (-not $target.Configured) { Show-TargetGuidance $target; exit 0 }
+        if ($target.Configured) { Write-Host '  2. Remove web search from this profile' }
+        Write-Host ''
+        Write-Host '  Q. Back' -ForegroundColor Gray
+        Write-Host ''
+        while ($true) {
+            $action = Read-Host 'Select an option'
+            if ($action -match '^(?i:q)$') { exit 0 }
+            if (($action -eq '1' -and $blockers.Count -eq 0) -or ($action -eq '2' -and $target.Configured)) { break }
+            Write-Host 'Choose an available action, or Q to go back.' -ForegroundColor Yellow
+        }
+        if ($action -eq '1') {
+            if (-not (Start-Searxng)) { Write-Host 'SearXNG did not become ready. See the startup details above.' -ForegroundColor Red; exit 1 }
+            $pull = Invoke-NativeCapture 'docker' @('pull',$mcpImage)
+            if ($pull.ExitCode -ne 0) { Write-Host $pull.Output -ForegroundColor Red; exit 1 }
+            Write-Host 'OpenCode search tools are ready to configure.' -ForegroundColor Gray
+            if ($target.Distro) { Invoke-WslTarget 'configure' $target.Distro } else { Configure-WindowsTarget }
+        } else {
+            if ($target.Distro) { Invoke-WslTarget 'undo' $target.Distro } else { Undo-WindowsTarget }
         }
         exit 0
     }
-    for ($i=0; $i -lt $selectable.Count; $i++) { Write-Host ('  {0}. {1} {2}' -f ($i+1),$selectable[$i].Label,$(if($selectable[$i].Configured){'[configured]'}else{'[not configured]'})) }
-    while ($true) { $targetChoice=Read-Host "Choose an environment [1-$($selectable.Count)], or Q to cancel"; if($targetChoice -match '^(?i:q)$'){exit 0}; if($targetChoice -match '^\d+$' -and [int]$targetChoice -ge 1 -and [int]$targetChoice -le $selectable.Count){break}; Write-Host 'Choose one of the listed numbers.' -ForegroundColor Yellow }
-    $target=$selectable[[int]$targetChoice-1]
-    if ($choice -eq '1') {
-        if (-not (Start-Searxng)) { Write-Host 'SearXNG did not become ready.' -ForegroundColor Red; exit 1 }
-        $pull=Invoke-NativeCapture 'docker' @('pull',$mcpImage); if($pull.ExitCode -ne 0){Write-Host $pull.Output -ForegroundColor Red; exit 1}; Write-Host $pull.Output
-        if ($target.Distro) { Invoke-WslTarget 'configure' $target.Distro }
-        else { Configure-WindowsTarget }
-    } else {
-        if ($target.Distro) { Invoke-WslTarget 'undo' $target.Distro }
-        else { Undo-WindowsTarget }
-    }
-    exit 0
-}
-switch ($choice) {
-    '3' { if (-not (Start-Searxng)) { exit 1 } }
-    '4' { docker compose --project-name llama-cpp-websearch --env-file .env -f docker/docker-compose.searxng.yml stop searxng }
-    '5' { $answer=Read-Host 'Remove the SearXNG container? Its config, data, and image will be kept. [y/N]'; if($answer -match '^(?i:y|yes)$'){docker rm -f llama-cpp-searxng 2>$null | Out-Null; Write-Host 'Container removed. .data/searxng was kept.' -ForegroundColor Green}else{Write-Host 'Cancelled.'} }
+    '2' { if (-not (Start-Searxng)) { exit 1 } }
+    '3' { docker compose --project-name llama-cpp-websearch --env-file .env -f docker/docker-compose.searxng.yml stop searxng; Write-Host 'SearXNG stopped. Its settings and data are preserved.' -ForegroundColor Gray }
+    '4' { $answer=Read-Host 'Remove the SearXNG container? Settings and data will be kept. [y/N]'; if($answer -match '^(?i:y|yes)$'){docker rm -f llama-cpp-searxng 2>$null | Out-Null; Write-Host 'Container removed. Settings and data are kept.' -ForegroundColor Green}else{Write-Host 'Cancelled.' -ForegroundColor Gray} }
 }

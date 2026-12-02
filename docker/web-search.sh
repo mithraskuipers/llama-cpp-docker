@@ -82,22 +82,42 @@ config_root="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
 open_code_status='not detected'
 command -v opencode >/dev/null 2>&1 && open_code_status='available'
 [[ -d "$config_root" && "$open_code_status" == not\ detected ]] && open_code_status='config found'
-printf '\nWEB SEARCH MANAGER\n'
-printf 'OpenCode in this profile: %s\nSearXNG service: %s\nSearch page: http://localhost:%s\n' "$open_code_status" "$service_state" "$(service_port)"
-printf '\n  1. Configure or update web search in this OpenCode profile\n'
-printf '  2. Undo web search setup in this OpenCode profile\n'
-printf '  3. Start or repair the SearXNG service\n'
-printf '  4. Stop the SearXNG service\n'
-printf '  5. Remove the SearXNG container (keeps settings and data)\n\n'
+configured='not configured'
+[[ -f "$config_root/.llama-cpp-docker-websearch.state" ]] && configured='configured'
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+  cyan=$'\033[36m'; green=$'\033[32m'; yellow=$'\033[33m'; gray=$'\033[90m'; reset=$'\033[0m'
+else
+  cyan=''; green=''; yellow=''; gray=''; reset=''
+fi
+case "$service_state" in
+  running) service_label="${green}Running${reset}" ;;
+  'not installed') service_label="${gray}Not installed${reset}" ;;
+  exited) service_label="${gray}Stopped${reset}" ;;
+  *) service_label="${yellow}Unavailable${reset}" ;;
+esac
+printf '\n%sWEB SEARCH%s\n' "$cyan" "$reset"
+printf '%s------------------------------------------------------------%s\n' "$gray" "$reset"
+printf 'OpenCode profile  %s\n' "$open_code_status"
+printf 'Web search        %s%s%s\n' "$([[ "$configured" == configured ]] && printf '%s' "$green" || printf '%s' "$gray")" "$configured" "$reset"
+printf 'SearXNG service   %b\n' "$service_label"
+printf 'Search page       http://localhost:%s\n' "$(service_port)"
+printf '\n%sOPENCODE%s\n' "$cyan" "$reset"
+printf '  1. Configure or repair this profile\n'
+printf '  2. Remove web search from this profile\n'
+printf '\n%sSEARXNG SERVICE%s\n' "$cyan" "$reset"
+printf '  3. Start or repair SearXNG\n'
+printf '  4. Stop SearXNG\n'
+printf '  5. Remove the container (keeps settings and data)\n'
+printf '\n  Q. Back to the main menu\n\n'
 while true; do
-  read -r -p 'Choose [1-5], or Q to return: ' choice || exit 0
+  read -r -p 'Select an option [1-5, Q]: ' choice || exit 0
   case "${choice,,}" in
     1) start_service && docker pull "$mcp_image" && bash docker/web-search-target.sh configure; break ;;
     2) bash docker/web-search-target.sh undo; break ;;
     3) start_service; break ;;
-    4) compose stop searxng; break ;;
+    4) compose stop searxng; printf 'SearXNG stopped. Settings and data are preserved.\n'; break ;;
     5) uninstall_service; break ;;
     q) echo 'Returning to the main menu.'; break ;;
-    *) echo 'Choose 1 to 5, or Q.' ;;
+    *) echo 'Enter a number from 1 to 5, or Q to go back.' ;;
   esac
 done

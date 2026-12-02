@@ -1224,9 +1224,9 @@ class Manager:
             self.say("  11. Configure or undo OpenCode connection")
             self.say("\nWEB SEARCH", "cyan")
             self.say("  12. Configure OpenCode web search (SearXNG)")
-            self.say("\nQ. Quit", "gray")
-            self.say("")
-            choice = self.ask("Choose [1-12, Q to quit]: ").lower()
+            self.say("\n  Q. Quit", "gray")
+            self.say("\n" + "-" * 64, "gray")
+            choice = self.ask("Select an option [1-12, Q]: ").lower()
             if choice == "q":
                 self.say("Goodbye.")
                 return 0
