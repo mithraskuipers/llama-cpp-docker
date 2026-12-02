@@ -183,6 +183,53 @@ class Manager:
         ports = (((container or self.inspect() or {}).get("NetworkSettings") or {}).get("Ports") or {}).get("8080/tcp") or []
         return str(ports[0].get("HostPort", "")) if ports else ""
 
+    def configured_container_port(self, container: dict[str, Any] | None = None) -> str:
+        container = container or self.inspect() or {}
+        bindings = (((container.get("HostConfig") or {}).get("PortBindings") or {}).get("8080/tcp") or [])
+        if bindings and bindings[0].get("HostPort"):
+            return str(bindings[0]["HostPort"])
+        return self.env().get("LLAMA_PORT", "8080") or "8080"
+
+    @staticmethod
+    def container_status(state: dict[str, Any]) -> tuple[str, str]:
+        status = str(state.get("Status", "unknown")).lower()
+        health = (state.get("Health") or {}).get("Status", "not available")
+        if status == "running":
+            if health == "healthy":
+                return "RUNNING and healthy", "green"
+            if health == "starting":
+                return "STARTING (model is loading)", "yellow"
+            if health == "unhealthy":
+                return "RUNNING (health check failed)", "red"
+            return "RUNNING", "green"
+        if status in ("exited", "dead", "created"):
+            exit_code = state.get("ExitCode")
+            detail = f", last exit code {exit_code}" if exit_code is not None else ""
+            if health not in ("not available", "none"):
+                detail += f", last health check {health}"
+            return f"STOPPED{detail}", "yellow"
+        return status.upper(), "yellow"
+
+    def explain_container_failure(self, output: str) -> None:
+        if re.search(r"403|401|restricted|authorized list|gated|access to model", output, re.I):
+            self.say("Hugging Face denied access to the configured model.", "red")
+            self.say("Open the model page, request or accept access, then save an authorized token with option 10.", "yellow")
+            self.say("If access is unavailable, choose a public model with option 7.", "yellow")
+        elif re.search(r"model.*not found|repository.*not found|unknown model", output, re.I):
+            self.say("llama.cpp could not find this model. Check the Hugging Face repository and quantization tag in option 7.", "yellow")
+        elif "GGUF file not found" in output:
+            self.say("Check that the selected local GGUF exists under models/manual, then choose it again with option 7.", "yellow")
+
+    @staticmethod
+    def container_failure_hint(output: str) -> str:
+        if re.search(r"403|401|restricted|authorized list|gated|access to model", output, re.I):
+            return "Last start failed: Hugging Face denied model access. Verify approval and the saved token, or choose a public model with option 7."
+        if re.search(r"model.*not found|repository.*not found|unknown model", output, re.I):
+            return "Last start failed: model repository not found. Check the repository and quantization in option 7."
+        if "GGUF file not found" in output:
+            return "Last start failed: local GGUF file not found. Select an existing file with option 7."
+        return "The last container start failed. Choose option 4 to review its output, or option 1 to retry."
+
     def docker_ready(self) -> bool:
         if shutil.which("docker") is None:
             self.say("Docker CLI is not installed. Install Docker Desktop (Windows) or Docker Engine (Linux).", "red")
@@ -370,6 +417,38 @@ class Manager:
         prefix = repo.replace("/", "_") + "_"
         return any((ROOT / path).exists() and any((ROOT / path).glob(prefix + "*.gguf")) for path in ("models/downloaded/llama.cpp", "cache/llama.cpp"))
 
+    def check_model_access(self, model: str) -> bool:
+        if not model or model.lower().endswith(".gguf") or self.model_cached(model):
+            return True
+        repo = model.split(":", 1)[0]
+        request = urllib.request.Request(f"https://huggingface.co/api/models/{repo}")
+        token = self.env().get("HF_TOKEN", "")
+        if token:
+            request.add_header("Authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                if response.status == 200:
+                    return True
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                self.say(f"Hugging Face denied access to {repo}.", "red")
+                self.say(f"Open https://huggingface.co/{repo}, sign in, and request or accept access if the repository is gated.", "yellow")
+                if token:
+                    self.say("The saved token is being used, but its account may not have access. Verify the token belongs to the approved account, or choose another model with option 7.", "yellow")
+                else:
+                    self.say("After access is granted, save an authorized token with option 10, then retry.", "yellow")
+                return False
+            if exc.code == 404:
+                self.say(f"Hugging Face repository {repo} was not found. Check the repository name in option 7.", "red")
+                return False
+            self.say(f"Could not verify access to {repo} (HTTP {exc.code}). Check the repository and retry.", "yellow")
+            return False
+        except (urllib.error.URLError, TimeoutError) as exc:
+            self.say(f"Could not verify Hugging Face access for {repo}: {exc}", "yellow")
+            self.say("Check the internet connection and retry. The service was not restarted.", "yellow")
+            return False
+        return False
+
     def local_models(self) -> list[Path]:
         paths = list((ROOT / "models/manual").rglob("*.gguf")) if (ROOT / "models/manual").exists() else []
         paths += list((ROOT / "models").glob("*.gguf"))
@@ -537,7 +616,10 @@ class Manager:
             health = (state.get("Health") or {}).get("Status", "starting")
             if status in ("exited", "dead", "restarting"):
                 self.say("\nThe llama.cpp container stopped before becoming ready. Recent output:", "red")
-                self.docker("logs", "--tail=100", "llama-cpp", capture=False)
+                logs = self.docker("logs", "--tail=100", "llama-cpp").stdout
+                if logs:
+                    print(logs, end="" if logs.endswith("\n") else "\n")
+                    self.explain_container_failure(logs)
                 return False
             if status == "running" and health == "healthy":
                 self.say("\nLLAMA.CPP IS READY", "green")
@@ -645,6 +727,8 @@ class Manager:
         model = self.choose_model(router=self.env().get("LLAMA_ROUTER_MODE", "false").lower() == "true")
         if not model and not (self.env().get("LLAMA_ROUTER_MODE", "false").lower() == "true" and self.env().get("LLAMA_MODEL")):
             return False
+        if not self.check_model_access(model or self.env().get("LLAMA_MODEL", "")):
+            return False
         if not self.start_compose(profile, mode, build=True):
             return False
         if not self.wait_ready():
@@ -675,6 +759,9 @@ class Manager:
             if not model:
                 return False
             force = True
+        configured_model = self.env().get("LLAMA_MODEL", "")
+        if not router and not self.check_model_access(configured_model):
+            return False
         if restart and container and self.container_port(container) and not force:
             self.say("Restarting the existing container; model files remain in ./models/downloaded.")
             result = self.docker("restart", "--time", "10", "llama-cpp")
@@ -709,14 +796,24 @@ class Manager:
             self.say("llama.cpp is not installed. Choose option 5 to install it.", "yellow")
         else:
             state = container.get("State", {})
-            health = (state.get("Health") or {}).get("Status", "not available")
             port = self.container_port(container)
-            self.say(f"Service: {state.get('Status', 'unknown')} ({health})", "green" if health == "healthy" else "yellow")
+            status, color = self.container_status(state)
+            self.say(f"Service: {status}", color)
             if port:
                 self.say(f"Address: http://localhost:{port}\nAPI: http://localhost:{port}/v1\nModel list: http://localhost:{port}/v1/models")
                 self.say("WSL NAT clients may need the Windows host IP; mirrored networking can use localhost.")
-            else:
+            elif (state.get("Status") or "").lower() == "running":
                 self.say("No host port is published for container port 8080.", "red")
+            else:
+                configured_port = self.configured_container_port(container)
+                self.say(f"Configured host port: {configured_port} (inactive while the service is stopped).", "gray")
+                self.say("Choose 1 to start the installed service. Choose 3 to restart it.", "cyan")
+                if state.get("ExitCode") not in (None, 0):
+                    self.say("Last container output:", "yellow")
+                    logs = self.docker("logs", "--tail=25", "llama-cpp").stdout.strip()
+                    if logs:
+                        print(logs)
+                        self.explain_container_failure(logs)
             self.say(f"Image: {container.get('Config', {}).get('Image', 'unknown')}")
         env = self.env()
         self.say(f"Configured model: {env.get('LLAMA_MODEL') or 'none'}")
@@ -1059,10 +1156,20 @@ class Manager:
             self.say("\nLLAMA.CPP MANAGER", "cyan")
             self.say("=" * 64, "gray")
             if container:
-                health = (state.get("Health") or {}).get("Status", "not available")
                 port = self.container_port(container)
-                service = f"{state.get('Status', 'unknown').upper()} ({health})"
-                self.say(f"Service: {service}" + (f" on port {port}" if port else " - no host port published"), "green" if health == "healthy" else "yellow")
+                service, service_color = self.container_status(state)
+                if (state.get("Status") or "").lower() == "running":
+                    service += f" on host port {port}" if port else " - no host port is published"
+                    if not port:
+                        service_color = "red"
+                else:
+                    configured_port = self.configured_container_port(container)
+                    service += f"; configured host port {configured_port} is inactive"
+                self.say(f"Service: {service}", service_color)
+                if (state.get("Status") or "").lower() in ("exited", "dead") and state.get("ExitCode") not in (None, 0):
+                    logs = self.docker("logs", "--tail=80", "llama-cpp").stdout
+                    self.say(self.container_failure_hint(logs), "yellow")
+                    self.say("Choose 1 to retry startup or 4 to review the last container output.", "cyan")
                 self.say(f"Image: {container.get('Config', {}).get('Image', 'unknown')}", "gray")
             elif self.installed_images():
                 self.say("Service: STOPPED. Choose Start service to start the installed container.", "yellow")
@@ -1120,6 +1227,8 @@ class Manager:
         router = self.env().get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on")
         model = self.choose_model(router=router)
         if not model:
+            return
+        if not self.check_model_access(model):
             return
         container = self.inspect()
         profile, mode = self.backend(container)
