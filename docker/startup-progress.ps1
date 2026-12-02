@@ -12,17 +12,32 @@ if ($Ready) {
     } else {
         '{0}s' -f $ElapsedSeconds
     }
-    $rule = '+------------------------------------------------------------------+'
+    $width = 78
+    $rule = '+' + ('-' * $width) + '+'
+    $title = 'LLAMA.CPP IS READY'
+    $titleLeft = [int][math]::Floor(($width - $title.Length) / 2)
+    $titleLine = $title.PadLeft($titleLeft + $title.Length).PadRight($width)
+    function Write-ReadyRow {
+        param([string]$Text, [ConsoleColor]$Color = [ConsoleColor]::Gray)
+        $remaining = $Text
+        while ($remaining.Length -gt 76) {
+            $cut = $remaining.LastIndexOf(' ', 76)
+            if ($cut -lt 1) { $cut = 76 }
+            Write-Host ('| {0,-76} |' -f $remaining.Substring(0, $cut)) -ForegroundColor $Color
+            $remaining = $remaining.Substring($cut).TrimStart()
+        }
+        Write-Host ('| {0,-76} |' -f $remaining) -ForegroundColor $Color
+    }
     Write-Host ''
     Write-Host $rule -ForegroundColor Green
-    Write-Host '|                     LLAMA.CPP IS READY                         |' -ForegroundColor Green
+    Write-Host "|$titleLine|" -ForegroundColor Green
     Write-Host $rule -ForegroundColor Green
-    Write-Host '  Service:   running and healthy' -ForegroundColor Green
-    Write-Host '  Address:   http://localhost:8080' -ForegroundColor Cyan
-    Write-Host "  Backend:   $env:APP_READY_BACKEND ($env:APP_READY_IMAGE image)"
-    Write-Host "  Started:   $elapsedLabel"
-    Write-Host "  Logs:      $env:APP_READY_LOG_COMMAND" -ForegroundColor DarkGray
-    Write-Host '  Stop:      stop.bat'
+    Write-ReadyRow 'Service: running and healthy' Green
+    Write-ReadyRow 'Address: http://localhost:8080' Cyan
+    Write-ReadyRow "Backend: $env:APP_READY_BACKEND ($env:APP_READY_IMAGE image)"
+    Write-ReadyRow "Started: $elapsedLabel"
+    Write-ReadyRow "Logs: $env:APP_READY_LOG_COMMAND" DarkGray
+    Write-ReadyRow 'Stop: stop.bat'
     Write-Host $rule -ForegroundColor Green
     Write-Host ''
     exit 0

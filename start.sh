@@ -91,11 +91,32 @@ wait_for_ready() {
 print_ready() {
   local elapsed="$1" log_command="$2" elapsed_label
   if (( elapsed >= 60 )); then elapsed_label="$((elapsed / 60))m $((elapsed % 60))s"; else elapsed_label="${elapsed}s"; fi
-  printf '\n%s+------------------------------------------------------------------+%s\n' "$color_green" "$color_reset"
-  printf '%s|                     LLAMA.CPP IS READY                         |%s\n' "$color_green" "$color_reset"
-  printf '%s+------------------------------------------------------------------+%s\n' "$color_green" "$color_reset"
-  printf '  Service:   running and healthy\n  Address:   http://localhost:8080\n  Backend:   %s (%s image)\n  Started:   %s\n  Logs:      %s\n  Stop:      ./stop.sh\n' "$profile" "$image_mode" "$elapsed_label" "$log_command"
-  printf '%s+------------------------------------------------------------------+%s\n\n' "$color_green" "$color_reset"
+  local width=78 title='LLAMA.CPP IS READY' left_padding right_padding
+  local border="+$(printf '%*s' "$width" '' | tr ' ' '-')+"
+  print_ready_row() {
+    local remaining="$1" color="$2" piece cut
+    while (( ${#remaining} > 76 )); do
+      piece="${remaining:0:76}"
+      cut="${piece% *}"
+      [[ "$cut" == "$piece" || -z "$cut" ]] && cut="$piece"
+      printf '%s| %-76s |%s\n' "$color" "$cut" "$color_reset"
+      remaining="${remaining:${#cut}}"
+      remaining="${remaining# }"
+    done
+    printf '%s| %-76s |%s\n' "$color" "$remaining" "$color_reset"
+  }
+  left_padding=$(( (width - ${#title}) / 2 ))
+  right_padding=$(( width - ${#title} - left_padding ))
+  printf '\n%s%s%s\n' "$color_green" "$border" "$color_reset"
+  printf '%s|%*s%s%*s|%s\n' "$color_green" "$left_padding" '' "$title" "$right_padding" '' "$color_reset"
+  printf '%s%s%s\n' "$color_green" "$border" "$color_reset"
+  print_ready_row 'Service: running and healthy' "$color_green"
+  print_ready_row 'Address: http://localhost:8080' "$color_cyan"
+  print_ready_row "Backend: $profile ($image_mode image)" "$color_reset"
+  print_ready_row "Started: $elapsed_label" "$color_reset"
+  print_ready_row "Logs: $log_command" "$color_reset"
+  print_ready_row 'Stop: ./stop.sh' "$color_reset"
+  printf '%s%s%s\n\n' "$color_green" "$border" "$color_reset"
 }
 command -v docker >/dev/null 2>&1 || fail 'Docker CLI is missing. Install Docker Engine or Docker Desktop, then rerun.'
 docker info >/dev/null 2>&1 || fail 'Docker daemon is unavailable. Start Docker Engine/Desktop and verify this user can access it.'
