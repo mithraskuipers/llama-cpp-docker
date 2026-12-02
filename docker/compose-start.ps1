@@ -1,0 +1,104 @@
+param(
+    [ValidateSet('cpu', 'cuda')][string]$Profile = 'cpu',
+    [ValidateSet('source', 'prebuilt')][string]$ImageMode = 'source'
+)
+
+$composeFiles = @('docker/docker-compose.yml')
+if ($Profile -eq 'cuda') { $composeFiles += 'docker/docker-compose.cuda.yml' }
+if ($ImageMode -eq 'prebuilt' -and $Profile -eq 'cpu') { $composeFiles += 'docker/docker-compose.prebuilt.yml' }
+if ($ImageMode -eq 'prebuilt' -and $Profile -eq 'cuda') { $composeFiles += 'docker/docker-compose.prebuilt.cuda.yml' }
+$composeArgs = @('compose')
+foreach ($file in $composeFiles) { $composeArgs += @('-f', $file) }
+$composeArgs += @('up', '-d', '--build', '--force-recreate')
+
+$portFromEnvironment = -not [string]::IsNullOrWhiteSpace($env:LLAMA_PORT)
+$portText = $env:LLAMA_PORT
+if (-not $portFromEnvironment) {
+    $envPath = Join-Path (Get-Location) '.env'
+    if (Test-Path -LiteralPath $envPath) {
+        $portLine = Get-Content -LiteralPath $envPath | Where-Object { $_ -match '^\s*LLAMA_PORT\s*=' } | Select-Object -Last 1
+        if ($portLine -match '^\s*LLAMA_PORT\s*=\s*([^#\s]+)') { $portText = $matches[1].Trim('"').Trim("'") }
+    }
+}
+if ([string]::IsNullOrWhiteSpace($portText)) { $portText = '8080' }
+$startingPort = 0
+if (-not [int]::TryParse($portText, [ref]$startingPort) -or $startingPort -lt 1 -or $startingPort -gt 65535) {
+    Write-Host "ERROR: LLAMA_PORT must be a number from 1 to 65535. Current value: $portText" -ForegroundColor Red
+    exit 2
+}
+
+$envPath = Join-Path (Get-Location) '.env'
+$tempLog = Join-Path $env:TEMP ('llama-compose-start-' + [guid]::NewGuid().ToString('N') + '.log')
+$existingState = (& docker inspect --format '{{.State.Status}}' llama-cpp 2>$null | Select-Object -First 1)
+$existingPort = (& docker port llama-cpp 8080/tcp 2>$null | Select-Object -First 1)
+if ($existingPort) { $existingPort = ($existingPort -split ':')[-1].Trim() }
+
+function Test-PortOccupied {
+    param([int]$Port)
+    $otherContainers = @(& docker ps --filter "publish=$Port" --format '{{.Names}}' 2>$null | Where-Object { $_ -and $_ -ne 'llama-cpp' })
+    if ($otherContainers.Count -gt 0) { return $true }
+    if ($existingState -eq 'running' -and $existingPort -eq [string]$Port) { return $false }
+    try {
+        return [bool](Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue | Select-Object -First 1)
+    } catch {
+        return $false
+    }
+}
+
+function Save-PortToEnv {
+    param([int]$Port)
+    $lines = @()
+    if (Test-Path -LiteralPath $envPath) { $lines = [System.IO.File]::ReadAllLines($envPath) }
+    $updated = New-Object 'System.Collections.Generic.List[string]'
+    $written = $false
+    foreach ($line in $lines) {
+        if ($line -match '^\s*LLAMA_PORT\s*=') {
+            if (-not $written) { $updated.Add("LLAMA_PORT=$Port"); $written = $true }
+        } else { $updated.Add($line) }
+    }
+    if (-not $written) { $updated.Add("LLAMA_PORT=$Port") }
+    [System.IO.File]::WriteAllLines($envPath, $updated.ToArray(), [System.Text.UTF8Encoding]::new($false))
+}
+
+for ($attempt = 0; $attempt -lt 25; $attempt++) {
+    $port = (($startingPort - 1 + $attempt) % 65535) + 1
+    if (Test-PortOccupied $port) {
+        $next = (($port) % 65535) + 1
+        Write-Host "Port $port is already in use. Trying port $next..." -ForegroundColor Yellow
+        continue
+    }
+
+    $env:LLAMA_PORT = [string]$port
+    if ($port -eq $startingPort) { Write-Host "Starting llama.cpp on host port $port..." }
+    else { Write-Host "Trying host port $port..." -ForegroundColor Cyan }
+    if (Test-Path -LiteralPath $tempLog) { Remove-Item -LiteralPath $tempLog -Force }
+    & docker @composeArgs 2>&1 | Tee-Object -FilePath $tempLog
+    $composeExitCode = $LASTEXITCODE
+    if ($composeExitCode -eq 0) {
+        if ($port -ne $startingPort) {
+            if ($portFromEnvironment) {
+                Write-Host "The service is using port $port. The LLAMA_PORT environment variable overrides .env." -ForegroundColor Yellow
+            } else {
+                Save-PortToEnv $port
+                Write-Host "The service is using port $port. Saved LLAMA_PORT=$port in .env for future starts." -ForegroundColor Green
+            }
+        }
+        Remove-Item -LiteralPath $tempLog -Force -ErrorAction SilentlyContinue
+        exit 0
+    }
+
+    $failureText = ''
+    if (Test-Path -LiteralPath $tempLog) { $failureText = Get-Content -LiteralPath $tempLog -Raw }
+    if ($failureText -match '(?i)port is already allocated|address already in use|ports are not available|failed to bind host port|only one usage of each socket address|forbidden by its access permissions') {
+        $next = (($port) % 65535) + 1
+        Write-Host "Port $port could not be bound. Trying port $next..." -ForegroundColor Yellow
+        continue
+    }
+    Write-Host "ERROR: Docker could not start llama.cpp on port $port. See the Docker output above." -ForegroundColor Red
+    Remove-Item -LiteralPath $tempLog -Force -ErrorAction SilentlyContinue
+    exit $composeExitCode
+}
+
+Remove-Item -LiteralPath $tempLog -Force -ErrorAction SilentlyContinue
+Write-Host "ERROR: Could not find an available host port after 25 attempts starting at $startingPort. Set LLAMA_PORT in .env to a free port." -ForegroundColor Red
+exit 1

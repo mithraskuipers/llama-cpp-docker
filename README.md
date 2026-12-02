@@ -43,6 +43,23 @@ CUDA startup checks the host driver and Docker GPU pass-through before building 
 
 The source-built images use the `LLAMA_CPP_REF` setting. Prebuilt mode uses the official `ghcr.io/ggml-org/llama.cpp:server` or `server-cuda` image and does not compile llama.cpp locally. The first prebuilt start downloads that image; only the small project launcher layer is built. Upstream prebuilt tags track upstream releases, and upstream notes that CUDA images are built but receive limited CI testing.
 
+## Use the running server
+
+- Start with `start.bat` on Windows or `./start.sh` on Linux. If a healthy llama.cpp container is already running, the launcher reports it and its port without restarting it. If an installed container is stopped, the launcher shows that state and starts the saved installation.
+- The default published port is `8080`. If it is occupied, the launcher tries nearby ports and saves the first available port in `.env`. You can still set `LLAMA_PORT` in `.env` to choose a preferred port. The startup panel reports the actual host-to-container mapping.
+- Open the address shown in the startup panel in a browser on the machine running Docker. The `/health` endpoint reports readiness, and `/v1/models` lists the loaded model. The OpenAI-compatible chat endpoint is `/v1/chat/completions`; the API base URL is the shown address plus `/v1`.
+- When Docker runs on Windows and a client runs inside WSL 2, mirrored networking supports `localhost`. With default NAT networking, get the Windows host IP from WSL with `ip route show | awk '/default/ {print $3; exit}'`, then use `http://<Windows-host-IP>:<port>` as the server address, replacing `<port>` with the port shown by the launcher. The launcher prints a copyable health-check command and API base URL for this case. See Microsoft's [WSL networking guidance](https://learn.microsoft.com/en-us/windows/wsl/networking).
+- The server port is published through Docker's host networking. Windows Firewall or VPN rules can affect WSL access. Docker documents port forwarding in its [networking guide](https://docs.docker.com/desktop/features/networking).
+- Follow logs with `docker logs -f llama-cpp`. Stop the service with `stop.bat` on Windows or `./stop.sh` on Linux/WSL.
+
+Example request from WSL or Linux after choosing the correct base address and port:
+
+```bash
+curl http://localhost:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"Hello"}],"max_tokens":64}'
+```
+
 ## Stop, logs, settings
 
 - Windows: `stop.bat`; Linux: `./stop.sh`. The launcher records the selected backend so stop uses the matching Compose configuration. You may pass `--cuda` to the stop script to override that record.

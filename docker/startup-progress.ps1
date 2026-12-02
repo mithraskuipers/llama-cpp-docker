@@ -3,8 +3,80 @@ param(
     [string]$ContainerState = 'waiting',
     [string]$HealthStatus = 'starting',
     [int]$ElapsedSeconds = 0,
-    [switch]$Ready
+    [switch]$Ready,
+    [switch]$Existing
 )
+
+$script:PanelWidth = 78
+function Write-PanelBorder {
+    Write-Host ('+' + ('-' * $script:PanelWidth) + '+') -ForegroundColor Green
+}
+function Write-PanelTitle {
+    param([string]$Title, [ConsoleColor]$Color = [ConsoleColor]::Green)
+    $left = [int][math]::Floor(($script:PanelWidth - $Title.Length) / 2)
+    $content = $Title.PadLeft($left + $Title.Length).PadRight($script:PanelWidth)
+    Write-Host "|$content|" -ForegroundColor $Color
+}
+function Write-PanelRow {
+    param([string]$Text, [ConsoleColor]$Color = [ConsoleColor]::Gray)
+    $remaining = $Text
+    while ($remaining.Length -gt ($script:PanelWidth - 2)) {
+        $cut = $remaining.LastIndexOf(' ', $script:PanelWidth - 2)
+        if ($cut -lt 1) { $cut = $script:PanelWidth - 2 }
+        Write-Host ('| {0,-76} |' -f $remaining.Substring(0, $cut)) -ForegroundColor $Color
+        $remaining = $remaining.Substring($cut).TrimStart()
+    }
+    Write-Host ('| {0,-76} |' -f $remaining) -ForegroundColor $Color
+}
+
+if ($Existing) {
+    $inspectText = & docker inspect llama-cpp 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $inspectText) { exit 1 }
+    $containers = ($inspectText -join [Environment]::NewLine) | ConvertFrom-Json
+    $container = $containers[0]
+    $state = [string]$container.State.Status
+    $health = 'not available'
+    if ($container.State.Health) { $health = [string]$container.State.Health.Status }
+    $bindings = $container.NetworkSettings.Ports.'8080/tcp'
+    $port = 'not published'
+    if ($bindings -and $bindings.Count -gt 0) { $port = [string]$bindings[0].HostPort }
+    $image = [string]$container.Config.Image
+    if ($health -eq 'healthy') { $title = 'LLAMA.CPP IS ALREADY RUNNING'; $statusColor = [ConsoleColor]::Green }
+    elseif ($health -eq 'starting') { $title = 'LLAMA.CPP IS STARTING'; $statusColor = [ConsoleColor]::Yellow }
+    elseif ($health -eq 'unhealthy') { $title = 'LLAMA.CPP NEEDS ATTENTION'; $statusColor = [ConsoleColor]::Red }
+    else { $title = 'LLAMA.CPP IS RUNNING'; $statusColor = [ConsoleColor]::Green }
+
+    Write-Host ''
+    Write-Host ('+' + ('-' * $script:PanelWidth) + '+') -ForegroundColor $statusColor
+    Write-PanelTitle $title $statusColor
+    Write-Host ('+' + ('-' * $script:PanelWidth) + '+') -ForegroundColor $statusColor
+    Write-PanelRow "Service: $state; health: $health" $statusColor
+    Write-PanelRow "Container image: $image"
+    Write-PanelRow "Published port: Windows host $port -> container 8080/tcp"
+    if ($port -ne 'not published') {
+        Write-PanelRow "Windows apps and browsers: http://localhost:$port" Cyan
+        Write-PanelRow "WSL mirrored networking: http://localhost:$port" Cyan
+        Write-PanelRow 'WSL2 default NAT: use the Windows host IP for the port.'
+        Write-PanelRow 'HOST_IP=$(ip route show | awk ''/default/ {print $3; exit}'')'
+        Write-PanelRow "Then test: curl http://`$HOST_IP:$port/health"
+        Write-PanelRow "API base URL on Windows: http://localhost:$port/v1" Cyan
+        Write-PanelRow "API base URL in WSL NAT: http://<Windows-host-IP>:$port/v1" Cyan
+    }
+    Write-PanelRow 'OpenAI-compatible chat endpoint: POST /v1/chat/completions'
+    if ($port -ne 'not published') { Write-PanelRow "Health check: http://localhost:$port/health" }
+    else { Write-PanelRow 'No host port is currently published for 8080/tcp.' }
+    Write-PanelRow 'List models: GET /v1/models'
+    Write-PanelRow 'Live logs: docker logs -f llama-cpp' DarkGray
+    Write-PanelRow 'Stop: stop.bat on Windows, ./stop.sh on Linux or WSL'
+    Write-Host ('+' + ('-' * $script:PanelWidth) + '+') -ForegroundColor $statusColor
+    Write-Host ''
+    if ($health -eq 'unhealthy') {
+        Write-Host 'Recent container logs:' -ForegroundColor Red
+        & docker logs --tail 40 llama-cpp
+        Write-Host ''
+    }
+    exit 0
+}
 
 if ($Ready) {
     $elapsedLabel = if ($ElapsedSeconds -ge 60) {
@@ -12,33 +84,28 @@ if ($Ready) {
     } else {
         '{0}s' -f $ElapsedSeconds
     }
-    $width = 78
-    $rule = '+' + ('-' * $width) + '+'
-    $title = 'LLAMA.CPP IS READY'
-    $titleLeft = [int][math]::Floor(($width - $title.Length) / 2)
-    $titleLine = $title.PadLeft($titleLeft + $title.Length).PadRight($width)
-    function Write-ReadyRow {
-        param([string]$Text, [ConsoleColor]$Color = [ConsoleColor]::Gray)
-        $remaining = $Text
-        while ($remaining.Length -gt 76) {
-            $cut = $remaining.LastIndexOf(' ', 76)
-            if ($cut -lt 1) { $cut = 76 }
-            Write-Host ('| {0,-76} |' -f $remaining.Substring(0, $cut)) -ForegroundColor $Color
-            $remaining = $remaining.Substring($cut).TrimStart()
-        }
-        Write-Host ('| {0,-76} |' -f $remaining) -ForegroundColor $Color
-    }
     Write-Host ''
-    Write-Host $rule -ForegroundColor Green
-    Write-Host "|$titleLine|" -ForegroundColor Green
-    Write-Host $rule -ForegroundColor Green
-    Write-ReadyRow 'Service: running and healthy' Green
-    Write-ReadyRow 'Address: http://localhost:8080' Cyan
-    Write-ReadyRow "Backend: $env:APP_READY_BACKEND ($env:APP_READY_IMAGE image)"
-    Write-ReadyRow "Started: $elapsedLabel"
-    Write-ReadyRow "Logs: $env:APP_READY_LOG_COMMAND" DarkGray
-    Write-ReadyRow 'Stop: stop.bat'
-    Write-Host $rule -ForegroundColor Green
+    Write-PanelBorder
+    Write-PanelTitle 'LLAMA.CPP IS READY'
+    Write-PanelBorder
+    Write-PanelRow 'Service: running and healthy' Green
+    $port = $env:APP_READY_PORT
+    if (-not $port) { $port = '8080' }
+    Write-PanelRow "Published port: Windows host $port -> container 8080/tcp"
+    Write-PanelRow "Windows apps and browsers: http://localhost:$port" Cyan
+    Write-PanelRow "WSL mirrored networking: http://localhost:$port" Cyan
+    Write-PanelRow 'WSL2 default NAT: use the Windows host IP for the port.'
+    Write-PanelRow 'HOST_IP=$(ip route show | awk ''/default/ {print $3; exit}'')'
+    Write-PanelRow "Then test: curl http://`$HOST_IP:$port/health"
+    Write-PanelRow "API base URL on Windows: http://localhost:$port/v1" Cyan
+    Write-PanelRow "API base URL in WSL NAT: http://<Windows-host-IP>:$port/v1" Cyan
+    Write-PanelRow 'OpenAI-compatible chat: POST /v1/chat/completions'
+    Write-PanelRow 'Health check: /health    Model list: /v1/models'
+    Write-PanelRow "Backend: $env:APP_READY_BACKEND ($env:APP_READY_IMAGE image)"
+    Write-PanelRow "Started: $elapsedLabel"
+    Write-PanelRow "Logs: $env:APP_READY_LOG_COMMAND" DarkGray
+    Write-PanelRow 'Stop: stop.bat'
+    Write-PanelBorder
     Write-Host ''
     exit 0
 }

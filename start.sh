@@ -9,7 +9,7 @@ else
 fi
 status_row() {
   local label="$1" status="$2" details="$3" color="$color_yellow"
-  case "$status" in RUNNING|AVAILABLE|DETECTED|INSTALLED|HEALTHY|COMPATIBLE|CUDA|cpu|cuda|installed) color="$color_green" ;; ERROR|UNAVAILABLE|MISSING|missing|INCOMPATIBLE|NOT\ READY|NOT\ DETECTED) color="$color_red" ;; esac
+  case "$status" in RUNNING|AVAILABLE|DETECTED|INSTALLED|HEALTHY|COMPATIBLE|CUDA|cpu|cuda|installed) color="$color_green" ;; ERROR|UNAVAILABLE|MISSING|missing|INCOMPATIBLE|UNHEALTHY|STOPPED|NOT\ READY|NOT\ DETECTED) color="$color_red" ;; STARTING|NOT\ RUNNING) color="$color_yellow" ;; esac
   printf '| %-22s | %s%-16s%s | %-70.70s |\n' "$label" "$color" "$status" "$color_reset" "$details"
 }
 print_dashboard() {
@@ -38,6 +38,7 @@ print_dashboard() {
   status_row 'Docker Compose v2' 'AVAILABLE' 'Compose plugin is available'
   status_row 'NVIDIA GPU' "$gpu_status" "$gpu_details"
   status_row 'Docker GPU access' "$cuda_status" "$cuda_details"
+  status_row 'llama.cpp service' "$service_status" "$service_details"
   status_row 'Backend selected' "$profile" "$backend_details"
   status_row 'Source image' "$source_image_status" 'local/llama-cpp for this backend'
   status_row 'Prebuilt image' "$prebuilt_image_status" 'local/llama-cpp prebuilt variant for this backend'
@@ -89,8 +90,11 @@ wait_for_ready() {
   fail 'Server is not ready yet. Check the logs above before closing this window.'
 }
 print_ready() {
-  local elapsed="$1" log_command="$2" elapsed_label
+  local elapsed="$1" log_command="$2" elapsed_label binding port
   if (( elapsed >= 60 )); then elapsed_label="$((elapsed / 60))m $((elapsed % 60))s"; else elapsed_label="${elapsed}s"; fi
+  binding="$(docker port llama-cpp 8080/tcp 2>/dev/null | head -n 1 || true)"
+  port="${binding##*:}"
+  [[ -n "$port" ]] || port="${LLAMA_PORT:-8080}"
   local width=78 title='LLAMA.CPP IS READY' left_padding right_padding
   local border="+$(printf '%*s' "$width" '' | tr ' ' '-')+"
   print_ready_row() {
@@ -111,12 +115,141 @@ print_ready() {
   printf '%s|%*s%s%*s|%s\n' "$color_green" "$left_padding" '' "$title" "$right_padding" '' "$color_reset"
   printf '%s%s%s\n' "$color_green" "$border" "$color_reset"
   print_ready_row 'Service: running and healthy' "$color_green"
-  print_ready_row 'Address: http://localhost:8080' "$color_cyan"
+  print_ready_row "Port: host $port -> container 8080/tcp" "$color_reset"
+  print_ready_row "Windows apps and browsers: http://localhost:$port" "$color_cyan"
+  print_ready_row "WSL mirrored networking: http://localhost:$port" "$color_cyan"
+  print_ready_row 'WSL2 default NAT: use the Windows host IP for the port.' "$color_reset"
+  print_ready_row "HOST_IP=\$(ip route show | awk '/default/ {print \$3; exit}')" "$color_reset"
+  print_ready_row "Then test: curl http://\$HOST_IP:$port/health" "$color_reset"
+  print_ready_row "API base URL on Windows: http://localhost:$port/v1" "$color_cyan"
+  print_ready_row "API base URL in WSL NAT: http://<Windows-host-IP>:$port/v1" "$color_cyan"
+  print_ready_row 'OpenAI-compatible chat: POST /v1/chat/completions' "$color_reset"
+  print_ready_row 'Health check: /health    Model list: /v1/models' "$color_reset"
   print_ready_row "Backend: $profile ($image_mode image)" "$color_reset"
   print_ready_row "Started: $elapsed_label" "$color_reset"
   print_ready_row "Logs: $log_command" "$color_reset"
   print_ready_row 'Stop: ./stop.sh' "$color_reset"
   printf '%s%s%s\n\n' "$color_green" "$border" "$color_reset"
+}
+print_existing_service() {
+  local state="$1" health="$2" port="$3" image="$4" title status_color width=78
+  local border title_left title_right
+  if [[ "$health" == healthy ]]; then title='LLAMA.CPP IS ALREADY RUNNING'; status_color="$color_green"
+  elif [[ "$health" == starting ]]; then title='LLAMA.CPP IS STARTING'; status_color="$color_yellow"
+  elif [[ "$health" == unhealthy ]]; then title='LLAMA.CPP NEEDS ATTENTION'; status_color="$color_red"
+  else title='LLAMA.CPP IS RUNNING'; status_color="$color_green"; fi
+  border="+$(printf '%*s' "$width" '' | tr ' ' '-')+"
+  title_left=$(( (width - ${#title}) / 2 )); title_right=$(( width - ${#title} - title_left ))
+  printf '\n%s%s%s\n' "$status_color" "$border" "$color_reset"
+  printf '%s|%*s%s%*s|%s\n' "$status_color" "$title_left" '' "$title" "$title_right" '' "$color_reset"
+  printf '%s%s%s\n' "$status_color" "$border" "$color_reset"
+  if [[ "$health" == healthy ]]; then box_row 'Status: running and healthy' "$color_green"
+  elif [[ "$health" == starting ]]; then box_row 'Status: running; model is still loading' "$color_yellow"
+  elif [[ "$health" == unhealthy ]]; then box_row "Status: container is $state; health is $health" "$color_red"
+  else box_row "Status: container is $state; health check is unavailable" "$color_yellow"; fi
+  box_row "Container image: $image" "$color_reset"
+  box_row "Port: host $port -> container 8080/tcp" "$color_reset"
+  box_row "Windows apps: http://localhost:$port" "$color_cyan"
+  box_row "WSL mirrored mode: http://localhost:$port" "$color_cyan"
+  box_row 'WSL2 default NAT: run this in WSL to find the Windows host IP:' "$color_reset"
+  box_row "HOST_IP=\$(ip route show | awk '/default/ {print \$3; exit}')" "$color_reset"
+  box_row "Then test: curl http://\$HOST_IP:$port/health" "$color_reset"
+  box_row "API base URL (Windows): http://localhost:$port/v1" "$color_reset"
+  box_row "API base URL (WSL NAT): http://<Windows-host-IP>:$port/v1" "$color_reset"
+  box_row 'OpenAI-compatible chat: POST /v1/chat/completions' "$color_reset"
+  box_row 'Health check: /health    Model list: /v1/models' "$color_reset"
+  box_row 'Live logs: docker logs -f llama-cpp' "$color_reset"
+  box_row 'Stop: stop.bat on Windows, ./stop.sh on Linux or WSL' "$color_reset"
+  printf '%s%s%s\n\n' "$status_color" "$border" "$color_reset"
+  if [[ "$health" == unhealthy ]]; then
+    printf 'Recent container logs:\n'
+    docker logs --tail 40 llama-cpp 2>&1 || true
+    printf '\n'
+  fi
+}
+box_row() {
+  local remaining="$1" color="$2" piece cut width=78
+  while (( ${#remaining} > 76 )); do
+    piece="${remaining:0:76}"
+    cut="${piece% *}"
+    [[ "$cut" == "$piece" || -z "$cut" ]] && cut="$piece"
+    printf '%s| %-76s |%s\n' "$color" "$cut" "$color_reset"
+    remaining="${remaining:${#cut}}"; remaining="${remaining# }"
+  done
+  printf '%s| %-76s |%s\n' "$color" "$remaining" "$color_reset"
+}
+port_in_use() {
+  local candidate="$1"
+  if docker ps --filter "publish=$candidate" --format '{{.Names}}' 2>/dev/null | grep -qv '^llama-cpp$'; then return 0; fi
+  if [[ "$existing_container_state" == running && "$existing_container_port" == "$candidate" ]]; then return 1; fi
+  if command -v ss >/dev/null 2>&1; then
+    ss -H -ltn "sport = :$candidate" 2>/dev/null | grep -q . && return 0
+  elif command -v netstat >/dev/null 2>&1; then
+    netstat -lnt 2>/dev/null | awk -v port=":$candidate" '$4 ~ (port "$" ) { found=1 } END { exit !found }' && return 0
+  fi
+  return 1
+}
+save_port_to_env() {
+  local port="$1" tmp=".env.llama-$$.tmp"
+  awk -v port="$port" '
+    BEGIN { written=0 }
+    /^[[:space:]]*LLAMA_PORT[[:space:]]*=/ {
+      if (!written) { print "LLAMA_PORT=" port; written=1 }
+      next
+    }
+    { print }
+    END { if (!written) print "LLAMA_PORT=" port }
+  ' .env > "$tmp" && mv -- "$tmp" .env || fail 'Could not save the selected port in .env.'
+}
+start_compose_with_port() {
+  local port_from_environment=0 port_line starting_port candidate attempt attempt_log compose_status failure_text next_port
+  if [[ -n "${LLAMA_PORT:-}" ]]; then
+    starting_port="$LLAMA_PORT"
+    port_from_environment=1
+  else
+    port_line="$(grep -E '^[[:space:]]*LLAMA_PORT[[:space:]]*=' .env | tail -n 1 || true)"
+    starting_port="$(printf '%s' "$port_line" | sed -E 's/^[^=]*=//' | sed 's/#.*//' | tr -d '[:space:]\"' | tr -d "'")"
+    [[ -n "$starting_port" ]] || starting_port=8080
+  fi
+  [[ "$starting_port" =~ ^[0-9]+$ ]] || fail "LLAMA_PORT must be a number from 1 to 65535. Current value: $starting_port"
+  starting_port=$((10#$starting_port))
+  (( starting_port >= 1 && starting_port <= 65535 )) || fail "LLAMA_PORT must be between 1 and 65535. Current value: $starting_port"
+  attempt_log="$(mktemp)" || fail 'Unable to create a temporary Docker log file.'
+  for (( attempt=0; attempt<25; attempt++ )); do
+    candidate=$(( (starting_port - 1 + attempt) % 65535 + 1 ))
+    next_port=$(( candidate % 65535 + 1 ))
+    if port_in_use "$candidate"; then
+      printf '%sPort %s is already in use. Trying port %s...%s\n' "$color_yellow" "$candidate" "$next_port" "$color_reset"
+      continue
+    fi
+    export LLAMA_PORT="$candidate"
+    if (( candidate == starting_port )); then printf 'Starting llama.cpp on host port %s...\n' "$candidate"
+    else printf '%sTrying host port %s...%s\n' "$color_cyan" "$candidate" "$color_reset"; fi
+    : > "$attempt_log"
+    if "${compose[@]}" up -d --build --force-recreate 2>&1 | tee "$attempt_log"; then
+      if (( candidate != starting_port )); then
+        if (( port_from_environment )); then
+          printf 'Using host port %s for this start. The LLAMA_PORT environment variable overrides .env.\n' "$candidate"
+        else
+          save_port_to_env "$candidate"
+          printf '%sPort %s is now saved in .env for future starts.%s\n' "$color_green" "$candidate" "$color_reset"
+        fi
+      fi
+      rm -f -- "$attempt_log"
+      return 0
+    else
+      compose_status="${PIPESTATUS[0]}"
+    fi
+    failure_text="$(cat -- "$attempt_log")"
+    if printf '%s' "$failure_text" | grep -Eiq 'port is already allocated|address already in use|ports are not available|failed to bind host port|only one usage of each socket address|forbidden by its access permissions'; then
+      printf '%sDocker could not bind host port %s. Trying port %s...%s\n' "$color_yellow" "$candidate" "$next_port" "$color_reset"
+      continue
+    fi
+    rm -f -- "$attempt_log"
+    fail "Docker could not start llama.cpp on host port $candidate (exit code $compose_status). See the Docker output above."
+  done
+  rm -f -- "$attempt_log"
+  fail "Could not find an available host port after 25 attempts starting at $starting_port. Set LLAMA_PORT in .env to a free port."
 }
 command -v docker >/dev/null 2>&1 || fail 'Docker CLI is missing. Install Docker Engine or Docker Desktop, then rerun.'
 docker info >/dev/null 2>&1 || fail 'Docker daemon is unavailable. Start Docker Engine/Desktop and verify this user can access it.'
@@ -134,6 +267,30 @@ for arg in "$@"; do
     *) fail "Unknown option: $arg (use --cpu, --cuda, --prebuilt, --source, or --help)" ;;
   esac
 done
+service_status='NOT RUNNING'
+service_details='No existing llama.cpp container; an installed image can be started'
+existing_container_state="$(docker inspect --format='{{.State.Status}}' llama-cpp 2>/dev/null || true)"
+existing_container_health=""
+existing_container_image=""
+existing_container_port=""
+if [[ -n "$existing_container_state" ]]; then
+  existing_container_health="$(docker inspect --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' llama-cpp 2>/dev/null || true)"
+  existing_container_image="$(docker inspect --format='{{.Config.Image}}' llama-cpp 2>/dev/null || true)"
+  existing_binding="$(docker port llama-cpp 8080/tcp 2>/dev/null | head -n 1 || true)"
+  existing_container_port="${existing_binding##*:}"
+  [[ -n "$existing_container_port" ]] || existing_container_port="${LLAMA_PORT:-8080}"
+  case "$existing_container_state:$existing_container_health" in
+    running:healthy) service_status='RUNNING'; service_details="Healthy on host port $existing_container_port" ;;
+    running:starting) service_status='STARTING'; service_details="Model is loading on host port $existing_container_port" ;;
+    running:unhealthy) service_status='UNHEALTHY'; service_details='Container is running but failed its health check' ;;
+    running:*) service_status='RUNNING'; service_details="Container is running; health is $existing_container_health" ;;
+    *) service_status='STOPPED'; service_details='Installed container is stopped; start script can launch it' ;;
+  esac
+  if [[ "$mode" == --auto && "$image_mode_selected" == 0 && "$existing_container_state" == running && "$existing_container_health" != unhealthy ]]; then
+    print_existing_service "$existing_container_state" "$existing_container_health" "$existing_container_port" "$existing_container_image"
+    exit 0
+  fi
+fi
 gpu_names='No NVIDIA GPU detected'
 gpu_driver=''
 if command -v nvidia-smi >/dev/null 2>&1; then
@@ -249,7 +406,9 @@ fi
 mkdir -p models cache/huggingface || fail 'Unable to create models/ and cache/huggingface directories.'
 printf '%s\n' "$image_mode" > .image-mode
 echo "Starting llama.cpp ($profile, $image_mode image). The first source build may take several minutes; prebuilt mode downloads the upstream image instead."
-"${compose[@]}" up -d --build || fail 'Startup failed. Review Docker output above; check network access and free disk space.'
+if [[ "$service_status" == STOPPED ]]; then echo 'The installed llama.cpp container is stopped. Starting it now.'; fi
+if [[ "$service_status" == 'NOT RUNNING' && ( "$source_image_status" == installed || "$prebuilt_image_status" == installed ) ]]; then echo 'An installed llama.cpp image is available. Starting the selected image now.'; fi
+start_compose_with_port
 printf '%s\n' "$profile-$image_mode" > .backend
 wait_for_ready
 print_ready "$ready_elapsed" "${compose[*]} logs -f llama"

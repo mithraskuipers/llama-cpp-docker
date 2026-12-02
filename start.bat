@@ -25,6 +25,28 @@ goto :failed
 where docker >nul 2>nul || (echo ERROR: Docker CLI is missing. Install Docker Desktop with Linux containers enabled.& goto :failed)
 docker info >nul 2>nul || (echo ERROR: Docker daemon is unavailable. Start Docker Desktop and wait until it reports Running.& goto :failed)
 docker compose version >nul 2>nul || (echo ERROR: Docker Compose v2 is missing or disabled. Update Docker Desktop.& goto :failed)
+set "SERVICE_STATUS=NOT RUNNING"
+set "SERVICE_DETAILS=No existing container; an installed image can be started"
+set "SERVICE_PORT="
+set "EXISTING_SERVICE_STATE="
+set "EXISTING_SERVICE_HEALTH="
+for /f %%S in ('docker inspect --format "{{.State.Status}}" llama-cpp 2^>nul') do set "EXISTING_SERVICE_STATE=%%S"
+if defined EXISTING_SERVICE_STATE (
+  for /f %%H in ('docker inspect --format "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}" llama-cpp 2^>nul') do set "EXISTING_SERVICE_HEALTH=%%H"
+  for /f "tokens=2 delims=:" %%P in ('docker port llama-cpp 8080/tcp 2^>nul') do if not defined SERVICE_PORT set "SERVICE_PORT=%%P"
+  if not defined SERVICE_PORT set "SERVICE_PORT=8080"
+  if /i "!EXISTING_SERVICE_STATE!"=="running" (
+    if /i "!EXISTING_SERVICE_HEALTH!"=="healthy" (set "SERVICE_STATUS=RUNNING"& set "SERVICE_DETAILS=Healthy on host port !SERVICE_PORT!") else if /i "!EXISTING_SERVICE_HEALTH!"=="starting" (set "SERVICE_STATUS=STARTING"& set "SERVICE_DETAILS=Model is loading on host port !SERVICE_PORT!") else (set "SERVICE_STATUS=UNHEALTHY"& set "SERVICE_DETAILS=Container is running but health is !EXISTING_SERVICE_HEALTH!")
+  ) else (
+    set "SERVICE_STATUS=STOPPED"
+    set "SERVICE_DETAILS=Installed container is stopped; start script can launch it"
+  )
+)
+if /i "%MODE%"=="auto" if "%IMAGE_MODE_SELECTED%"=="0" if /i "!EXISTING_SERVICE_STATE!"=="running" if /i not "!EXISTING_SERVICE_HEALTH!"=="unhealthy" (
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\startup-progress.ps1" -Existing
+  if errorlevel 1 echo llama.cpp is already running. Open http://localhost:!SERVICE_PORT!.
+  goto :finish
+)
 where nvidia-smi >nul 2>nul
 if not errorlevel 1 (
   set "GPU_NAMES="
@@ -143,17 +165,23 @@ if not exist models mkdir models
 if not exist cache\huggingface mkdir cache\huggingface
 echo %IMAGE_MODE%>.image-mode
 echo Starting llama.cpp (%PROFILE%, %IMAGE_MODE% image). The first source build may take several minutes; prebuilt mode downloads the upstream image instead.
-%COMPOSE% up -d --build || (echo ERROR: Startup failed. Check Docker output, network access and free disk space.& goto :failed)
+if /i "%SERVICE_STATUS%"=="STOPPED" echo The installed llama.cpp container is stopped. Starting it now.
+if /i "%SERVICE_STATUS%"=="NOT RUNNING" if /i "%APP_SOURCE_IMAGE%"=="INSTALLED" echo An installed llama.cpp image is available. Starting it now.
+if /i "%SERVICE_STATUS%"=="NOT RUNNING" if /i "%APP_PREBUILT_IMAGE%"=="INSTALLED" echo An installed llama.cpp image is available. Starting it now.
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\compose-start.ps1" -Profile "%PROFILE%" -ImageMode "%IMAGE_MODE%"
+if errorlevel 1 (echo ERROR: Docker could not start llama.cpp. Review the Docker output above.& goto :failed)
 echo %PROFILE%-%IMAGE_MODE%>.backend
 call :waitForReady
 if errorlevel 1 goto :failed
 set /a WAIT_SECONDS=WAIT_COUNT*2
 set "APP_READY_BACKEND=%PROFILE%"
 set "APP_READY_IMAGE=%IMAGE_MODE%"
+set "APP_READY_PORT=8080"
+for /f "tokens=2 delims=:" %%P in ('docker port llama-cpp 8080/tcp 2^>nul') do set "APP_READY_PORT=%%P"
 set "APP_READY_LOG_COMMAND=%COMPOSE% logs -f llama"
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0docker\startup-progress.ps1" -ElapsedSeconds !WAIT_SECONDS! -Ready
 if errorlevel 1 (
-  echo LLAMA.CPP IS READY at http://localhost:8080
+  echo LLAMA.CPP IS READY at http://localhost:!APP_READY_PORT!
   echo Backend: %PROFILE% (%IMAGE_MODE% image)
   echo Logs: %COMPOSE% logs -f llama
   echo Stop: stop.bat
@@ -187,6 +215,8 @@ set "APP_GPU_DETAILS=%GPU_NAMES%"
 if defined GPU_DRIVER set "APP_GPU_DETAILS=%APP_GPU_DETAILS%; driver %GPU_DRIVER%"
 set "APP_CUDA_STATUS=%CUDA_STATUS%"
 set "APP_CUDA_DETAILS=%CUDA_DETAILS%"
+set "APP_SERVICE_STATUS=%SERVICE_STATUS%"
+set "APP_SERVICE_DETAILS=%SERVICE_DETAILS%"
 set "APP_BACKEND=%PROFILE%"
 set "APP_BACKEND_DETAILS=%BACKEND_DETAILS%"
 set "APP_CUDA_COMPAT=UNKNOWN"

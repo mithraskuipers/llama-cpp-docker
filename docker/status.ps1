@@ -3,6 +3,7 @@ $rows = @(
     @{ Check = 'Docker Compose v2'; Status = $env:APP_DOCKER_COMPOSE; Details = 'Compose plugin' },
     @{ Check = 'NVIDIA GPU'; Status = $env:APP_GPU_STATUS; Details = $env:APP_GPU_DETAILS },
     @{ Check = 'Docker GPU access'; Status = $env:APP_CUDA_STATUS; Details = $env:APP_CUDA_DETAILS },
+    @{ Check = 'llama.cpp service'; Status = $env:APP_SERVICE_STATUS; Details = $env:APP_SERVICE_DETAILS },
     @{ Check = 'Backend'; Status = $env:APP_BACKEND; Details = $env:APP_BACKEND_DETAILS },
     @{ Check = 'Source image'; Status = $env:APP_SOURCE_IMAGE; Details = 'Installed local image for selected backend' },
     @{ Check = 'Prebuilt image'; Status = $env:APP_PREBUILT_IMAGE; Details = 'Installed local image for selected backend' },
@@ -17,7 +18,8 @@ foreach ($row in $rows) {
     $status = [string]$row.Status
     $statusColor = switch -Regex ($status) {
         '^(RUNNING|AVAILABLE|DETECTED|INSTALLED|HEALTHY|COMPATIBLE|CUDA)$' { 'Green'; break }
-        '^(ERROR|UNAVAILABLE|MISSING|INCOMPATIBLE|NOT READY)$' { 'Red'; break }
+        '^(ERROR|UNAVAILABLE|MISSING|INCOMPATIBLE|NOT READY|UNHEALTHY|STOPPED)$' { 'Red'; break }
+        '^(STARTING|NOT RUNNING)$' { 'Yellow'; break }
         '^NOT APPLICABLE$' { 'DarkGray'; break }
         default { 'Yellow' }
     }
