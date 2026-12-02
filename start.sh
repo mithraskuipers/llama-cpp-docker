@@ -387,7 +387,7 @@ print_main_menu() {
   printf '  7. Add or switch model (downloads if needed and starts the service)\n'
 }
 load_saved_configuration() {
-  local backend=''
+  local backend='' saved_mode='' candidate expected_image
   if [[ -n "$existing_container_image" ]]; then
     case "$existing_container_image" in
       local/llama-cpp:cuda-prebuilt) backend=cuda-prebuilt ;;
@@ -397,15 +397,39 @@ load_saved_configuration() {
     esac
   fi
   if [[ -z "$backend" && -f .backend ]]; then read -r backend < .backend || true; fi
-  if [[ -z "$backend" ]]; then
-    image_mode=source
-    [[ -f .image-mode ]] && read -r image_mode < .image-mode || true
-    case "$image_mode" in prebuilt|source) ;; *) image_mode=source ;; esac
-    if [[ "$image_mode" == prebuilt ]] && docker image inspect local/llama-cpp:cuda-prebuilt >/dev/null 2>&1; then backend=cuda-prebuilt
-    elif [[ "$image_mode" == source ]] && docker image inspect local/llama-cpp:cuda >/dev/null 2>&1; then backend=cuda-source
-    elif [[ "$image_mode" == prebuilt ]]; then backend=cpu-prebuilt
-    else backend=cpu-source; fi
+  case "$backend" in
+    cuda) backend=cuda-source ;;
+    cpu) backend=cpu-source ;;
+    cuda-prebuilt|cpu-prebuilt|cuda-source|cpu-source|'') ;;
+    *) backend='' ;;
+  esac
+  image_mode=prebuilt
+  if [[ -f .image-mode ]]; then read -r saved_mode < .image-mode || true; fi
+  [[ "$saved_mode" == source ]] && image_mode=source
+  if [[ -n "$backend" ]]; then
+    case "$backend" in
+      cuda-prebuilt) expected_image=local/llama-cpp:cuda-prebuilt ;;
+      cpu-prebuilt) expected_image=local/llama-cpp:cpu-prebuilt ;;
+      cuda-source) expected_image=local/llama-cpp:cuda ;;
+      cpu-source) expected_image=local/llama-cpp:cpu ;;
+    esac
+    if ! docker image inspect "$expected_image" >/dev/null 2>&1; then backend=''; fi
   fi
+  if [[ -z "$backend" ]]; then
+    local candidates=()
+    if [[ "$image_mode" == prebuilt ]]; then candidates=(cuda-prebuilt cpu-prebuilt cuda-source cpu-source)
+    else candidates=(cuda-source cpu-source cuda-prebuilt cpu-prebuilt); fi
+    for candidate in "${candidates[@]}"; do
+      case "$candidate" in
+        cuda-prebuilt) expected_image=local/llama-cpp:cuda-prebuilt ;;
+        cpu-prebuilt) expected_image=local/llama-cpp:cpu-prebuilt ;;
+        cuda-source) expected_image=local/llama-cpp:cuda ;;
+        cpu-source) expected_image=local/llama-cpp:cpu ;;
+      esac
+      if docker image inspect "$expected_image" >/dev/null 2>&1; then backend="$candidate"; break; fi
+    done
+  fi
+  [[ -n "$backend" ]] || fail 'No installed llama.cpp image was found. Choose Install or reinstall from the main menu.'
   case "$backend" in
     cuda-prebuilt) profile=cuda; image_mode=prebuilt ;;
     cpu-prebuilt) profile=cpu; image_mode=prebuilt ;;
@@ -413,6 +437,8 @@ load_saved_configuration() {
     cpu-source) profile=cpu; image_mode=source ;;
     *) fail "Cannot read saved installation type '$backend'. Choose Install or reinstall." ;;
   esac
+  printf '%s\n' "$backend" > .backend
+  printf '%s\n' "$image_mode" > .image-mode
   compose=(docker compose -f docker/docker-compose.yml)
   [[ "$profile" == cuda ]] && compose+=( -f docker/docker-compose.cuda.yml )
   if [[ "$image_mode" == prebuilt ]]; then

@@ -8,6 +8,14 @@ $composeFiles = @('docker/docker-compose.yml')
 if ($Profile -eq 'cuda') { $composeFiles += 'docker/docker-compose.cuda.yml' }
 if ($ImageMode -eq 'prebuilt' -and $Profile -eq 'cpu') { $composeFiles += 'docker/docker-compose.prebuilt.yml' }
 if ($ImageMode -eq 'prebuilt' -and $Profile -eq 'cuda') { $composeFiles += 'docker/docker-compose.prebuilt.cuda.yml' }
+$expectedImage = if ($ImageMode -eq 'prebuilt') { "local/llama-cpp:$Profile-prebuilt" } else { "local/llama-cpp:$Profile" }
+if ($StartInstalled) {
+    & docker image inspect $expectedImage *> $null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "ERROR: Installed image $expectedImage was not found. Choose Install or reinstall from the main menu." -ForegroundColor Red
+        exit 3
+    }
+}
 $composeArgs = @('compose')
 foreach ($file in $composeFiles) { $composeArgs += @('-f', $file) }
 if ($StartInstalled) { $composeArgs += @('up', '-d', '--no-build', '--force-recreate') }

@@ -316,6 +316,51 @@ if not defined EXISTING_SERVICE_STATE (
   )
 )
 :startSavedCompose
+set "BACKEND_VALID="
+for %%B in (cuda-prebuilt cpu-prebuilt cuda-source cpu-source cuda cpu) do if /i "!START_BACKEND!"=="%%B" set "BACKEND_VALID=1"
+if not defined BACKEND_VALID set "START_BACKEND="
+if /i "!START_BACKEND!"=="cuda-prebuilt" (
+  docker image inspect local/llama-cpp:cuda-prebuilt >nul 2>nul
+  if errorlevel 1 set "START_BACKEND="
+)
+if /i "!START_BACKEND!"=="cpu-prebuilt" (
+  docker image inspect local/llama-cpp:cpu-prebuilt >nul 2>nul
+  if errorlevel 1 set "START_BACKEND="
+)
+if /i "!START_BACKEND!"=="cuda-source" (
+  docker image inspect local/llama-cpp:cuda >nul 2>nul
+  if errorlevel 1 set "START_BACKEND="
+)
+if /i "!START_BACKEND!"=="cpu-source" (
+  docker image inspect local/llama-cpp:cpu >nul 2>nul
+  if errorlevel 1 set "START_BACKEND="
+)
+if not defined START_BACKEND (
+  if exist .image-mode (set /p START_IMAGE_MODE=<.image-mode) else set "START_IMAGE_MODE=prebuilt"
+  if /i not "!START_IMAGE_MODE!"=="prebuilt" if /i not "!START_IMAGE_MODE!"=="source" set "START_IMAGE_MODE=prebuilt"
+  if /i "!START_IMAGE_MODE!"=="prebuilt" (
+    docker image inspect local/llama-cpp:cuda-prebuilt >nul 2>nul && set "START_BACKEND=cuda-prebuilt"
+    if not defined START_BACKEND docker image inspect local/llama-cpp:cpu-prebuilt >nul 2>nul && set "START_BACKEND=cpu-prebuilt"
+  ) else (
+    docker image inspect local/llama-cpp:cuda >nul 2>nul && set "START_BACKEND=cuda-source"
+    if not defined START_BACKEND docker image inspect local/llama-cpp:cpu >nul 2>nul && set "START_BACKEND=cpu-source"
+  )
+  if not defined START_BACKEND docker image inspect local/llama-cpp:cuda-prebuilt >nul 2>nul && set "START_BACKEND=cuda-prebuilt"
+  if not defined START_BACKEND docker image inspect local/llama-cpp:cpu-prebuilt >nul 2>nul && set "START_BACKEND=cpu-prebuilt"
+  if not defined START_BACKEND docker image inspect local/llama-cpp:cuda >nul 2>nul && set "START_BACKEND=cuda-source"
+  if not defined START_BACKEND docker image inspect local/llama-cpp:cpu >nul 2>nul && set "START_BACKEND=cpu-source"
+)
+if not defined START_BACKEND (
+  echo No installed llama.cpp image was found. Choose Install or reinstall from the main menu.
+  goto :mainMenu
+)
+set "START_PROFILE=cpu"
+set "START_IMAGE_MODE=source"
+if /i "!START_BACKEND!"=="cuda-prebuilt" (set "START_PROFILE=cuda"& set "START_IMAGE_MODE=prebuilt")
+if /i "!START_BACKEND!"=="cpu-prebuilt" set "START_IMAGE_MODE=prebuilt"
+if /i "!START_BACKEND!"=="cuda-source" set "START_PROFILE=cuda"
+echo !START_BACKEND!>.backend
+echo !START_IMAGE_MODE!>.image-mode
 set COMPOSE=docker compose -f docker/docker-compose.yml
 if /i "!START_PROFILE!"=="cuda" set COMPOSE=!COMPOSE! -f docker/docker-compose.cuda.yml
 if /i "!START_IMAGE_MODE!"=="prebuilt" if /i "!START_PROFILE!"=="cpu" set COMPOSE=!COMPOSE! -f docker/docker-compose.prebuilt.yml
