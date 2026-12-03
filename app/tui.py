@@ -177,11 +177,10 @@ class ManagerTui(App[int]):
                     yield Button("Connection details", id="details")
                 with Vertical(classes="action-group"):
                     yield Static("MODELS", classes="section-title")
+                    yield Button("Browse / delete models", id="cache")
                     yield Button("Add or switch a model", id="models")
                     yield Static("No model downloads running", id="download-summary", classes="action-description")
                     yield Button("View downloads", id="downloads")
-                    yield Static("Browse tool downloads and your manual GGUF files.", classes="action-description")
-                    yield Button("Browse / delete models", id="cache")
                 with Vertical(classes="action-group"):
                     yield Static("HUGGING FACE", classes="section-title")
                     yield Static("Checking token status...", id="hf-token-state", classes="action-description")
@@ -913,6 +912,10 @@ class ModelDownloadScreen(Screen[None]):
                     yield Button("Continue", id="download", variant="primary")
                     yield Button("Back", id="back")
             with Vertical(classes="model-card"):
+                yield Static("Model library", classes="model-title")
+                yield Static("Browse or delete tool-downloaded models and your own manual GGUF files.", classes="model-note")
+                yield Button("Browse / delete models", id="library")
+            with Vertical(classes="model-card"):
                 yield Static("Background downloads", classes="model-title")
                 yield Static("The model manager stays open while files download. Progress and pause controls are available from View downloads. You may start a second download in parallel or place it in the queue.", classes="model-note")
                 yield Button("View downloads", id="downloads")
@@ -939,6 +942,8 @@ class ModelDownloadScreen(Screen[None]):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "back":
             self.app.pop_screen()
+        elif event.button.id == "library":
+            self.app.push_screen(ModelLibraryScreen(self.manager_app))
         elif event.button.id == "downloads":
             self.app.push_screen(ModelDownloadsScreen(self.manager_app))
         elif event.button.id == "download":
