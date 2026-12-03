@@ -880,11 +880,6 @@ class ModelDownloadScreen(Screen[None]):
     .model-title { color: #f1f3f4; text-style: bold; }
     .model-note { color: #aab2bf; height: auto; padding: 0 0 1 0; }
     #model-select, #model-input { width: 1fr; margin: 0 0 1 0; }
-    .clear-select { height: 3; border: round #586174; background: #20232a; color: #f1f3f4; }
-    .clear-select > SelectCurrent { border: none; background: #20232a; padding: 0 1; }
-    .clear-select:focus > SelectCurrent { border: tall #8ab4f8; background: #262b35; }
-    .clear-select .down-arrow, .clear-select .up-arrow { color: #8ab4f8; text-style: bold; }
-    .clear-select > SelectOverlay { border: round #586174; background: #20232a; }
     .model-actions { height: auto; }
     .model-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
     """
@@ -909,7 +904,7 @@ class ModelDownloadScreen(Screen[None]):
                 local_models = self.manager_app.manager.local_models()
                 choices.extend((f"Local GGUF  |  {path.relative_to(root).as_posix()}", "local:" + path.relative_to(root).as_posix()) for path in local_models)
                 choices.append(("Enter a different model", "custom"))
-                yield Select(choices, value=choices[0][1] if choices else Select.BLANK, id="model-select", classes="clear-select")
+                yield Select(choices, value=choices[0][1] if choices else Select.BLANK, id="model-select")
                 yield Input(placeholder="owner/repository:Q4_K_M", id="model-input")
                 yield Static("Already downloaded models are detected before starting. You can reuse the files or explicitly replace that exact variant.", id="model-selection-note", classes="model-note")
                 with Horizontal(classes="model-actions"):
@@ -971,11 +966,6 @@ class ModelDownloadsScreen(Screen[None]):
     .download-title { color: #f1f3f4; text-style: bold; }
     .download-note { color: #aab2bf; height: auto; }
     .download-label { color: #c1c7d0; text-style: bold; height: auto; padding: 1 0 0 0; }
-    .clear-select { height: 3; border: round #586174; background: #20232a; color: #f1f3f4; }
-    .clear-select > SelectCurrent { border: none; background: #20232a; padding: 0 1; }
-    .clear-select:focus > SelectCurrent { border: tall #8ab4f8; background: #262b35; }
-    .clear-select .down-arrow, .clear-select .up-arrow { color: #8ab4f8; text-style: bold; }
-    .clear-select > SelectOverlay { border: round #586174; background: #20232a; }
     #download-list { height: auto; min-height: 3; color: #e8eaed; padding: 1 1; border: round #343943; background: #15181e; }
     .download-actions { height: auto; }
     .download-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
@@ -994,7 +984,7 @@ class ModelDownloadsScreen(Screen[None]):
                 yield Static("Progress is saved between sessions. Resume continues partial files from the local cache.", classes="download-note")
                 yield Static("", id="download-list")
                 yield Static("DOWNLOAD ACTIONS  ·  Click the field or press Enter to choose a download", classes="download-label")
-                yield Select([], prompt="Select a download", id="job-select", classes="clear-select", disabled=True)
+                yield Select([], prompt="Select a download", id="job-select", disabled=True)
                 with Horizontal(classes="download-actions"):
                     yield Button("Pause selected download", id="pause", disabled=True)
                     yield Button("Resume selected download", id="resume", disabled=True, variant="primary")
@@ -1170,11 +1160,6 @@ class WebSearchScreen(Screen[None]):
     .web-muted { color: #aab2bf; }
     .web-select-hint { height: auto; color: #c1c7d0; text-style: bold; padding: 1 0 0 0; }
     #profile-select { width: 1fr; margin: 0; }
-    .clear-select { height: 3; border: round #586174; background: #20232a; color: #f1f3f4; }
-    .clear-select > SelectCurrent { border: none; background: #20232a; padding: 0 1; }
-    .clear-select:focus > SelectCurrent { border: tall #8ab4f8; background: #262b35; }
-    .clear-select .down-arrow, .clear-select .up-arrow { color: #8ab4f8; text-style: bold; }
-    .clear-select > SelectOverlay { border: round #586174; background: #20232a; }
     #profile-note { height: auto; color: #aab2bf; padding: 0; }
     .web-actions { height: auto; }
     .web-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
@@ -1209,7 +1194,7 @@ class WebSearchScreen(Screen[None]):
             with Vertical(classes="web-card"):
                 yield Static("OPENCODE PROFILE", classes="web-title")
                 yield Static("Loading profiles...", id="profile-select-hint", classes="web-select-hint")
-                yield Select([], prompt="Choose an OpenCode profile", id="profile-select", classes="clear-select", disabled=True)
+                yield Select([], prompt="Choose an OpenCode profile", id="profile-select", disabled=True)
                 yield Static("Each Windows or WSL profile has its own OpenCode configuration.", id="profile-note")
                 with Horizontal(classes="web-actions"):
                     yield Button("Configure or repair", id="configure", variant="primary", disabled=True)
