@@ -763,6 +763,10 @@ class ManagerTui(App[int]):
             if download.is_gated_error(detail):
                 detail = "Hugging Face denied access. Accept the model terms, then save an authorized token in the manager."
             self._set_job(job_id, state="Failed", message=detail)
+        except Exception as exc:
+            # Never let an unexpected network/OS error crash the worker with a
+            # traceback; report it on the job instead.
+            self._set_job(job_id, state="Failed", message=f"{type(exc).__name__}: {exc}")
         finally:
             try:
                 self.call_from_thread(self._after_model_download, job_id)
@@ -810,7 +814,7 @@ class ManagerTui(App[int]):
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=4):
                     return True
-            except (urllib.error.URLError, TimeoutError):
+            except (urllib.error.URLError, TimeoutError, OSError):
                 pass
         self.manager.ensure_env()
         self.manager.ensure_model_dirs()
@@ -830,7 +834,7 @@ class ManagerTui(App[int]):
                 try:
                     with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=4):
                         return True
-                except (urllib.error.URLError, TimeoutError):
+                except (urllib.error.URLError, TimeoutError, OSError):
                     pass
             time.sleep(2)
         return False

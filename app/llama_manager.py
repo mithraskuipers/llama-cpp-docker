@@ -19,6 +19,7 @@ from getpass import getpass
 from pathlib import Path
 from typing import Any
 
+import download
 from download import RouterError, is_gated_error, ModelDownloader
 
 
@@ -1112,7 +1113,7 @@ class Manager:
             download.ModelDownloader(TextCallbacks()).run(model, self)
         except download.RouterError as exc:
             manager.say(str(exc), "red")
-            if download.is_gated_error(exc):
+            if download.is_gated_error(str(exc)):
                 manager.say("Request or accept access on the model page, save an authorized token with option 10, and retry.", "yellow")
             if "confirm completion" in str(exc):
                 manager.say("Partial and completed files remain under ./models/downloaded. Check option 9, then retry option 7 if the model is missing; llama.cpp can resume existing files.", "yellow")
@@ -1121,6 +1122,9 @@ class Manager:
             return False
         except KeyboardInterrupt:
             manager.say("\nDownload paused. Partial files remain and can resume next time.", "yellow")
+            return False
+        except Exception as exc:
+            manager.say(f"Download could not complete: {type(exc).__name__}: {exc}", "red")
             return False
         manager.say("\nModel downloaded and added to the router cache.", "green")
         manager.say(f"It is now available from http://localhost:{self.container_port(self.inspect())}.")

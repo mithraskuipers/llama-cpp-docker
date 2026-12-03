@@ -106,7 +106,7 @@ class ModelDownloader:
         request = urllib.request.Request(base_url + "/models/unload", data=payload, headers={"Content-Type": "application/json"}, method="POST")
         try:
             urllib.request.urlopen(request, timeout=10).close()
-        except (urllib.error.URLError, TimeoutError):
+        except (urllib.error.URLError, TimeoutError, OSError):
             pass
 
     def _open_sse(self, base_url: str) -> tuple[Any, "queue.Queue[str | None]", threading.Event]:
@@ -142,7 +142,7 @@ class ModelDownloader:
         try:
             with urllib.request.urlopen(base_url + "/health", timeout=4) as response:
                 return response.status < 400
-        except (urllib.error.URLError, TimeoutError, ValueError):
+        except (urllib.error.URLError, TimeoutError, ValueError, OSError):
             return False
 
     def run(self, model: str, manager: Any, *, replace_cache: bool = False, progress_offset: int = 0) -> None:
@@ -168,7 +168,7 @@ class ModelDownloader:
             try:
                 with urllib.request.urlopen(delete, timeout=30) as response:
                     result = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
-            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
+            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError, OSError) as exc:
                 raise RouterError(f"llama.cpp could not remove the cached model: {exc}") from exc
             if not isinstance(result, dict) or not result.get("success"):
                 raise RouterError("llama.cpp could not remove this cached model. Stop any active use and try again.")
@@ -179,7 +179,7 @@ class ModelDownloader:
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
                 result = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError, OSError) as exc:
             raise RouterError(self._describe_start_failure(exc)) from exc
         if not isinstance(result, dict) or not result.get("success"):
             error = (result or {}).get("error", {}).get("message", "llama.cpp rejected the download request")
@@ -274,7 +274,7 @@ class ModelDownloader:
             stream.close()
         try:
             urllib.request.urlopen(base_url + "/models?reload=1", timeout=15).close()
-        except (urllib.error.URLError, TimeoutError):
+        except (urllib.error.URLError, TimeoutError, OSError):
             pass
 
     def _describe_start_failure(self, exc: Exception) -> str:
