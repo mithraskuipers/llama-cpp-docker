@@ -135,6 +135,8 @@ while true; do
   case "${action,,}" in 1) break ;; 2) undo_linux_setup; exit $? ;; q) printf 'No changes made.\n'; exit 0 ;; *) printf 'Choose 1, 2, or Q.\n' ;; esac
 done
 printf '\nMODEL DISCOVERY\n'
+printf 'OpenCode tool use depends on the model following instructions and its llama.cpp chat template. Very small models may print fake tool commands instead of calling tools.\n'
+printf 'The suggested 1.5B DeepSeek is for basic chat; use the 8B Qwen3 suggestion for a better OpenCode experience.\n'
 printf '  1. Discover the model currently served by llama.cpp\n'
 printf '  2. Discover all cached models using llama.cpp multi-model router mode\n'
 printf '     Router mode loads at most one model at a time to limit memory use.\n'

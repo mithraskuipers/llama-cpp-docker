@@ -289,10 +289,16 @@ $health = $false
 try { $null = Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 3; $health = $true } catch { }
 if ($health) {
     $modelCount = 0
+    $modelIds = @()
     try { $inventory = Invoke-RestMethod -Uri "http://127.0.0.1:$port/models" -TimeoutSec 4; $modelCount = @($inventory.data).Count } catch {
         try { $inventory = Invoke-RestMethod -Uri "http://127.0.0.1:$port/v1/models" -TimeoutSec 4; $modelCount = @($inventory.data).Count } catch { }
     }
+    if ($inventory -and $inventory.data) { $modelIds = @($inventory.data | ForEach-Object { if ($_.id) { [string]$_.id } }) }
     Write-Host "llama.cpp: running on port $port; API currently lists $modelCount model(s)." -ForegroundColor Green
+    if ($modelIds.Count -gt 0) { Write-Host ('Available model: ' + ($modelIds -join ', ')) -ForegroundColor Gray }
+    if (($modelIds -join ' ') -match '(?i)1\.5B') {
+        Write-Host 'OpenCode warning: the active 1.5B model is very small and unreliable for coding-agent instructions and tool calls. Switch to the suggested 8B Qwen3 model for a better OpenCode experience.' -ForegroundColor Yellow
+    }
 } else { Write-Host "llama.cpp: not reachable on port $port. The plugin will keep checking after the service starts." -ForegroundColor Yellow }
 
 Write-Host ''
@@ -300,6 +306,7 @@ Write-Host 'MODEL DISCOVERY' -ForegroundColor Cyan
 Write-Host '  1. Discover the model currently served by llama.cpp'
 Write-Host '  2. Discover all cached models using llama.cpp multi-model router mode'
 Write-Host '     Router mode loads at most one model at a time to limit memory use.' -ForegroundColor DarkGray
+Write-Host 'Tool use depends on the selected model following instructions and its llama.cpp chat template. Very small models may print fake tool commands instead of calling tools.' -ForegroundColor Yellow
 while ($true) {
     $choice = Read-Host 'Choose [1/2], or Q to cancel'
     if ($choice -match '^(?i:q)$') { Write-Host 'No changes made.'; exit 0 }

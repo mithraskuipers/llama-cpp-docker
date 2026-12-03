@@ -20,7 +20,7 @@ if [[ -z "$model" && "${router_mode,,}" != true && -t 0 ]]; then
   if [[ "$choice" =~ ^[0-9]+$ ]] && ((choice >= 1 && choice <= ${#files[@]})); then
     model="${files[$((choice-1))]}"
   elif [[ "$choice" == d || "$choice" == D ]]; then
-    echo '  1) mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF:Q4_K_M (recommended starter, about 1.2 GB)'
+    echo '  1) mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF:Q4_K_M (small, basic chat; weak for OpenCode, about 1.2 GB)'
     echo '  2) ggml-org/gemma-3-1b-it-GGUF (small)'
     echo '  3) ggml-org/gemma-3-4b-it-GGUF'
     echo '  4) bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M'

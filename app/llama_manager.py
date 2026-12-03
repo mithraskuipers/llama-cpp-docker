@@ -31,7 +31,7 @@ IMAGE_TAGS = {
     "cuda-prebuilt": "local/llama-cpp:cuda-prebuilt",
 }
 SUGGESTIONS = [
-    ("DeepSeek R1 Distill Qwen 1.5B Abliterated, text, Q4_K_M", "mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF:Q4_K_M", 1_200_000_000),
+    ("DeepSeek R1 Distill Qwen 1.5B Abliterated, basic chat, Q4_K_M", "mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF:Q4_K_M", 1_200_000_000),
     ("Huihui Qwen3 VL 8B Abliterated, image + text, Q4_K_M", "noctrex/Huihui-Qwen3-VL-8B-Instruct-abliterated-GGUF:Q4_K_M", 5_800_000_000),
 ]
 
@@ -610,6 +610,7 @@ class Manager:
         self.say("Downloaded models: ./models/downloaded | Your own GGUF files: ./models/manual")
         if router:
             self.say("Router mode stays enabled. The selected model will download into its cache and become available automatically.", "cyan")
+        self.say("OpenCode tip: the 1.5B DeepSeek is very small and unreliable for coding-agent instructions and tool calls. Use the 8B Qwen3 suggestion for OpenCode.", "yellow")
         for index, (label, model, size) in enumerate(SUGGESTIONS, 1):
             cache = "cached locally" if self.model_cached(model) else f"download required, about {self.format_size(size)}"
             self.say(f"  {index}. {label} [{cache}]\n     {model}")
