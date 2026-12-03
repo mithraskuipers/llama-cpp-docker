@@ -85,17 +85,17 @@ class ManagerTui(App[int]):
     SUB_TITLE = "Local AI, made simple"
     CSS = """
     Screen {
-        background: #111318;
-        color: #f1f3f4;
+        background: #101216;
+        color: #eef1f6;
     }
     Header {
-        background: #111318;
-        color: #f1f3f4;
+        background: #101216;
+        color: #eef1f6;
         height: 1;
     }
     Footer {
-        background: #20232a;
-        color: #c1c7d0;
+        background: #1c2129;
+        color: #b9c2cf;
     }
     #page {
         width: 100%;
@@ -106,10 +106,10 @@ class ManagerTui(App[int]):
     #welcome {
         height: auto;
         padding: 0;
-        color: #aab2bf;
+        color: #aab3c0;
     }
     #welcome-title {
-        color: #f1f3f4;
+        color: #ffffff;
         text-style: bold;
     }
     #status-grid {
@@ -121,16 +121,16 @@ class ManagerTui(App[int]):
     .status-card {
         height: auto;
         min-height: 3;
-        border: round #343943;
-        background: #1b1e25;
+        border: round #2b3039;
+        background: #171a21;
         padding: 0 1;
     }
     .card-label {
-        color: #aab2bf;
+        color: #a8b2c0;
         text-style: bold;
     }
     .card-value {
-        color: #f1f3f4;
+        color: #ffffff;
         text-style: bold;
     }
     #section-grid {
@@ -141,47 +141,109 @@ class ManagerTui(App[int]):
     }
     .action-group {
         height: auto;
-        border: round #343943;
-        background: #1b1e25;
-        padding: 0 1;
+        border: round #2b3039;
+        background: #14161c;
+        padding: 0 0 1 0;
     }
     .section-title {
-        height: 1;
-        padding: 0;
-        color: #aab2bf;
+        height: 2;
+        padding: 0 1;
+        background: #232a37;
+        color: #e2e8f1;
         text-style: bold;
+        content-align: left middle;
     }
     .action-description {
         height: auto;
-        color: #aab2bf;
+        padding: 0 1;
+        color: #a8b2c0;
     }
     Button {
         width: auto;
         min-width: 0;
         height: 2;
-        padding: 0 1;
+        padding: 0 2;
         margin: 0 1 0 0;
-        border: none;
-        background: #1b1e25;
-        color: #e8eaed;
+        border: round #4a5d7a;
+        background: #2c3b52;
+        color: #e8edf5;
         content-align: left middle;
     }
-    Button:hover, Button:focus {
-        background: #2a303b;
-        color: #aecbfa;
+    Button:hover {
+        background: #3a4f6d;
+        border: round #6c86ad;
+        color: #ffffff;
+    }
+    Button:focus {
+        background: #3f5a7f;
+        border: round #7aa2f7;
+        color: #ffffff;
+        text-style: bold;
+    }
+    Button:disabled {
+        background: #1e232d;
+        border: round #2c313c;
+        color: #6b7483;
+        text-style: none;
     }
     Button.-primary {
-        background: #3b78d8;
+        background: #1f6feb;
+        border: round #5b9bff;
         color: #ffffff;
     }
     Button.-primary:hover, Button.-primary:focus {
-        background: #4b88e8;
+        background: #2b7bfa;
+        border: round #7db3ff;
+        color: #ffffff;
+    }
+    Button.-error {
+        background: #c1402e;
+        border: round #e07163;
+        color: #ffffff;
+    }
+    Button.-error:hover, Button.-error:focus {
+        background: #d14d39;
+        border: round #ee8a7d;
+        color: #ffffff;
+    }
+    .action-group Button {
+        width: 100%;
+        margin: 0 0 1 0;
+    }
+    Input {
+        border: tall #414d63;
+        background: #151923;
+        color: #eef1f6;
+    }
+    Input:focus {
+        border: tall #7aa2f7;
+    }
+    Select {
+        background: #1d2230;
+        color: #eef1f6;
+    }
+    Select SelectCurrent {
+        border: tall #414d63;
+        background: #1d2230;
+        color: #eef1f6;
+    }
+    Select:focus > SelectCurrent {
+        border: tall #7aa2f7;
+        background-tint: #7aa2f7 8%;
+    }
+    Select SelectOverlay {
+        border: tall #414d63;
+        background: #1c212b;
+        color: #eef1f6;
+    }
+    Select SelectOverlay > .option-list--option.--highlight {
+        background: #2f4a75;
         color: #ffffff;
     }
     #footer-note {
         height: auto;
         padding: 1 0 0 0;
-        color: #aab2bf;
+        color: #aab3c0;
     }
     """
     BINDINGS = [
@@ -344,7 +406,7 @@ class ManagerTui(App[int]):
             saved = bool(self.manager.env().get("HF_TOKEN", "").strip())
             widget = self._dashboard_query_one("#hf-token-state", Static)
             widget.update("Token saved locally · value hidden" if saved else "Not set · gated model downloads may need one")
-            widget.styles.color = "#81c995" if saved else "#e8aa57"
+            widget.styles.color = "#3fb950" if saved else "#d29922"
         except (AttributeError, RuntimeError):
             pass  # The dashboard screen may not be mounted yet.
 
@@ -414,19 +476,19 @@ class ManagerTui(App[int]):
         service_widget.update(service)
         service_lower = service.lower()
         if "failed" in service_lower or "health issue" in service_lower:
-            service_widget.styles.color = "#b3261e"
+            service_widget.styles.color = "#e05c4f"
         elif "ready" in service_lower or "running" in service_lower:
-            service_widget.styles.color = "#188038"
+            service_widget.styles.color = "#3fb950"
         elif "starting" in service_lower:
-            service_widget.styles.color = "#b06000"
+            service_widget.styles.color = "#d29922"
         else:
-            service_widget.styles.color = "#5f6368"
+            service_widget.styles.color = "#b9c2cf"
         backend_widget.update(backend)
-        backend_widget.styles.color = "#aab2bf" if backend == "Not installed" or backend == "Not available" else "#f1f3f4"
+        backend_widget.styles.color = "#a8b2c0" if backend == "Not installed" or backend == "Not available" else "#ffffff"
         docker_widget.update(docker)
-        docker_widget.styles.color = "#188038" if docker.startswith("Ready") else "#b06000"
+        docker_widget.styles.color = "#3fb950" if docker.startswith("Ready") else "#d29922"
         gpu_widget.update(gpu)
-        gpu_widget.styles.color = "#f1f3f4" if gpu != "CPU only" else "#aab2bf"
+        gpu_widget.styles.color = "#ffffff" if gpu != "CPU only" else "#a8b2c0"
 
     def action_refresh(self) -> None:
         self.notify("Refreshing service status", timeout=2)
@@ -816,9 +878,9 @@ class ModelDownloadScreen(Screen[None]):
     BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back")]
     CSS = """
     #model-page { height: 1fr; width: 100%; overflow-y: auto; padding: 1 3; }
-    .model-card { height: auto; border: round #343943; background: #1b1e25; padding: 1 2; margin: 0 0 1 0; }
-    .model-title { color: #f1f3f4; text-style: bold; }
-    .model-note { color: #aab2bf; height: auto; padding: 0 0 1 0; }
+    .model-card { height: auto; border: round #2b3039; background: #14161c; padding: 1 2; margin: 0 0 1 0; }
+    .model-title { color: #ffffff; text-style: bold; }
+    .model-note { color: #a8b2c0; height: auto; padding: 0 0 1 0; }
     #model-select, #model-input { width: 1fr; margin: 0 0 1 0; }
     .model-actions { height: auto; }
     .model-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
@@ -913,11 +975,11 @@ class ModelDownloadsScreen(Screen[None]):
     BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back"), Binding("r", "refresh_jobs", "Refresh")]
     CSS = """
     #downloads-page { height: 1fr; width: 100%; overflow-y: auto; padding: 1 3; }
-    .download-card { height: auto; border: round #343943; background: #1b1e25; padding: 1 2; margin: 0 0 1 0; }
-    .download-title { color: #f1f3f4; text-style: bold; }
-    .download-note { color: #aab2bf; height: auto; }
-    .download-label { color: #c1c7d0; text-style: bold; height: auto; padding: 1 0 0 0; }
-    #download-list { height: auto; min-height: 3; color: #e8eaed; padding: 1 1; border: round #343943; background: #15181e; }
+    .download-card { height: auto; border: round #2b3039; background: #14161c; padding: 1 2; margin: 0 0 1 0; }
+    .download-title { color: #ffffff; text-style: bold; }
+    .download-note { color: #a8b2c0; height: auto; }
+    .download-label { color: #d3dae5; text-style: bold; height: auto; padding: 1 0 0 0; }
+    #download-list { height: auto; min-height: 3; color: #eef1f6; padding: 1 1; border: round #2b3039; background: #151923; }
     .download-actions { height: auto; }
     .download-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
     """
@@ -962,8 +1024,8 @@ class ModelDownloadsScreen(Screen[None]):
             state = str(job.get("state", "Unknown"))
             model = escape(str(job.get("model", "Unknown model")))
             message = escape(str(job.get("message", "")))
-            colors = {"Downloading": "#81c995", "Complete": "#81c995", "Failed": "#f28b82", "Paused": "#e8aa57", "Pausing": "#e8aa57", "Queued": "#aab2bf", "Preparing": "#8ab4f8"}
-            color = colors.get(state, "#aab2bf")
+            colors = {"Downloading": "#3fb950", "Complete": "#3fb950", "Failed": "#e05c4f", "Paused": "#d29922", "Pausing": "#d29922", "Queued": "#b9c2cf", "Preparing": "#7aa2f7"}
+            color = colors.get(state, "#b9c2cf")
             percent_value = job.get("percent")
             if state == "Complete":
                 percent_value = 100
@@ -976,9 +1038,9 @@ class ModelDownloadsScreen(Screen[None]):
             if percent_value is not None:
                 percent_value = max(0, min(100, int(percent_value)))
                 fill = percent_value * bar_width // 100
-                bar = f"[{color}]{'━' * fill}[/][#343943]{'━' * (bar_width - fill)}[/] [bold]{percent_value:3d}%[/]"
+                bar = f"[{color}]{'━' * fill}[/][#3a4352]{'━' * (bar_width - fill)}[/] [bold]{percent_value:3d}%[/]"
             else:
-                bar = f"[dim #596273]{'━' * bar_width}[/]"
+                bar = f"[dim #6b7483]{'━' * bar_width}[/]"
             if state == "Downloading":
                 updated = job.get("speed_updated")
                 speed = self.manager_app._format_speed(job.get("speed_bps")) if updated and time.monotonic() - updated < 20 else "waiting for byte progress"
@@ -1045,12 +1107,12 @@ class ConnectionDetailsScreen(Screen[None]):
     BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back"), Binding("r", "refresh", "Refresh")]
     CSS = """
     #connection-page { height: 1fr; width: 100%; overflow-y: auto; padding: 1 3; }
-    .connection-card { height: auto; border: round #343943; background: #1b1e25; padding: 1 2; margin: 0 0 1 0; }
-    .connection-title { color: #f1f3f4; text-style: bold; }
-    .connection-note { color: #aab2bf; height: auto; }
+    .connection-card { height: auto; border: round #2b3039; background: #14161c; padding: 1 2; margin: 0 0 1 0; }
+    .connection-title { color: #ffffff; text-style: bold; }
+    .connection-note { color: #a8b2c0; height: auto; }
     #connection-status { height: auto; text-style: bold; padding: 0 0 1 0; }
-    #connection-info { height: auto; color: #e8eaed; padding: 1; border: round #343943; background: #15181e; }
-    #connection-logs { height: auto; max-height: 18; color: #c1c7d0; padding: 1; border: round #343943; background: #15181e; }
+    #connection-info { height: auto; color: #eef1f6; padding: 1; border: round #2b3039; background: #151923; }
+    #connection-logs { height: auto; max-height: 18; color: #c6cdd9; padding: 1; border: round #2b3039; background: #151923; }
     .connection-actions { height: auto; }
     .connection-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
     """
@@ -1085,23 +1147,23 @@ class ConnectionDetailsScreen(Screen[None]):
         lines: list[str] = []
         logs = ""
         if manager.docker("info", quiet=True).returncode:
-            status, color = "Docker is not running", "#e8aa57"
+            status, color = "Docker is not running", "#d29922"
             lines.extend(("Start Docker Desktop or Docker Engine, then select Refresh.", "The llama.cpp service addresses will appear here when Docker is available."))
         else:
             container = manager.inspect()
             if not container:
                 if manager.installed_images():
-                    status, color = "Service is stopped", "#e8aa57"
+                    status, color = "Service is stopped", "#d29922"
                     port = manager.configured_container_port()
                     lines.extend((f"Address when started: http://localhost:{port}", f"API: http://localhost:{port}/v1", f"Model list: http://localhost:{port}/v1/models", "Choose Start service on the dashboard to launch it."))
                 else:
-                    status, color = "llama.cpp is not installed", "#e8aa57"
+                    status, color = "llama.cpp is not installed", "#d29922"
                     lines.append("Install llama.cpp from the dashboard before connecting a client.")
             else:
                 state = container.get("State", {})
                 status, _ = manager.container_status(state)
                 status = status.replace("RUNNING and healthy", "Running and healthy").replace("RUNNING (health check failed)", "Running with a health issue").replace("RUNNING", "Running").replace("STOPPED", "Stopped").replace("NOT STARTED", "Not started").replace("FAILED", "Failed")
-                color = "#81c995" if state.get("Running") and (state.get("Health") or {}).get("Status") in ("healthy", "not available") else "#e8aa57"
+                color = "#3fb950" if state.get("Running") and (state.get("Health") or {}).get("Status") in ("healthy", "not available") else "#d29922"
                 port = manager.container_port(container)
                 image = (container.get("Config") or {}).get("Image", "unknown")
                 lines.append(f"Container image: {image}")
@@ -1151,12 +1213,12 @@ class ModelLibraryScreen(Screen[None]):
     BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back"), Binding("r", "refresh", "Refresh")]
     CSS = """
     #library-page { height: 1fr; width: 100%; overflow-y: auto; padding: 1 3; }
-    .library-card { height: auto; border: round #343943; background: #1b1e25; padding: 1 2; margin: 0 0 1 0; }
-    .library-title { color: #f1f3f4; text-style: bold; }
-    .library-note { color: #aab2bf; height: auto; padding: 0 0 1 0; }
-    .library-section { color: #c1c7d0; text-style: bold; height: auto; padding: 1 0 0 0; }
-    #library-list, #library-selected { height: auto; color: #e8eaed; padding: 1; border: round #343943; background: #15181e; }
-    #library-state { height: auto; color: #e8aa57; padding: 0 0 1 0; }
+    .library-card { height: auto; border: round #2b3039; background: #14161c; padding: 1 2; margin: 0 0 1 0; }
+    .library-title { color: #ffffff; text-style: bold; }
+    .library-note { color: #a8b2c0; height: auto; padding: 0 0 1 0; }
+    .library-section { color: #d3dae5; text-style: bold; height: auto; padding: 1 0 0 0; }
+    #library-list, #library-selected { height: auto; color: #eef1f6; padding: 1; border: round #2b3039; background: #151923; }
+    #library-state { height: auto; color: #d29922; padding: 0 0 1 0; }
     #library-model-select { width: 1fr; margin: 0 0 1 0; }
     .library-actions { height: auto; }
     .library-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
@@ -1301,12 +1363,12 @@ class ModelLibraryScreen(Screen[None]):
         self.query_one("#library-state", Static).update("Stop llama.cpp before deleting model files. Your models will remain installed." if running else "Deleting any item permanently removes only its shown model files.")
         tool = [item for item in entries if item["category"].startswith("Tool download")]
         manual = [item for item in entries if item["category"] == "Added manually"]
-        lines = [f"[bold #81c995]DOWNLOADED BY THIS TOOL[/]  [dim]{len(tool)} item(s)[/]" ]
-        lines.extend(f"  [#81c995]•[/] {escape(item['name'])}  [dim]{self.manager_app.manager.format_size(item['size'])}  ·  {escape(item['category'])}[/]" for item in tool)
+        lines = [f"[bold #3fb950]DOWNLOADED BY THIS TOOL[/]  [dim]{len(tool)} item(s)[/]" ]
+        lines.extend(f"  [#3fb950]•[/] {escape(item['name'])}  [dim]{self.manager_app.manager.format_size(item['size'])}  ·  {escape(item['category'])}[/]" for item in tool)
         if not tool:
             lines.append("  [dim]No tool-downloaded model files found.[/]")
-        lines.append("\n[bold #8ab4f8]ADDED MANUALLY[/]  [dim]These files are your own GGUFs.[/]")
-        lines.extend(f"  [#8ab4f8]•[/] {escape(item['name'])}  [dim]{self.manager_app.manager.format_size(item['size'])}  ·  models/manual[/]" for item in manual)
+        lines.append("\n[bold #7aa2f7]ADDED MANUALLY[/]  [dim]These files are your own GGUFs.[/]")
+        lines.extend(f"  [#7aa2f7]•[/] {escape(item['name'])}  [dim]{self.manager_app.manager.format_size(item['size'])}  ·  models/manual[/]" for item in manual)
         if not manual:
             lines.append("  [dim]No manual GGUF files found.[/]")
         self.query_one("#library-list", Static).update("\n".join(lines))
@@ -1418,13 +1480,13 @@ class ModelLibraryScreen(Screen[None]):
 class DeleteModelScreen(ModalScreen[bool]):
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
     CSS = """
-    ModalScreen { align: center middle; background: #000000 65%; }
-    #delete-model-box { width: 74; max-width: 92%; height: auto; border: round #586174; background: #20232a; padding: 1 2; }
+    ModalScreen { align: center middle; background: #000000 70%; }
+    #delete-model-box { width: 74; max-width: 92%; height: auto; border: round #6c86ad; background: #1d222b; padding: 1 2; }
     #delete-model-box Static { height: auto; padding: 0 0 1 0; }
     #delete-model-actions { height: auto; align-horizontal: right; }
-    #delete-model-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin-left: 1; }
-    .delete-model-title { color: #f1f3f4; text-style: bold; }
-    .delete-model-note { color: #c1c7d0; }
+    #delete-model-actions Button { width: auto; min-width: 0; height: 2; padding: 0 2; margin-left: 1; }
+    .delete-model-title { color: #ffffff; text-style: bold; }
+    .delete-model-note { color: #c6cdd9; }
     """
 
     def __init__(self, entry: dict[str, Any]) -> None:
@@ -1450,13 +1512,13 @@ class DeleteModelScreen(ModalScreen[bool]):
 class CachedModelScreen(ModalScreen[str | None]):
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
     CSS = """
-    ModalScreen { align: center middle; background: #000000 65%; }
-    #cached-box { width: 68; max-width: 92%; height: auto; border: round #586174; background: #20232a; padding: 1 2; }
+    ModalScreen { align: center middle; background: #000000 70%; }
+    #cached-box { width: 68; max-width: 92%; height: auto; border: round #6c86ad; background: #1d222b; padding: 1 2; }
     #cached-box Static { height: auto; padding: 0 0 1 0; }
     #cached-actions { height: auto; align-horizontal: right; }
-    #cached-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin-left: 1; }
-    .cache-heading { color: #f1f3f4; text-style: bold; }
-    .cache-note { color: #c1c7d0; }
+    #cached-actions Button { width: auto; min-width: 0; height: 2; padding: 0 2; margin-left: 1; }
+    .cache-heading { color: #ffffff; text-style: bold; }
+    .cache-note { color: #c6cdd9; }
     """
 
     def __init__(self, model: str, info: dict[str, Any]) -> None:
@@ -1514,21 +1576,21 @@ class WebSearchScreen(Screen[None]):
     BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back"), Binding("r", "refresh_status", "Refresh")]
     CSS = """
     #web-search-page { height: 1fr; width: 100%; overflow-y: auto; padding: 0 2 1 2; }
-    .web-card { height: auto; border: round #343943; background: #1b1e25; padding: 0 1; margin: 0 0 1 0; }
-    .web-title { color: #f1f3f4; text-style: bold; }
-    .web-muted { color: #aab2bf; }
-    .web-select-hint { height: auto; color: #c1c7d0; text-style: bold; padding: 1 0 0 0; }
+    .web-card { height: auto; border: round #2b3039; background: #14161c; padding: 0 1; margin: 0 0 1 0; }
+    .web-title { color: #ffffff; text-style: bold; }
+    .web-muted { color: #a8b2c0; }
+    .web-select-hint { height: auto; color: #d3dae5; text-style: bold; padding: 1 0 0 0; }
     #profile-select { width: 1fr; margin: 0; }
-    #profile-note { height: auto; color: #aab2bf; padding: 0; }
+    #profile-note { height: auto; color: #a8b2c0; padding: 0; }
     .web-actions { height: auto; }
-    .web-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
-    #web-log { display: none; height: 6; max-height: 10; border: round #343943; background: #15181e; margin: 1 0; }
+    .web-actions Button { width: auto; min-width: 0; height: 2; padding: 0 2; margin: 0 1 0 0; }
+    #web-log { display: none; height: 6; max-height: 10; border: round #2b3039; background: #151923; margin: 1 0; }
     #back { margin: 0; }
-    ModalScreen { align: center middle; background: #000000 65%; }
-    #confirm-box { width: 64; max-width: 90%; height: auto; border: round #586174; background: #20232a; padding: 1 1; }
+    ModalScreen { align: center middle; background: #000000 70%; }
+    #confirm-box { width: 64; max-width: 90%; height: auto; border: round #6c86ad; background: #1d222b; padding: 1 1; }
     #confirm-box Static { height: auto; padding: 0 0 1 0; }
     #confirm-buttons { height: auto; align-horizontal: right; }
-    #confirm-buttons Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin-left: 1; }
+    #confirm-buttons Button { width: auto; min-width: 0; height: 2; padding: 0 2; margin-left: 1; }
     """
 
     def __init__(self, manager: Any) -> None:
@@ -1613,7 +1675,7 @@ class WebSearchScreen(Screen[None]):
         state = labels.get(self._service.lower(), self._service.title())
         state_widget = self.query_one("#searxng-state", Static)
         state_widget.update(f"SearXNG  {state}")
-        state_widget.styles.color = "#81c995" if state == "Running" else "#e8aa57" if state in ("Stopped", "Not installed") else "#f28b82"
+        state_widget.styles.color = "#3fb950" if state == "Running" else "#d29922" if state in ("Stopped", "Not installed") else "#e05c4f"
         self.query_one("#searxng-address", Static).update(f"Search page: http://localhost:{self._port}")
         self.profiles = {str(item["Label"]): item for item in data.get("Profiles", [])}
         host_profile = self.profiles.get("Windows") if self.manager.windows else next(iter(self.profiles.values()), {})
