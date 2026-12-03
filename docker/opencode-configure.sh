@@ -99,6 +99,10 @@ undo_linux_setup() {
 }
 
 [[ -f .env ]] || cp .env.example .env
+if [[ "${1:-}" == --undo ]]; then
+  undo_linux_setup
+  exit $?
+fi
 port="$(env_value LLAMA_PORT 8080)"
 if command -v docker >/dev/null 2>&1; then
   published_port="$(docker inspect --format '{{range (index .NetworkSettings.Ports "8080/tcp")}}{{.HostPort}}{{end}}' llama-cpp 2>/dev/null || true)"

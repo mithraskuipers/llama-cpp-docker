@@ -1,3 +1,5 @@
+param([switch]$UndoAll)
+
 $ErrorActionPreference = 'Stop'
 $root = (Get-Location).Path
 $envPath = Join-Path $root '.env'
@@ -216,6 +218,31 @@ if ($script:wslCommand) {
         $pluginProbe = Invoke-Wsl 'config="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins"; test -f "$config/llama-cpp-docker.manifest" || test -f "$config/llama-cpp-discovery.ts"' $distro
         $wslProfiles += [pscustomobject]@{ Distro = $distro; Available = $available; Version = $version; Configured = ($pluginProbe.ExitCode -eq 0) }
     }
+}
+
+if ($UndoAll) {
+    $failures = @()
+    if ($windowsPluginPresent -and -not (Undo-WindowsPlugin $windowsPluginDirectory)) { $failures += 'Windows OpenCode' }
+    foreach ($profile in $wslProfiles | Where-Object { $_.Configured }) {
+        if (-not (Undo-WslPlugin $null $profile.Distro)) { $failures += "WSL: $($profile.Distro) OpenCode" }
+    }
+    if ($failures.Count -eq 0) {
+        $state = Read-SetupState
+        if (Test-Path -LiteralPath $statePath) {
+            if ($state.APP_ID -eq 'llama-cpp-docker') {
+                Restore-PreviousRouterSettings $state
+                Remove-Item -LiteralPath $statePath -Force
+            } else {
+                Write-Host 'The project OpenCode state file has no recognized ownership marker, so it was kept.' -ForegroundColor Yellow
+                exit 1
+            }
+        }
+        Write-Host 'All app-managed llama.cpp OpenCode plugins were removed.' -ForegroundColor Green
+        Write-Host 'User OpenCode settings outside the app-managed plugin files were left untouched.' -ForegroundColor Gray
+        exit 0
+    }
+    Write-Host ('Some OpenCode files were kept because ownership checks failed: ' + ($failures -join ', ')) -ForegroundColor Yellow
+    exit 1
 }
 
 Write-Host ''
