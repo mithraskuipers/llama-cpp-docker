@@ -13,6 +13,21 @@ function Get-EnvValue([string]$Name, [string]$Fallback) {
     return $Fallback
 }
 
+function Get-PublishedLlamaPort([int]$Fallback) {
+    $dockerCommand = Get-Command docker -ErrorAction SilentlyContinue
+    if (-not $dockerCommand) { return $Fallback }
+    foreach ($format in @(
+        '{{range (index .NetworkSettings.Ports "8080/tcp")}}{{.HostPort}}{{end}}',
+        '{{range (index .HostConfig.PortBindings "8080/tcp")}}{{.HostPort}}{{end}}'
+    )) {
+        try {
+            $value = (& $dockerCommand.Source inspect --format $format llama-cpp 2>$null | Select-Object -First 1)
+            if ([string]$value -match '^\s*(\d+)\s*$') { return [int]$matches[1] }
+        } catch { }
+    }
+    return $Fallback
+}
+
 function Set-EnvValue([string]$Name, [string]$Value) {
     $lines = @([System.IO.File]::ReadAllLines($envPath))
     $updated = New-Object 'System.Collections.Generic.List[string]'
@@ -167,6 +182,9 @@ function Install-WslPlugin([string]$BaseURL, [int]$Context, [bool]$RouterMode, [
 
 $port = 8080
 [void][int]::TryParse((Get-EnvValue 'LLAMA_PORT' '8080'), [ref]$port)
+$configuredPort = $port
+$port = Get-PublishedLlamaPort $port
+if ($port -ne $configuredPort) { Write-Host "Using Docker's actual published llama.cpp port: $port (project setting was $configuredPort)." -ForegroundColor Cyan }
 $context = 8192
 [void][int]::TryParse((Get-EnvValue 'LLAMA_CTX' '8192'), [ref]$context)
 $routerMode = (Get-EnvValue 'LLAMA_ROUTER_MODE' 'false') -match '^(?i:true|yes|1|on)$'
@@ -310,14 +328,25 @@ $state.ROUTER_MODE_APPLIED = if ($enableRouter) { 'true' } else { 'false' }
 if ($enableRouter) { $state.MODELS_MAX_TOUCHED = 'true'; $state.MODELS_MAX_APPLIED = '1' }
 $windowsURL = "http://127.0.0.1:$port"
 foreach ($profile in $installWslProfiles) {
-    $wslURL = "http://localhost:$port"
-    $localhostProbe = Invoke-Wsl "curl -fsS --max-time 2 '$wslURL/health' >/dev/null 2>&1" $profile.Distro
-    if ($localhostProbe.ExitCode -ne 0) {
-        $gateway = Invoke-Wsl 'ip route show | awk ''/default/ {print $3; exit}''' $profile.Distro
-        $gatewayIP = ([string]$gateway.Output).Trim()
-        if ($gatewayIP -match '^\d{1,3}(\.\d{1,3}){3}$') { $wslURL = "http://${gatewayIP}:$port" }
-        else { Write-Host "Could not detect the host address from $($profile.Distro). That profile will use localhost; update its plugin settings if needed." -ForegroundColor Yellow }
+    $candidates = @("http://localhost:$port")
+    $hostAddresses = Invoke-Wsl 'printf "%s\n" "$(ip route show | awk ''/default/ {print $3; exit}'')" "$(awk ''$1 == "nameserver" {print $2; exit}'' /etc/resolv.conf 2>/dev/null)"' $profile.Distro
+    foreach ($address in ([string]$hostAddresses.Output -split "`r?`n")) {
+        $address = $address.Trim()
+        if ($address -match '^\d{1,3}(\.\d{1,3}){3}$') {
+            $candidate = "http://${address}:$port"
+            if ($candidates -notcontains $candidate) { $candidates += $candidate }
+        }
     }
+    $wslURL = $null
+    foreach ($candidate in $candidates) {
+        $probe = Invoke-Wsl "curl -sS -o /dev/null --max-time 3 '$candidate/health'" $profile.Distro
+        if ($probe.ExitCode -eq 0) { $wslURL = $candidate; break }
+    }
+    if (-not $wslURL) {
+        $tested = $candidates -join ', '
+        throw "OpenCode in WSL distribution '$($profile.Distro)' cannot reach llama.cpp on port $port. Tested: $tested. Start the llama.cpp service, confirm it is healthy on Windows at http://localhost:$port, and check Docker Desktop WSL integration or WSL networking, then configure OpenCode again. No WSL plugin settings were written."
+    }
+    Write-Host "WSL: $($profile.Distro) will connect to $wslURL (verified reachable)." -ForegroundColor Green
     $profile | Add-Member -NotePropertyName BaseURL -NotePropertyValue $wslURL
 }
 if ($installWindows) {

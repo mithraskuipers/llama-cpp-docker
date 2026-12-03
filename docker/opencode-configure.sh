@@ -100,6 +100,16 @@ undo_linux_setup() {
 
 [[ -f .env ]] || cp .env.example .env
 port="$(env_value LLAMA_PORT 8080)"
+if command -v docker >/dev/null 2>&1; then
+  published_port="$(docker inspect --format '{{range (index .NetworkSettings.Ports "8080/tcp")}}{{.HostPort}}{{end}}' llama-cpp 2>/dev/null || true)"
+  if [[ ! "$published_port" =~ ^[0-9]+$ ]]; then
+    published_port="$(docker inspect --format '{{range (index .HostConfig.PortBindings "8080/tcp")}}{{.HostPort}}{{end}}' llama-cpp 2>/dev/null || true)"
+  fi
+  if [[ "$published_port" =~ ^[0-9]+$ ]]; then
+    if [[ "$published_port" != "$port" ]]; then printf 'Using Docker published port %s (project setting was %s).\n' "$published_port" "$port"; fi
+    port="$published_port"
+  fi
+fi
 context="$(env_value LLAMA_CTX 8192)"
 router_mode="$(env_value LLAMA_ROUTER_MODE false)"
 router_mode="${router_mode,,}"
