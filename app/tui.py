@@ -40,11 +40,11 @@ class ManagerTui(App[int]):
         width: 100%;
         height: 1fr;
         overflow-y: auto;
-        padding: 1 3 2 3;
+        padding: 0 2 1 2;
     }
     #welcome {
         height: auto;
-        padding: 1 0;
+        padding: 0;
         color: #aab2bf;
     }
     #welcome-title {
@@ -53,13 +53,13 @@ class ManagerTui(App[int]):
     }
     #status-grid {
         grid-size: 2;
-        grid-gutter: 1 2;
+        grid-gutter: 0 1;
         height: auto;
-        margin: 1 0 2 0;
+        margin: 0 0 1 0;
     }
     .status-card {
         height: auto;
-        min-height: 5;
+        min-height: 3;
         border: round #343943;
         background: #1b1e25;
         padding: 0 1;
@@ -74,26 +74,27 @@ class ManagerTui(App[int]):
     }
     #section-grid {
         grid-size: 2;
-        grid-gutter: 1 3;
+        grid-gutter: 0 1;
         height: auto;
     }
     .action-group {
         height: auto;
         border: round #343943;
         background: #1b1e25;
-        padding: 0 1 1 1;
+        padding: 0 1;
     }
     .section-title {
-        height: 2;
-        padding: 1 0 0 0;
+        height: 1;
+        padding: 0;
         color: #aab2bf;
         text-style: bold;
     }
     Button {
-        width: 1fr;
-        min-width: 24;
-        height: 3;
-        margin: 0;
+        width: auto;
+        min-width: 0;
+        height: 2;
+        padding: 0 1;
+        margin: 0 1 0 0;
         border: none;
         background: #1b1e25;
         color: #e8eaed;
@@ -325,21 +326,21 @@ class WebSearchScreen(Screen[None]):
 
     BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back"), Binding("r", "refresh_status", "Refresh")]
     CSS = """
-    #web-search-page { height: 1fr; width: 100%; overflow-y: auto; padding: 1 3 2 3; }
-    .web-card { height: auto; border: round #343943; background: #1b1e25; padding: 1 2; margin: 0 0 1 0; }
+    #web-search-page { height: 1fr; width: 100%; overflow-y: auto; padding: 0 2 1 2; }
+    .web-card { height: auto; border: round #343943; background: #1b1e25; padding: 0 1; margin: 0 0 1 0; }
     .web-title { color: #f1f3f4; text-style: bold; }
     .web-muted { color: #aab2bf; }
-    #profile-select { width: 1fr; margin: 1 0; }
-    #profile-note { height: auto; color: #aab2bf; padding: 0 0 1 0; }
+    #profile-select { width: 1fr; margin: 0; }
+    #profile-note { height: auto; color: #aab2bf; padding: 0; }
     .web-actions { height: auto; }
-    .web-actions Button { width: 1fr; min-width: 20; margin: 0 1 0 0; }
-    #web-log { display: none; height: 8; max-height: 12; border: round #343943; background: #15181e; margin: 1 0; }
-    #back { margin: 1 0 0 0; }
+    .web-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
+    #web-log { display: none; height: 6; max-height: 10; border: round #343943; background: #15181e; margin: 1 0; }
+    #back { margin: 0; }
     ModalScreen { align: center middle; background: #000000 65%; }
-    #confirm-box { width: 64; max-width: 90%; height: auto; border: round #586174; background: #20232a; padding: 1 2; }
+    #confirm-box { width: 64; max-width: 90%; height: auto; border: round #586174; background: #20232a; padding: 1 1; }
     #confirm-box Static { height: auto; padding: 0 0 1 0; }
     #confirm-buttons { height: auto; align-horizontal: right; }
-    #confirm-buttons Button { width: auto; min-width: 16; margin-left: 1; }
+    #confirm-buttons Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin-left: 1; }
     """
 
     def __init__(self, manager: Any) -> None:
