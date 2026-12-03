@@ -585,7 +585,7 @@ class ManagerTui(App[int]):
             job["message"] = f"Resuming from {self.manager.format_size(job['done'])} already downloaded"
         self.download_jobs.append(job)
         self._persist_download_jobs()
-        self.manager.set_env({"LLAMA_MODEL": model, "LLAMA_ROUTER_MODE": "true"})
+        self.manager.set_env({"LLAMA_MODEL": model, "LLAMA_ROUTER_MODE": "true", "LLAMA_ARG_HF_FILE": ""})
         self._dashboard_query_one("#download-summary", Static).update(self._download_summary())
         self.notify("Added to the download queue." if queued else "Download started in the background. You can keep using the manager.", title="Model download", timeout=5)
         self.refresh_status()
@@ -808,7 +808,9 @@ class ManagerTui(App[int]):
                 pass
         self.manager.ensure_env()
         self.manager.ensure_model_dirs()
-        self.manager.set_env({"LLAMA_ROUTER_MODE": "true", "LLAMA_MODELS_MAX": env.get("LLAMA_MODELS_MAX") or "1"})
+        # Router mode must not inherit a stale --hf-file override from a prior
+        # single-model selection; it makes every download "succeed" with no bytes.
+        self.manager.set_env({"LLAMA_ROUTER_MODE": "true", "LLAMA_MODELS_MAX": env.get("LLAMA_MODELS_MAX") or "1", "LLAMA_ARG_HF_FILE": ""})
         profile, mode = self.manager.backend(container)
         if not self.manager.start_compose(profile, mode, build=False, quiet=True):
             return False

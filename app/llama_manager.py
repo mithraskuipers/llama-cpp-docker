@@ -397,9 +397,14 @@ class Manager:
                 continue
             os.environ["LLAMA_PORT"] = str(port)
             if router:
+                # Router mode must not carry a single-model --hf-file override
+                # into every child server it spawns; a stale LLAMA_ARG_HF_FILE
+                # in .env makes each download "succeed" instantly with no bytes
+                # (llama-server applies it as --hf-file to any repo).
                 os.environ["LLAMA_ROUTER_MODE"] = "true"
                 os.environ["LLAMA_MODEL"] = ""
                 os.environ["LLAMA_ARG_HF_FILE"] = ""
+                self.set_env({"LLAMA_ROUTER_MODE": "true", "LLAMA_MODEL": "", "LLAMA_ARG_HF_FILE": ""})
             if not quiet:
                 self.say(f"Starting llama.cpp on host port {port}...", "cyan")
             args = [*command, "up", "-d", "--force-recreate"]
