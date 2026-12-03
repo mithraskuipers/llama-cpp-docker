@@ -89,6 +89,10 @@ class ManagerTui(App[int]):
         color: #aab2bf;
         text-style: bold;
     }
+    .action-description {
+        height: auto;
+        color: #aab2bf;
+    }
     Button {
         width: auto;
         min-width: 0;
@@ -171,10 +175,16 @@ class ManagerTui(App[int]):
                     yield Button("Install or reinstall", id="install")
                     yield Button("Uninstall", id="uninstall")
                 with Vertical(classes="action-group"):
-                    yield Static("CONFIGURATION AND INTEGRATIONS", classes="section-title")
+                    yield Static("CONFIGURATION", classes="section-title")
                     yield Button("Context window", id="context")
-                    yield Button("OpenCode connection", id="opencode")
-                    yield Button("Web search", id="websearch")
+                with Vertical(classes="action-group"):
+                    yield Static("OPENCODE CONNECTION", classes="section-title")
+                    yield Static("Connect OpenCode to your local server.", classes="action-description")
+                    yield Button("Configure OpenCode", id="opencode")
+                with Vertical(classes="action-group"):
+                    yield Static("WEB SEARCH", classes="section-title")
+                    yield Static("Manage SearXNG search for OpenCode.", classes="action-description")
+                    yield Button("Manage web search", id="websearch")
             yield Static("Setup opens a focused terminal flow and returns here. Web search stays in this dashboard. Use Tab and Enter, R to refresh, or Q to quit.", id="footer-note")
         yield Footer()
 
