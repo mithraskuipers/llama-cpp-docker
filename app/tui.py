@@ -880,6 +880,11 @@ class ModelDownloadScreen(Screen[None]):
     .model-title { color: #f1f3f4; text-style: bold; }
     .model-note { color: #aab2bf; height: auto; padding: 0 0 1 0; }
     #model-select, #model-input { width: 1fr; margin: 0 0 1 0; }
+    .clear-select { height: 3; border: round #586174; background: #20232a; color: #f1f3f4; }
+    .clear-select > SelectCurrent { border: none; background: #20232a; padding: 0 1; }
+    .clear-select:focus > SelectCurrent { border: tall #8ab4f8; background: #262b35; }
+    .clear-select .down-arrow, .clear-select .up-arrow { color: #8ab4f8; text-style: bold; }
+    .clear-select > SelectOverlay { border: round #586174; background: #20232a; }
     .model-actions { height: auto; }
     .model-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
     """
@@ -894,6 +899,7 @@ class ModelDownloadScreen(Screen[None]):
             with Vertical(classes="model-card"):
                 yield Static("Add a model", classes="model-title")
                 yield Static("Choose a suggestion or enter any Hugging Face GGUF repository. Downloads are saved under models/downloaded. The saved Hugging Face token is used automatically.", classes="model-note")
+                yield Static("MODEL CHOICE  ·  Click the field or press Enter to open the list", classes="model-title")
                 choices = []
                 for label, model, estimate in self.manager_app.manager.suggestions:
                     cached = self.manager_app.manager.model_cache_info(model)
@@ -903,7 +909,7 @@ class ModelDownloadScreen(Screen[None]):
                 local_models = self.manager_app.manager.local_models()
                 choices.extend((f"Local GGUF  |  {path.relative_to(root).as_posix()}", "local:" + path.relative_to(root).as_posix()) for path in local_models)
                 choices.append(("Enter a different model", "custom"))
-                yield Select(choices, value=choices[0][1] if choices else Select.BLANK, id="model-select")
+                yield Select(choices, value=choices[0][1] if choices else Select.BLANK, id="model-select", classes="clear-select")
                 yield Input(placeholder="owner/repository:Q4_K_M", id="model-input")
                 yield Static("Already downloaded models are detected before starting. You can reuse the files or explicitly replace that exact variant.", id="model-selection-note", classes="model-note")
                 with Horizontal(classes="model-actions"):
@@ -964,6 +970,12 @@ class ModelDownloadsScreen(Screen[None]):
     .download-card { height: auto; border: round #343943; background: #1b1e25; padding: 1 2; margin: 0 0 1 0; }
     .download-title { color: #f1f3f4; text-style: bold; }
     .download-note { color: #aab2bf; height: auto; }
+    .download-label { color: #c1c7d0; text-style: bold; height: auto; padding: 1 0 0 0; }
+    .clear-select { height: 3; border: round #586174; background: #20232a; color: #f1f3f4; }
+    .clear-select > SelectCurrent { border: none; background: #20232a; padding: 0 1; }
+    .clear-select:focus > SelectCurrent { border: tall #8ab4f8; background: #262b35; }
+    .clear-select .down-arrow, .clear-select .up-arrow { color: #8ab4f8; text-style: bold; }
+    .clear-select > SelectOverlay { border: round #586174; background: #20232a; }
     #download-list { height: auto; min-height: 3; color: #e8eaed; padding: 1 1; border: round #343943; background: #15181e; }
     .download-actions { height: auto; }
     .download-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
@@ -981,7 +993,8 @@ class ModelDownloadsScreen(Screen[None]):
                 yield Static("Model downloads", classes="download-title")
                 yield Static("Progress is saved between sessions. Resume continues partial files from the local cache.", classes="download-note")
                 yield Static("", id="download-list")
-                yield Select([], prompt="Select a download for actions", id="job-select", disabled=True)
+                yield Static("DOWNLOAD ACTIONS  ·  Click the field or press Enter to choose a download", classes="download-label")
+                yield Select([], prompt="Select a download", id="job-select", classes="clear-select", disabled=True)
                 with Horizontal(classes="download-actions"):
                     yield Button("Pause selected download", id="pause", disabled=True)
                     yield Button("Resume selected download", id="resume", disabled=True, variant="primary")
@@ -1155,7 +1168,13 @@ class WebSearchScreen(Screen[None]):
     .web-card { height: auto; border: round #343943; background: #1b1e25; padding: 0 1; margin: 0 0 1 0; }
     .web-title { color: #f1f3f4; text-style: bold; }
     .web-muted { color: #aab2bf; }
+    .web-select-hint { height: auto; color: #c1c7d0; text-style: bold; padding: 1 0 0 0; }
     #profile-select { width: 1fr; margin: 0; }
+    .clear-select { height: 3; border: round #586174; background: #20232a; color: #f1f3f4; }
+    .clear-select > SelectCurrent { border: none; background: #20232a; padding: 0 1; }
+    .clear-select:focus > SelectCurrent { border: tall #8ab4f8; background: #262b35; }
+    .clear-select .down-arrow, .clear-select .up-arrow { color: #8ab4f8; text-style: bold; }
+    .clear-select > SelectOverlay { border: round #586174; background: #20232a; }
     #profile-note { height: auto; color: #aab2bf; padding: 0; }
     .web-actions { height: auto; }
     .web-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
@@ -1189,7 +1208,8 @@ class WebSearchScreen(Screen[None]):
                 yield LoadingIndicator(id="profile-loading")
             with Vertical(classes="web-card"):
                 yield Static("OPENCODE PROFILE", classes="web-title")
-                yield Select([], prompt="Loading profiles...", id="profile-select", disabled=True)
+                yield Static("Loading profiles...", id="profile-select-hint", classes="web-select-hint")
+                yield Select([], prompt="Choose an OpenCode profile", id="profile-select", classes="clear-select", disabled=True)
                 yield Static("Each Windows or WSL profile has its own OpenCode configuration.", id="profile-note")
                 with Horizontal(classes="web-actions"):
                     yield Button("Configure or repair", id="configure", variant="primary", disabled=True)
@@ -1288,6 +1308,11 @@ class WebSearchScreen(Screen[None]):
         self._set_profile_actions(profile)
         if not profile:
             return
+        hint = self.query_one("#profile-select-hint", Static)
+        if len(self.profiles) > 1:
+            hint.update(f"Selected: {label}  ·  Click the outlined field or press Enter to switch profiles")
+        else:
+            hint.update(f"Selected profile: {label}")
         configured = bool(profile.get("Configured"))
         opencode_ready = profile.get("OpenCode") == "CLI available"
         docker_ready = profile.get("Docker") == "Available"
