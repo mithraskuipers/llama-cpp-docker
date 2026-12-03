@@ -203,7 +203,7 @@ class ManagerTui(App[int]):
     def on_mount(self) -> None:
         self._ui_ready = True
         self._apply_layout(self.size.width)
-        self.query_one("#start", Button).focus()
+        self._dashboard_query_one("#start", Button).focus()
         self.refresh_status()
         self.sync_router_downloads()
 
@@ -213,8 +213,12 @@ class ManagerTui(App[int]):
 
     def _apply_layout(self, width: int) -> None:
         columns = 1 if width < 72 else 2
-        self.query_one("#status-grid", Grid).styles.grid_size_columns = columns
-        self.query_one("#section-grid", Grid).styles.grid_size_columns = columns
+        self._dashboard_query_one("#status-grid", Grid).styles.grid_size_columns = columns
+        self._dashboard_query_one("#section-grid", Grid).styles.grid_size_columns = columns
+
+    def _dashboard_query_one(self, selector: str, widget_type: Any) -> Any:
+        """Find a dashboard widget even when a modal or secondary screen is active."""
+        return self.screen_stack[0].query_one(selector, widget_type)
 
     @work(thread=True, exclusive=True)
     def refresh_status(self) -> None:
@@ -264,9 +268,9 @@ class ManagerTui(App[int]):
         self._service_label = service
         self._backend_label = backend
         self._docker_label = docker
-        start_button = self.query_one("#start", Button)
-        details_button = self.query_one("#details", Button)
-        install_button = self.query_one("#install", Button)
+        start_button = self._dashboard_query_one("#start", Button)
+        details_button = self._dashboard_query_one("#details", Button)
+        install_button = self._dashboard_query_one("#install", Button)
         start_button.variant = "default"
         details_button.variant = "default"
         install_button.variant = "default"
@@ -277,11 +281,11 @@ class ManagerTui(App[int]):
                 start_button.variant = "primary"
             elif "running" in service.lower():
                 details_button.variant = "primary"
-        service_widget = self.query_one("#service-value", Static)
-        model_widget = self.query_one("#model-value", Static)
-        backend_widget = self.query_one("#backend-value", Static)
-        docker_widget = self.query_one("#docker-value", Static)
-        gpu_widget = self.query_one("#gpu-value", Static)
+        service_widget = self._dashboard_query_one("#service-value", Static)
+        model_widget = self._dashboard_query_one("#model-value", Static)
+        backend_widget = self._dashboard_query_one("#backend-value", Static)
+        docker_widget = self._dashboard_query_one("#docker-value", Static)
+        gpu_widget = self._dashboard_query_one("#gpu-value", Static)
         service_widget.update(service)
         service_lower = service.lower()
         if "failed" in service_lower or "health issue" in service_lower:
@@ -377,7 +381,7 @@ class ManagerTui(App[int]):
         }
         self.download_jobs.append(job)
         self.manager.set_env({"LLAMA_MODEL": model, "LLAMA_ROUTER_MODE": "true"})
-        self.query_one("#download-summary", Static).update(self._download_summary())
+        self._dashboard_query_one("#download-summary", Static).update(self._download_summary())
         self.notify("Added to the download queue." if queued else "Download started in the background. You can keep using the manager.", title="Model download", timeout=5)
         self.refresh_status()
         if queued:
@@ -456,9 +460,9 @@ class ManagerTui(App[int]):
                     job.update(update)
             else:
                 self.download_jobs.append({"id": "remote-" + update["model"], "replace": False, **update})
-        self.query_one("#download-summary", Static).update(self._download_summary())
+        self._dashboard_query_one("#download-summary", Static).update(self._download_summary())
         for screen in self.screen_stack:
-            if isinstance(screen, ModelDownloadsScreen):
+            if isinstance(screen, ModelDownloadsScreen) and screen.is_mounted:
                 screen.refresh_jobs()
                 break
 
@@ -473,11 +477,11 @@ class ManagerTui(App[int]):
         if job:
             job.update(update)
         try:
-            self.query_one("#download-summary", Static).update(self._download_summary())
+            self._dashboard_query_one("#download-summary", Static).update(self._download_summary())
         except Exception:
             pass
         for screen in self.screen_stack:
-            if isinstance(screen, ModelDownloadsScreen):
+            if isinstance(screen, ModelDownloadsScreen) and screen.is_mounted:
                 screen.refresh_jobs()
                 break
 
@@ -710,14 +714,13 @@ class ManagerTui(App[int]):
         for key in ("LLAMA_MODEL", "LLAMA_ROUTER_MODE", "LLAMA_ARG_HF_FILE"):
             os.environ.pop(key, None)
         self.notify("Local model selected. Starting the service with that file.", title="Local model", timeout=5)
-        self._run_flow("start", lambda: self.manager.start_service(force=True))
 
     def action_open_downloads(self) -> None:
         self.push_screen(ModelDownloadsScreen(self))
 
     def _run_flow(self, action: str, callback: Any) -> None:
         self._busy = True
-        for button in self.query(Button):
+        for button in self.screen_stack[0].query(Button):
             button.disabled = True
         self.notify("Opening setup", title=action.replace("_", " ").title(), timeout=2)
         try:
@@ -729,7 +732,7 @@ class ManagerTui(App[int]):
             self.notify(f"{type(exc).__name__}: {exc}", title="Action failed", severity="error", timeout=8)
         finally:
             self._busy = False
-            for button in self.query(Button):
+            for button in self.screen_stack[0].query(Button):
                 button.disabled = False
             self.refresh_status()
 
@@ -808,6 +811,7 @@ class ModelDownloadScreen(Screen[None]):
             if not entered and isinstance(selected, str) and selected.startswith("local:"):
                 self.manager_app.use_local_model(selected.removeprefix("local:"))
                 self.app.pop_screen()
+                self.manager_app.call_after_refresh(lambda: self.manager_app._run_flow("start", lambda: self.manager_app.manager.start_service(force=True)))
                 return
             model = entered
             if not model:
