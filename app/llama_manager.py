@@ -1155,6 +1155,13 @@ class Manager:
             file.unlink(missing_ok=True)
         self.say("Images and container removed. Downloaded and local models were kept.", "green")
 
+    def delete_all(self) -> int:
+        """Run the full cleanup (containers, images, network, .env, venv,
+        OpenCode setup, and optional model files). Returns an exit code."""
+        self.say("", "gray")
+        from delete_all import Cleanup
+        return Cleanup().run()
+
     def host_integration(self, name: str, *args: str) -> None:
         helper = ROOT / "docker" / f"{name}.{ 'ps1' if self.windows else 'sh' }"
         if not helper.is_file():
@@ -1268,9 +1275,11 @@ class Manager:
             self.say("  11. Configure or undo OpenCode connection")
             self.say("\nWEB SEARCH", "cyan")
             self.say("  12. Configure OpenCode web search (SearXNG)")
+            self.say("\nMAINTENANCE", "cyan")
+            self.say("  13. Delete all project resources (full cleanup)")
             self.say("\n  Q. Quit", "gray")
             self.say("\n" + "-" * 64, "gray")
-            choice = self.ask("Select an option [1-12, Q]: ").lower()
+            choice = self.ask("Select an option [1-13, Q]: ").lower()
             if choice == "q":
                 self.say("Goodbye.")
                 return 0
@@ -1286,7 +1295,8 @@ class Manager:
             elif choice == "10": self.configure_token()
             elif choice == "11": self.host_integration("opencode-configure")
             elif choice == "12": self.host_integration("web-search")
-            else: self.say("Enter 1 to 12, or Q to quit.", "yellow")
+            elif choice == "13": self.delete_all()
+            else: self.say("Enter 1 to 13, or Q to quit.", "yellow")
 
     def manage_model(self) -> None:
         if not self.installed_images() and not self.inspect():

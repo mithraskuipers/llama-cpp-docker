@@ -321,6 +321,10 @@ class ManagerTui(App[int]):
                     yield Static("WEB SEARCH", classes="section-title")
                     yield Static("Manage SearXNG search for OpenCode.", classes="action-description")
                     yield Button("Manage web search", id="websearch")
+                with Vertical(classes="action-group"):
+                    yield Static("FULL CLEANUP", classes="section-title")
+                    yield Static("Remove containers, images, .env, OpenCode setup, and optionally models.", classes="action-description")
+                    yield Button("Delete all project resources", id="deleteall", variant="error")
             yield Static("Manage the service, models, downloads, and integrations here. Use Tab and Enter, R to refresh, or Q to quit.", id="footer-note")
         yield Footer()
 
@@ -544,6 +548,33 @@ class ManagerTui(App[int]):
             self._run_flow(action, callback)
         elif action == "websearch":
             self.push_screen(WebSearchScreen(self.manager))
+        elif action == "deleteall":
+            self.push_screen(ConfirmDeleteAllScreen(), self._delete_all_confirmed)
+
+    def _delete_all_confirmed(self, confirmed: bool | None) -> None:
+        if not confirmed:
+            return
+        # Full cleanup removes this project's .venv (which is running the app),
+        # .env, images, containers, and optionally models. It must run after the
+        # app exits, so hand it off to a detached process and quit. Use a system
+        # interpreter, not the venv one, because the venv is about to be deleted.
+        interpreter = sys.executable
+        if Path(sys.executable).is_relative_to(Path(__file__).resolve().parent.parent / ".venv"):
+            for candidate in (Path(sys.base_prefix) / "python.exe", Path(sys.base_prefix) / "bin/python"):
+                if candidate.is_file():
+                    interpreter = str(candidate)
+                    break
+        try:
+            subprocess.Popen(
+                [interpreter, str(Path(__file__).resolve().parent / "delete_all.py")],
+                cwd=str(Path(__file__).resolve().parent.parent),
+                creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            )
+        except OSError:
+            self.notify("Could not start the full cleanup.", title="Cleanup failed", severity="error", timeout=8)
+            return
+        self.notify("Cleanup started in a separate window. The app will close now.", title="Full cleanup", timeout=6)
+        self.exit(0)
 
     def begin_model_download(self, model: str, *, replace_cache: bool = False, queued: bool = False) -> None:
         model = model.strip()
@@ -1927,6 +1958,26 @@ class ConfirmClearDownloadsScreen(ModalScreen[str]):
 
     def action_cancel(self) -> None:
         self.dismiss(None)
+
+
+class ConfirmDeleteAllScreen(ModalScreen[bool]):
+    """Ask before removing all project resources (full cleanup)."""
+
+    CSS = WebSearchScreen.CSS
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="confirm-box"):
+            yield Static("Delete ALL project resources?", classes="web-title")
+            yield Static("This removes the llama.cpp and SearXNG containers, project images and network, generated SearXNG data, .env, and the Python environment. App-managed OpenCode setup is also removed. Model files under models/ are kept unless you also choose to delete them. Project source files and Git history are kept.", classes="web-muted")
+            with Horizontal(id="confirm-buttons"):
+                yield Button("Cancel", id="cancel")
+                yield Button("Delete everything", id="confirm", variant="error")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "confirm")
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
 
 
 def run(manager: Any) -> int:
