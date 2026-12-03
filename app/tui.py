@@ -9,7 +9,6 @@ import subprocess
 import re
 import time
 import threading
-import queue
 import os
 import urllib.error
 import urllib.parse
@@ -24,6 +23,56 @@ from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Footer, Header, Input, LoadingIndicator, RichLog, Select, Static
 from rich.markup import escape
+
+import download
+
+
+class _TuiDownloadCallbacks(download.DownloadCallbacks):
+    """Adapt the shared downloader to the dashboard's job list."""
+
+    def __init__(self, manager_app: ManagerTui, job: dict[str, Any], job_id: str, base_url: str) -> None:
+        super().__init__()
+        self.manager_app = manager_app
+        self.job = job
+        self.job_id = job_id
+        self.base_url = base_url
+        self._announced_finalizing = False
+        self._last_progress_bytes = 0
+
+    def say(self, value: str) -> None:
+        self.manager_app._set_job(self.job_id, message=value)
+
+    def set_progress(self, done: int, total: int, percent: int | None) -> None:
+        manager_app = self.manager_app
+        if done > self._last_progress_bytes:
+            self._last_progress_bytes = done
+        self.manager_app._record_download_speed(self.job, done)
+        if percent is not None and percent >= 100 and not self._announced_finalizing:
+            self._announced_finalizing = True
+            message = "All bytes received. llama.cpp is finalizing model files."
+        else:
+            message = "Downloading model files"
+        self.manager_app._set_job(
+            self.job_id,
+            state="Downloading",
+            message=message,
+            done=done,
+            total=total,
+            percent=percent,
+            speed_bps=self.job.get("speed_bps"),
+            speed_updated=self.job.get("speed_updated"),
+            speed_samples=self.job.get("speed_samples", []),
+        )
+
+    def should_cancel(self) -> bool:
+        return self.job.get("_pause_requested") is True
+
+    def mark_paused(self) -> None:
+        self.job["_paused"] = True
+        self.manager_app._set_job(self.job_id, state="Paused", message="Paused. Partial files are kept and can resume later.")
+
+    def model_status(self, base_url: str, model: str) -> tuple[str, bool]:
+        return self.manager_app.manager.router_model_status(base_url, model)
 
 
 class ManagerTui(App[int]):
@@ -293,8 +342,8 @@ class ManagerTui(App[int]):
             widget = self._dashboard_query_one("#hf-token-state", Static)
             widget.update("Token saved locally · value hidden" if saved else "Not set · gated model downloads may need one")
             widget.styles.color = "#81c995" if saved else "#e8aa57"
-        except Exception:
-            pass
+        except (AttributeError, RuntimeError):
+            pass  # The dashboard screen may not be mounted yet.
 
     @work(thread=True, exclusive=True)
     def refresh_status(self) -> None:
@@ -458,6 +507,7 @@ class ManagerTui(App[int]):
             "id": str(int(time.time() * 1000)), "model": model, "state": "Queued" if queued else "Preparing",
             "done": 0, "total": 0, "percent": None, "message": "Waiting for another download" if queued else "Preparing the llama.cpp model manager",
             "replace": replace_cache, "speed_samples": [], "speed_bps": None, "speed_updated": None,
+            "_pause_requested": False, "_paused": False,
         }
         info = self.manager.model_cache_info(model)
         previous = next((item for item in reversed(self.download_jobs) if item["model"].lower() == model.lower() and item.get("total")), None)
@@ -507,6 +557,8 @@ class ManagerTui(App[int]):
         job["speed_samples"] = []
         job["speed_bps"] = None
         job["speed_updated"] = None
+        job["_pause_requested"] = False
+        job["_paused"] = False
         job["state"] = "Preparing"
         job["message"] = f"Resuming from {self.manager.format_size(job.get('done', 0))} already downloaded" if job.get("done") else "Resuming download from saved partial files"
         self._publish_job(job)
@@ -611,8 +663,8 @@ class ManagerTui(App[int]):
             self._persist_download_jobs()
         try:
             self._dashboard_query_one("#download-summary", Static).update(self._download_summary())
-        except Exception:
-            pass
+        except (AttributeError, RuntimeError):
+            pass  # The dashboard screen may not be mounted yet.
         for screen in self.screen_stack:
             if isinstance(screen, ModelDownloadsScreen) and screen.is_mounted:
                 screen.refresh_jobs()
@@ -634,140 +686,10 @@ class ManagerTui(App[int]):
                 self._set_job(job_id, state="Preparing", message="Starting or checking the llama.cpp model manager")
                 if not self._ensure_router():
                     raise RuntimeError("Could not start the llama.cpp model manager. Check Docker and the installed image, then retry.")
-            container = self.manager.inspect()
-            port = self.manager.container_port(container)
-            if not port.isdigit():
-                raise RuntimeError("The model manager started without a published port.")
-            base_url = f"http://127.0.0.1:{port}"
-            if job.get("replace"):
-                self._set_job(job_id, state="Preparing", message="Removing the selected cached variant")
-                query = urllib.parse.urlencode({"model": model})
-                delete = urllib.request.Request(base_url + "/models?" + query, method="DELETE")
-                with urllib.request.urlopen(delete, timeout=30) as response:
-                    result = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
-                if not result.get("success"):
-                    raise RuntimeError("llama.cpp could not remove this cached model. Stop any active use and try again.")
-            payload = json.dumps({"model": model, "sidecars": ["mmproj"]}).encode("utf-8")
-            request = urllib.request.Request(base_url + "/models", data=payload, headers={"Content-Type": "application/json"}, method="POST")
-            self._set_job(job_id, state="Downloading", message="Connecting to Hugging Face and checking model files")
-            with urllib.request.urlopen(request, timeout=30) as response:
-                result = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
-            if not result.get("success"):
-                error = result.get("error", {}).get("message", "llama.cpp rejected the download request")
-                raise RuntimeError(str(error))
-            with urllib.request.urlopen(base_url + "/models/sse", timeout=3600) as stream:
-                events: queue.Queue[str | None] = queue.Queue()
-                stop_reader = threading.Event()
-
-                def read_events() -> None:
-                    try:
-                        while not stop_reader.is_set():
-                            raw = stream.readline()
-                            if not raw:
-                                break
-                            events.put(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
-                    except (OSError, ValueError):
-                        pass
-                    finally:
-                        events.put(None)
-
-                reader = threading.Thread(target=read_events, daemon=True)
-                reader.start()
-                event_name = ""
-                completed = False
-                last_progress = last_status_check = time.monotonic()
-                finalizing_since: float | None = None
-                done = total = 0
-                stream_closed = False
-                try:
-                    while True:
-                        now = time.monotonic()
-                        try:
-                            line = events.get(timeout=2)
-                        except queue.Empty:
-                            line = ""
-                        if line is None:
-                            stream_closed = True
-                            line = ""
-                        if line.startswith("event:"):
-                            event_name = line[6:].strip()
-                        elif line.startswith("data:"):
-                            try:
-                                event = json.loads(line[5:].strip())
-                            except json.JSONDecodeError:
-                                event = {}
-                            if event.get("model", "").lower() == model.lower():
-                                name = event.get("event") or event_name
-                                data = event.get("data") or {}
-                                if name == "download_progress":
-                                    progress = data.get("progress", data) if isinstance(data, dict) else {}
-                                    counters = list(progress.values()) if isinstance(progress, dict) else []
-                                    reported_done = sum(int(item.get("done", 0)) for item in counters if isinstance(item, dict))
-                                    total = sum(int(item.get("total", 0)) for item in counters if isinstance(item, dict))
-                                    offset = int(job.get("progress_offset") or 0)
-                                    done = offset + reported_done if offset and reported_done < offset else reported_done
-                                    done = max(done, int(job.get("done") or 0))
-                                    if offset and job.get("total") and total < int(job["total"]):
-                                        total += offset
-                                    percent = min(100, int(done * 100 / total)) if total else None
-                                    self._record_download_speed(job, done)
-                                    if done > int(job.get("last_progress_bytes") or 0):
-                                        last_progress = now
-                                        job["last_progress_bytes"] = done
-                                    if percent is not None and percent >= 100:
-                                        if finalizing_since is None:
-                                            finalizing_since = now
-                                        message = "All bytes received. llama.cpp is finalizing model files."
-                                    else:
-                                        message = "Downloading model files"
-                                    self._set_job(job_id, state="Downloading", message=message, done=done, total=total, percent=percent, speed_bps=job.get("speed_bps"), speed_updated=job.get("speed_updated"), speed_samples=job.get("speed_samples", []))
-                                elif name == "download_finished":
-                                    completed = True
-                                    break
-                                elif name == "download_failed":
-                                    if isinstance(data, dict) and data.get("stopped"):
-                                        self._set_job(job_id, state="Paused", message="Paused. Partial files are kept and can resume later.")
-                                        return
-                                    raise RuntimeError("llama.cpp reported that the model download failed. Review Docker logs for details.")
-                        now = time.monotonic()
-                        if now - last_status_check >= 10:
-                            last_status_check = now
-                            try:
-                                model_state, listed = self.manager.router_model_status(base_url, model)
-                                if listed and model_state in ("unloaded", "loaded", "sleeping"):
-                                    completed = True
-                                    break
-                                if model_state == "failed":
-                                    raise RuntimeError("llama.cpp could not finalize this model. Review Docker logs, then retry; completed files are kept.")
-                            except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError):
-                                pass
-                        if finalizing_since is not None and now - finalizing_since >= 300:
-                            self._request_pause(base_url, model)
-                            raise RuntimeError("Progress reached 100%, but llama.cpp did not confirm completion after 5 minutes. The download was paused; partial files remain. Check View downloads and retry if needed.")
-                        if finalizing_since is None and now - last_progress >= 600:
-                            self._request_pause(base_url, model)
-                            raise RuntimeError("No download progress arrived for 10 minutes. The download was paused and partial files are kept. Check Docker logs and internet access, then retry.")
-                        if stream_closed:
-                            model_state, listed = self.manager.router_model_status(base_url, model)
-                            completed = listed and model_state in ("unloaded", "loaded", "sleeping")
-                            if completed:
-                                break
-                            raise RuntimeError("llama.cpp closed its progress stream before confirming completion. Check View downloads and retry if needed; existing files remain available.")
-                finally:
-                    stop_reader.set()
-                    stream.close()
-            if not completed:
-                raise RuntimeError("The progress stream closed before llama.cpp confirmed completion. Reopen View downloads to check whether the model is available.")
-            try:
-                urllib.request.urlopen(base_url + "/models?reload=1", timeout=15).close()
-            except (urllib.error.URLError, TimeoutError):
-                pass
-            size = self.manager.format_size(int(job.get("total") or 0)) if job.get("total") else "size unavailable"
-            total = int(job.get("total") or 0)
-            self._set_job(job_id, state="Complete", done=max(total, int(job.get("done") or 0)), total=total, percent=100, message=f"Ready in models/downloaded ({size})")
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError, RuntimeError, OSError) as exc:
+            self._download_model(job, model, job_id)
+        except RuntimeError as exc:
             detail = str(exc)
-            if re.search(r"403|401|restricted|authorized|gated", detail, re.I):
+            if download.is_gated_error(detail):
                 detail = "Hugging Face denied access. Accept the model terms, then save an authorized token in the manager."
             self._set_job(job_id, state="Failed", message=detail)
         finally:
@@ -775,6 +697,30 @@ class ManagerTui(App[int]):
                 self.call_from_thread(self._after_model_download, job_id)
             except RuntimeError:
                 pass
+
+    def _download_model(self, job: dict[str, Any], model: str, job_id: str) -> None:
+        base_url = f"http://127.0.0.1:{self.manager.container_port(self.manager.inspect())}"
+        if job.get("replace"):
+            self._set_job(job_id, state="Preparing", message="Removing the selected cached variant")
+            query = urllib.parse.urlencode({"model": model})
+            delete = urllib.request.Request(base_url + "/models?" + query, method="DELETE")
+            try:
+                with urllib.request.urlopen(delete, timeout=30) as response:
+                    result = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
+            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
+                raise RuntimeError(f"llama.cpp could not remove the cached model: {exc}") from exc
+            if not result.get("success"):
+                raise RuntimeError("llama.cpp could not remove this cached model. Stop any active use and try again.")
+
+        callbacks = _TuiDownloadCallbacks(self, job, job_id, base_url)
+        offset = int(job.get("progress_offset") or 0)
+        downloader = download.ModelDownloader(callbacks)
+        downloader.run(model, self.manager, progress_offset=offset)
+        if job.get("_paused"):
+            return
+        size = self.manager.format_size(int(job.get("total") or 0)) if job.get("total") else "size unavailable"
+        total = int(job.get("total") or 0)
+        self._set_job(job_id, state="Complete", done=max(total, int(job.get("done") or 0)), total=total, percent=100, message=f"Ready in models/downloaded ({size})")
 
     def _after_model_download(self, _job_id: str) -> None:
         self.refresh_status()
@@ -816,32 +762,13 @@ class ManagerTui(App[int]):
             time.sleep(2)
         return False
 
-    @staticmethod
-    def _request_pause(base_url: str, model: str) -> None:
-        payload = json.dumps({"model": model}).encode("utf-8")
-        request = urllib.request.Request(base_url + "/models/unload", data=payload, headers={"Content-Type": "application/json"}, method="POST")
-        try:
-            urllib.request.urlopen(request, timeout=10).close()
-        except (urllib.error.URLError, TimeoutError):
-            pass
-
     def pause_model_download(self, job_id: str) -> None:
         job = next((item for item in self.download_jobs if item["id"] == job_id), None)
         if not job or job["state"] != "Downloading":
             return
         self._set_job(job_id, state="Pausing", message="Pause requested. Keeping completed and partial files.")
-        self._pause_model_download(job)
-
-    @work(thread=True, group="model-download-control", exclusive=False)
-    def _pause_model_download(self, job: dict[str, Any]) -> None:
-        try:
-            port = self.manager.container_port(self.manager.inspect())
-            payload = json.dumps({"model": job["model"]}).encode("utf-8")
-            request = urllib.request.Request(f"http://127.0.0.1:{port}/models/unload", data=payload, headers={"Content-Type": "application/json"}, method="POST")
-            urllib.request.urlopen(request, timeout=15).close()
-            self._set_job(job["id"], state="Paused", message="Paused. Partial files are saved and can be resumed.")
-        except (urllib.error.URLError, TimeoutError) as exc:
-            self._set_job(job["id"], state="Failed", message=f"Could not pause the download: {exc}")
+        job["_pause_requested"] = True
+        self._publish_job(job)
 
     def cancel_queued_download(self, job_id: str) -> None:
         self._set_job(job_id, state="Cancelled", message="Removed from the download queue")

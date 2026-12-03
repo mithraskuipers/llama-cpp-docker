@@ -7,7 +7,6 @@ import argparse
 import ctypes
 import json
 import os
-import queue
 import re
 import shutil
 import socket
@@ -16,10 +15,11 @@ import sys
 import time
 import urllib.error
 import urllib.request
-import threading
 from getpass import getpass
 from pathlib import Path
 from typing import Any
+
+from download import RouterError, is_gated_error, ModelDownloader
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -970,169 +970,51 @@ class Manager:
         if model.lower().endswith(".gguf"):
             self.say("This local GGUF is already available to the router. No download is needed.", "green")
             return True
-        if not re.fullmatch(r"[^/\s]+/[^/\s]+(?::[^/\s]+)?", model):
-            self.say("Router downloads need a Hugging Face model in user/repository:quantization format.", "red")
-            return False
-        container = self.inspect()
-        port = self.container_port(container)
-        if not port.isdigit():
-            self.say("The router has no published host port. Restart the service and try again.", "red")
-            return False
-        base_url = f"http://127.0.0.1:{port}"
-        try:
-            with urllib.request.urlopen(base_url + "/health", timeout=4) as response:
-                if response.status >= 400:
-                    raise urllib.error.HTTPError(base_url + "/health", response.status, "unhealthy", response.headers, None)
-        except (urllib.error.URLError, TimeoutError) as exc:
-            self.say(f"The router is not responding at {base_url}: {exc}", "red")
-            return False
-
-        events: queue.Queue[str | None] = queue.Queue()
-        stop_reader = threading.Event()
-        stream: Any = None
-
-        def read_events() -> None:
-            try:
-                while not stop_reader.is_set():
-                    line = stream.readline()
-                    if not line:
-                        break
-                    events.put(line.decode("utf-8", errors="replace").rstrip("\r\n"))
-            except (OSError, ValueError):
-                pass
-            finally:
-                events.put(None)
-
-        try:
-            stream = urllib.request.urlopen(base_url + "/models/sse", timeout=3600)
-            reader = threading.Thread(target=read_events, daemon=True)
-            reader.start()
-        except urllib.error.URLError as exc:
-            self.say(f"Could not open llama.cpp download progress: {exc}", "red")
-            return False
-
-        payload = json.dumps({"model": model, "sidecars": ["mmproj"]}).encode("utf-8")
-        request = urllib.request.Request(base_url + "/models", data=payload, headers={"Content-Type": "application/json"}, method="POST")
         self.say("\nMODEL DOWNLOAD", "cyan")
         self.say(f"Model: {model}\nDestination: ./models/downloaded\nPress X to pause. Partial files can resume later.")
-        try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                reply = response.read().decode("utf-8", errors="replace")
-            if '"success":true' not in reply.replace(" ", ""):
-                raise RuntimeError(reply or "The router rejected the download request.")
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, RuntimeError) as exc:
-            self.say(f"The router could not start the download: {exc}", "red")
-            if re.search(r"403|401|restricted|authorized|gated", str(exc), re.I):
-                self.say("Request or accept access on the model page, save an authorized token with option 10, and retry.", "yellow")
-            stop_reader.set()
-            stream.close()
-            return False
+        manager = self
 
-        event_name = ""
-        last_report = time.monotonic()
-        last_status_check = last_report
-        completion_started: float | None = None
-        done = total = 0
-        finished = failed = False
-        finalization_timed_out = False
+        class TextCallbacks(download.DownloadCallbacks):
+            def __init__(self) -> None:
+                self._announced_finalizing = False
+
+            def say(self, value: str) -> None:
+                manager.say(value, "gray")
+
+            def set_progress(self, done: int, total: int, percent: int | None) -> None:
+                if not total:
+                    return
+                fill = (percent or 0) * 24 // 100
+                manager.say(f"\r  [{'#' * fill}{'.' * (24 - fill)}] {percent:3}%  {manager.format_size(done)} / {manager.format_size(total)}", "cyan")
+                if percent == 100 and not self._announced_finalizing:
+                    self._announced_finalizing = True
+                    manager.say("\nAll expected bytes have arrived. Waiting for llama.cpp to finalize the model files...", "gray")
+
+            def should_cancel(self) -> bool:
+                return manager.read_key().lower() == "x"
+
+            def mark_paused(self) -> None:
+                manager.say("\n\nDownload paused. Partial files remain and can resume next time.", "yellow")
+
+            def model_status(self, base_url: str, model: str) -> tuple[str, bool]:
+                return manager.router_model_status(base_url, model)
+
         try:
-            while not (finished or failed):
-                try:
-                    line = events.get(timeout=0.25)
-                except queue.Empty:
-                    line = ""
-                if line is None:
-                    line = ""
-                if line.startswith("event:"):
-                    event_name = line[6:].strip()
-                elif line.startswith("data:"):
-                    try:
-                        item = json.loads(line[5:].strip())
-                    except json.JSONDecodeError:
-                        continue
-                    if item.get("model") != model:
-                        continue
-                    event_name = item.get("event") or event_name
-                    if event_name == "download_finished":
-                        finished = True
-                    elif event_name == "download_failed":
-                        failed = True
-                    elif event_name == "download_progress":
-                        counters = item.get("data", {}).get("progress", item.get("data", {}))
-                        if isinstance(counters, dict):
-                            counters = list(counters.values())
-                        done = sum(int(value.get("done", 0)) for value in counters if isinstance(value, dict))
-                        total = sum(int(value.get("total", 0)) for value in counters if isinstance(value, dict))
-                        if total:
-                            percent = min(100, done * 100 // total)
-                            fill = percent * 24 // 100
-                            self.say(f"\r  [{'#' * fill}{'.' * (24 - fill)}] {percent:3}%  {self.format_size(done)} / {self.format_size(total)}", "cyan")
-                            if percent >= 100 and completion_started is None:
-                                completion_started = time.monotonic()
-                                self.say("\nAll expected bytes have arrived. Waiting for llama.cpp to finalize the model files...", "gray")
-                now = time.monotonic()
-                if now - last_status_check >= 10:
-                    last_status_check = now
-                    try:
-                        model_state, listed = self.router_model_status(base_url, model)
-                        if listed and model_state in ("unloaded", "loaded", "sleeping"):
-                            finished = True
-                            break
-                        if model_state == "failed":
-                            failed = True
-                            break
-                    except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError):
-                        pass
-                if completion_started is not None and now - completion_started >= 300 and not finished:
-                    unload = json.dumps({"model": model}).encode("utf-8")
-                    stop_request = urllib.request.Request(base_url + "/models/unload", data=unload, headers={"Content-Type": "application/json"}, method="POST")
-                    try:
-                        urllib.request.urlopen(stop_request, timeout=10).close()
-                    except (urllib.error.URLError, TimeoutError):
-                        pass
-                    finalization_timed_out = True
-                    failed = True
-                    break
-                cancel = self.read_key().lower() == "x"
-                if cancel:
-                    unload = json.dumps({"model": model}).encode("utf-8")
-                    stop_request = urllib.request.Request(base_url + "/models/unload", data=unload, headers={"Content-Type": "application/json"}, method="POST")
-                    try:
-                        urllib.request.urlopen(stop_request, timeout=10).close()
-                    except (urllib.error.URLError, TimeoutError):
-                        pass
-                    self.say("\n\nDownload paused. Partial files remain and can resume next time.", "yellow")
-                    return False
-                if time.monotonic() - last_report >= 30:
-                    self.say("\nDownloading or finalizing the model. Files remain under ./models/downloaded.", "gray")
-                    last_report = time.monotonic()
+            download.ModelDownloader(TextCallbacks()).run(model, self)
+        except download.RouterError as exc:
+            manager.say(str(exc), "red")
+            if download.is_gated_error(exc):
+                manager.say("Request or accept access on the model page, save an authorized token with option 10, and retry.", "yellow")
+            if "confirm completion" in str(exc):
+                manager.say("Partial and completed files remain under ./models/downloaded. Check option 9, then retry option 7 if the model is missing; llama.cpp can resume existing files.", "yellow")
+            elif "could not finalize" in str(exc) or "download failed" in str(exc):
+                manager.docker("logs", "--tail=60", "llama-cpp", capture=False)
+            return False
         except KeyboardInterrupt:
-            unload = json.dumps({"model": model}).encode("utf-8")
-            stop_request = urllib.request.Request(base_url + "/models/unload", data=unload, headers={"Content-Type": "application/json"}, method="POST")
-            try:
-                urllib.request.urlopen(stop_request, timeout=10).close()
-            except (urllib.error.URLError, TimeoutError):
-                pass
-            self.say("\nDownload paused. Partial files remain and can resume next time.", "yellow")
+            manager.say("\nDownload paused. Partial files remain and can resume next time.", "yellow")
             return False
-        finally:
-            stop_reader.set()
-            stream.close()
-
-        if finalization_timed_out:
-            self.say("\nThe byte counter reached 100%, but llama.cpp did not confirm completion after 5 minutes.", "yellow")
-            self.say("Partial and completed files remain under ./models/downloaded. Check option 9, then retry option 7 if the model is missing; llama.cpp can resume existing files.", "yellow")
-            return False
-        if failed or not finished:
-            self.say("llama.cpp reported that the download failed. Recent service output:", "red")
-            self.docker("logs", "--tail=60", "llama-cpp", capture=False)
-            return False
-        try:
-            urllib.request.urlopen(base_url + "/models?reload=1", timeout=15).close()
-        except (urllib.error.URLError, TimeoutError):
-            pass
-        self.say("\nModel downloaded and added to the router cache.", "green")
-        self.say(f"It is now available from http://localhost:{port}.")
+        manager.say("\nModel downloaded and added to the router cache.", "green")
+        manager.say(f"It is now available from http://localhost:{self.container_port(self.inspect())}.")
         return True
 
     @staticmethod
@@ -1353,5 +1235,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
     raise SystemExit(main())
