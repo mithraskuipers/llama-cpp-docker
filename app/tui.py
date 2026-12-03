@@ -390,7 +390,7 @@ class ManagerTui(App[int]):
         if action == "models" and self._backend_label == "Not installed":
             self.notify("Install the llama.cpp image first, then add a model.", title="Installation required", severity="warning", timeout=8)
             return
-        needs_docker = {"start", "stop", "restart", "details", "install", "uninstall", "models"}
+        needs_docker = {"start", "stop", "restart", "install", "uninstall", "models"}
         if action in needs_docker and not self._docker_label.startswith("Ready"):
             self.notify(self._docker_label, title="Docker is not ready", severity="warning", timeout=8)
             return
@@ -398,7 +398,6 @@ class ManagerTui(App[int]):
             "start": self.manager.start_service,
             "stop": self.manager.stop_service,
             "restart": lambda: self.manager.start_service(restart=True),
-            "details": self.manager.show_status,
             "token": self.manager.configure_token,
             "install": self.manager.install,
             "uninstall": self.manager.uninstall,
@@ -408,6 +407,8 @@ class ManagerTui(App[int]):
         callback = callbacks.get(action)
         if action == "models":
             self.push_screen(ModelDownloadScreen(self))
+        elif action == "details":
+            self.push_screen(ConnectionDetailsScreen(self.manager))
         elif action == "cache":
             self.push_screen(ModelLibraryScreen(self))
         elif action == "downloads":
@@ -1091,6 +1092,112 @@ class ModelDownloadsScreen(Screen[None]):
 
     def action_refresh_jobs(self) -> None:
         self.refresh_jobs()
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
+class ConnectionDetailsScreen(Screen[None]):
+    """Keep service endpoints and access guidance visible until the user leaves."""
+
+    BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back"), Binding("r", "refresh", "Refresh")]
+    CSS = """
+    #connection-page { height: 1fr; width: 100%; overflow-y: auto; padding: 1 3; }
+    .connection-card { height: auto; border: round #343943; background: #1b1e25; padding: 1 2; margin: 0 0 1 0; }
+    .connection-title { color: #f1f3f4; text-style: bold; }
+    .connection-note { color: #aab2bf; height: auto; }
+    #connection-status { height: auto; text-style: bold; padding: 0 0 1 0; }
+    #connection-info { height: auto; color: #e8eaed; padding: 1; border: round #343943; background: #15181e; }
+    #connection-logs { height: auto; max-height: 18; color: #c1c7d0; padding: 1; border: round #343943; background: #15181e; }
+    .connection-actions { height: auto; }
+    .connection-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
+    """
+
+    def __init__(self, manager: Any) -> None:
+        super().__init__()
+        self.manager = manager
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=False)
+        with VerticalScroll(id="connection-page"):
+            with Vertical(classes="connection-card"):
+                yield Static("Connection details", classes="connection-title")
+                yield Static("These addresses stay visible while you use this screen.", classes="connection-note")
+                yield Static("Checking service...", id="connection-status")
+                yield Static("Loading connection information...", id="connection-info")
+            with Vertical(classes="connection-card"):
+                yield Static("RECENT SERVICE OUTPUT", classes="connection-title")
+                yield Static("No recent service output.", id="connection-logs")
+            with Horizontal(classes="connection-actions"):
+                yield Button("Refresh", id="refresh")
+                yield Button("Back to dashboard", id="back")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#back", Button).focus()
+        self.refresh_details()
+
+    @work(thread=True, exclusive=True)
+    def refresh_details(self) -> None:
+        manager = self.manager
+        lines: list[str] = []
+        logs = ""
+        if manager.docker("info", quiet=True).returncode:
+            status, color = "Docker is not running", "#e8aa57"
+            lines.extend(("Start Docker Desktop or Docker Engine, then select Refresh.", "The llama.cpp service addresses will appear here when Docker is available."))
+        else:
+            container = manager.inspect()
+            if not container:
+                if manager.installed_images():
+                    status, color = "Service is stopped", "#e8aa57"
+                    port = manager.configured_container_port()
+                    lines.extend((f"Address when started: http://localhost:{port}", f"API: http://localhost:{port}/v1", f"Model list: http://localhost:{port}/v1/models", "Choose Start service on the dashboard to launch it."))
+                else:
+                    status, color = "llama.cpp is not installed", "#e8aa57"
+                    lines.append("Install llama.cpp from the dashboard before connecting a client.")
+            else:
+                state = container.get("State", {})
+                status, _ = manager.container_status(state)
+                status = status.replace("RUNNING and healthy", "Running and healthy").replace("RUNNING (health check failed)", "Running with a health issue").replace("RUNNING", "Running").replace("STOPPED", "Stopped").replace("NOT STARTED", "Not started").replace("FAILED", "Failed")
+                color = "#81c995" if state.get("Running") and (state.get("Health") or {}).get("Status") in ("healthy", "not available") else "#e8aa57"
+                port = manager.container_port(container)
+                image = (container.get("Config") or {}).get("Image", "unknown")
+                lines.append(f"Container image: {image}")
+                if state.get("Running") and port:
+                    lines.extend((f"Service address: http://localhost:{port}", f"OpenAI-compatible API: http://localhost:{port}/v1", f"Available models: http://localhost:{port}/v1/models", "Windows clients can use localhost. WSL clients using NAT may need the Windows host IP; mirrored networking can use localhost."))
+                elif state.get("Running"):
+                    lines.extend(("No host port is published for container port 8080.", "Restart the service from the dashboard to publish an address."))
+                else:
+                    port = manager.configured_container_port(container)
+                    lines.extend((f"Address when started: http://localhost:{port}", f"API when started: http://localhost:{port}/v1", "Choose Start service on the dashboard to launch it."))
+                    if state.get("ExitCode") not in (None, 0) or (state.get("Status") or "").lower() == "dead":
+                        logs = manager.docker("logs", "--tail=30", "llama-cpp", quiet=True).stdout.strip()
+                lines.append(f"Installed image: {image}")
+        info = "\n".join(escape(line) for line in lines)
+        try:
+            self.app.call_from_thread(self._apply_details, status, color, info, logs)
+        except (RuntimeError, AttributeError):
+            pass
+
+    def _apply_details(self, status: str, color: str, info: str, logs: str) -> None:
+        if not self.is_mounted:
+            return
+        widget = self.query_one("#connection-status", Static)
+        widget.update(escape(status))
+        widget.styles.color = color
+        self.query_one("#connection-info", Static).update(info)
+        log_widget = self.query_one("#connection-logs", Static)
+        log_widget.update(escape(logs) if logs else "No recent service output.")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "back":
+            self.app.pop_screen()
+        elif event.button.id == "refresh":
+            self.query_one("#connection-status", Static).update("Refreshing service status...")
+            self.refresh_details()
+
+    def action_refresh(self) -> None:
+        self.refresh_details()
 
     def action_back(self) -> None:
         self.app.pop_screen()
