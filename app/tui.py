@@ -180,7 +180,7 @@ class ManagerTui(App[int]):
                     yield Button("Add or switch a model", id="models")
                     yield Static("No model downloads running", id="download-summary", classes="action-description")
                     yield Button("View downloads", id="downloads")
-                    yield Button("Manage downloaded models", id="cache")
+                    yield Button("Manage model library", id="cache")
                 with Vertical(classes="action-group"):
                     yield Static("HUGGING FACE", classes="section-title")
                     yield Static("Checking token status...", id="hf-token-state", classes="action-description")
@@ -398,7 +398,6 @@ class ManagerTui(App[int]):
             "stop": self.manager.stop_service,
             "restart": lambda: self.manager.start_service(restart=True),
             "details": self.manager.show_status,
-            "cache": self.manager.model_cache,
             "token": self.manager.configure_token,
             "install": self.manager.install,
             "uninstall": self.manager.uninstall,
@@ -408,6 +407,8 @@ class ManagerTui(App[int]):
         callback = callbacks.get(action)
         if action == "models":
             self.push_screen(ModelDownloadScreen(self))
+        elif action == "cache":
+            self.push_screen(ModelLibraryScreen(self))
         elif action == "downloads":
             self.push_screen(ModelDownloadsScreen(self))
         elif callback:
@@ -1086,6 +1087,294 @@ class ModelDownloadsScreen(Screen[None]):
 
     def action_back(self) -> None:
         self.app.pop_screen()
+
+
+class ModelLibraryScreen(Screen[None]):
+    """List model files with clear ownership labels and safe deletion controls."""
+
+    BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back"), Binding("r", "refresh", "Refresh")]
+    CSS = """
+    #library-page { height: 1fr; width: 100%; overflow-y: auto; padding: 1 3; }
+    .library-card { height: auto; border: round #343943; background: #1b1e25; padding: 1 2; margin: 0 0 1 0; }
+    .library-title { color: #f1f3f4; text-style: bold; }
+    .library-note { color: #aab2bf; height: auto; padding: 0 0 1 0; }
+    .library-section { color: #c1c7d0; text-style: bold; height: auto; padding: 1 0 0 0; }
+    #library-list, #library-selected { height: auto; color: #e8eaed; padding: 1; border: round #343943; background: #15181e; }
+    #library-state { height: auto; color: #e8aa57; padding: 0 0 1 0; }
+    #library-model-select { width: 1fr; margin: 0 0 1 0; }
+    .library-actions { height: auto; }
+    .library-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
+    """
+
+    def __init__(self, manager_app: ManagerTui) -> None:
+        super().__init__()
+        self.manager_app = manager_app
+        self.entries: list[dict[str, Any]] = []
+        self._selected = ""
+        self._busy = False
+        self._service_running = False
+
+    @property
+    def manager_root(self) -> Path:
+        return Path(__file__).resolve().parent.parent
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=False)
+        with VerticalScroll(id="library-page"):
+            with Vertical(classes="library-card"):
+                yield Static("Model library", classes="library-title")
+                yield Static("Tool downloads are kept under models/downloaded. Your own GGUF files are kept under models/manual. Hugging Face entries represent a whole repository cache and include all listed variants; manual entries are individual files.", classes="library-note")
+                yield Static("Found model files", classes="library-section")
+                yield Static("Scanning model folders...", id="library-list")
+                yield Static("", id="library-state")
+                yield Static("MODEL TO DELETE  ·  Click the field or press Enter to open the list", classes="library-section")
+                yield Select([], prompt="Select a model file", id="library-model-select", disabled=True)
+                yield Static("Select a model to see its location and size.", id="library-selected")
+                with Horizontal(classes="library-actions"):
+                    yield Button("Delete selected model files", id="delete", variant="error", disabled=True)
+                    yield Button("Refresh", id="refresh")
+                    yield Button("Back", id="back")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.load_entries()
+
+    @work(thread=True, exclusive=True)
+    def load_entries(self) -> None:
+        root = self.manager_root
+        entries: list[dict[str, Any]] = []
+        seen: set[str] = set()
+
+        def add_directory(path: Path, category: str, display: str, allowed_root: Path) -> None:
+            if not path.is_dir() or path.is_symlink():
+                return
+            names: set[str] = set()
+            size = 0
+            seen_files: set[tuple[int, int] | str] = set()
+            try:
+                for file in path.rglob("*"):
+                    if not file.is_file():
+                        continue
+                    is_symlink = file.is_symlink()
+                    try:
+                        stat = file.stat()
+                    except OSError:
+                        continue
+                    identity: tuple[int, int] | str = (stat.st_dev, stat.st_ino) if stat.st_ino else str(file.resolve())
+                    if not is_symlink and identity not in seen_files:
+                        seen_files.add(identity)
+                        size += stat.st_size
+                    if file.suffix.lower() == ".gguf":
+                        names.add(file.name)
+            except OSError:
+                pass
+            if not size and not names:
+                return
+            key = str(path.resolve())
+            if key in seen:
+                return
+            seen.add(key)
+            shown_names = sorted(names, key=str.lower)
+            variant_text = ", ".join(shown_names[:4]) + (f", +{len(shown_names) - 4} more" if len(shown_names) > 4 else "")
+            entries.append({"id": key, "category": category, "name": display, "path": path, "allowed_root": allowed_root, "size": size, "details": variant_text or "Partial download data", "delete_scope": "This removes the entire repository cache, including every GGUF variant and partial download listed here."})
+
+        for parent, kind in (
+            (root / "models" / "downloaded" / "huggingface" / "hub", "Tool download"),
+            (root / "cache" / "huggingface" / "hub", "Tool download · legacy cache"),
+        ):
+            if parent.is_dir():
+                for path in parent.glob("models--*"):
+                    display = path.name.removeprefix("models--").replace("--", "/")
+                    add_directory(path, kind, display, parent)
+
+        for parent, kind in (
+            (root / "models" / "downloaded" / "llama.cpp", "Tool download"),
+            (root / "cache" / "llama.cpp", "Tool download · legacy cache"),
+        ):
+            if parent.is_dir():
+                for path in parent.glob("*.gguf"):
+                    if path.is_file() and not path.is_symlink():
+                        try:
+                            stat = path.stat()
+                        except OSError:
+                            continue
+                        key = str(path.resolve())
+                        if key not in seen:
+                            seen.add(key)
+                            entries.append({"id": key, "category": kind, "name": path.name, "path": path, "allowed_root": parent, "size": stat.st_size, "details": path.name, "delete_scope": "This removes only this downloaded GGUF file."})
+
+        manual_root = root / "models" / "manual"
+        if manual_root.is_dir():
+            for path in manual_root.rglob("*.gguf"):
+                if path.is_file() and not path.is_symlink():
+                    try:
+                        stat = path.stat()
+                    except OSError:
+                        continue
+                    key = str(path.resolve())
+                    if key not in seen:
+                        seen.add(key)
+                        entries.append({"id": key, "category": "Added manually", "name": path.relative_to(manual_root).as_posix(), "path": path, "allowed_root": manual_root, "size": stat.st_size, "details": path.name, "delete_scope": "This removes only this manually added GGUF file."})
+        entries.sort(key=lambda item: (item["category"].lower(), item["name"].lower()))
+        state = self.manager_app.manager.inspect()
+        running = bool((state or {}).get("State", {}).get("Running"))
+        try:
+            self.app.call_from_thread(self._apply_entries, entries, running)
+        except (RuntimeError, AttributeError):
+            pass
+
+    def _apply_entries(self, entries: list[dict[str, Any]], running: bool) -> None:
+        if not self.is_mounted:
+            return
+        self.entries = entries
+        self._service_running = running
+        self.query_one("#library-state", Static).update("Stop llama.cpp before deleting model files. Your models will remain installed." if running else "Deleting any item permanently removes only its shown model files.")
+        tool = [item for item in entries if item["category"].startswith("Tool download")]
+        manual = [item for item in entries if item["category"] == "Added manually"]
+        lines = [f"[bold #81c995]DOWNLOADED BY THIS TOOL[/]  [dim]{len(tool)} item(s)[/]" ]
+        lines.extend(f"  [#81c995]•[/] {escape(item['name'])}  [dim]{self.manager_app.manager.format_size(item['size'])}  ·  {escape(item['category'])}[/]" for item in tool)
+        if not tool:
+            lines.append("  [dim]No tool-downloaded model files found.[/]")
+        lines.append("\n[bold #8ab4f8]ADDED MANUALLY[/]  [dim]These files are your own GGUFs.[/]")
+        lines.extend(f"  [#8ab4f8]•[/] {escape(item['name'])}  [dim]{self.manager_app.manager.format_size(item['size'])}  ·  models/manual[/]" for item in manual)
+        if not manual:
+            lines.append("  [dim]No manual GGUF files found.[/]")
+        self.query_one("#library-list", Static).update("\n".join(lines))
+        choices = [(f"{item['category']}  |  {item['name']}  |  {self.manager_app.manager.format_size(item['size'])}", item["id"]) for item in entries]
+        select = self.query_one("#library-model-select", Select)
+        select.set_options(choices)
+        select.disabled = not choices or self._busy
+        if choices:
+            valid = [value for _label, value in choices]
+            if self._selected not in valid:
+                self._selected = valid[0]
+            select.value = self._selected
+            self._show_selected()
+        else:
+            self._selected = ""
+            self.query_one("#library-selected", Static).update("No model files are available to manage.")
+        self._update_delete_button()
+
+    def _show_selected(self) -> None:
+        entry = next((item for item in self.entries if item["id"] == self._selected), None)
+        if not entry:
+            return
+        category = entry["category"]
+        location = entry["path"].relative_to(self.manager_root).as_posix()
+        text = f"Type: {escape(category)}\nModel: {escape(entry['name'])}\nSize: {self.manager_app.manager.format_size(entry['size'])}\nLocation: {escape(location)}\nFiles: {escape(entry['details'])}"
+        self.query_one("#library-selected", Static).update(text)
+
+    def _update_delete_button(self) -> None:
+        self.query_one("#delete", Button).disabled = self._busy or self._service_running or not self._selected
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id == "library-model-select" and event.value != Select.BLANK:
+            self._selected = str(event.value)
+            self._show_selected()
+            self._update_delete_button()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "back":
+            self.app.pop_screen()
+        elif event.button.id == "refresh":
+            self.query_one("#library-list", Static).update("Scanning model folders...")
+            self.load_entries()
+        elif event.button.id == "delete" and not self._busy:
+            entry = next((item for item in self.entries if item["id"] == self._selected), None)
+            if entry and not self._service_running:
+                self.app.push_screen(DeleteModelScreen(entry), self._delete_confirmed)
+
+    def _delete_confirmed(self, confirmed: bool | None) -> None:
+        if confirmed:
+            entry = next((item for item in self.entries if item["id"] == self._selected), None)
+            if entry:
+                self._delete_entry(entry)
+
+    @work(thread=True, exclusive=True)
+    def _delete_entry(self, entry: dict[str, Any]) -> None:
+        self._busy = True
+        try:
+            self.app.call_from_thread(self._set_delete_busy, True)
+        except (RuntimeError, AttributeError):
+            pass
+        try:
+            container = self.manager_app.manager.inspect()
+            if (container or {}).get("State", {}).get("Running"):
+                raise RuntimeError("Stop llama.cpp before deleting model files.")
+            target = Path(entry["path"])
+            allowed_path = Path(entry["allowed_root"])
+            if allowed_path.is_symlink():
+                raise RuntimeError("The model folder is a symbolic link. Nothing was deleted.")
+            allowed = allowed_path.resolve()
+            resolved = target.resolve()
+            workspace = self.manager_root.resolve()
+            if target.is_symlink() or not resolved.is_relative_to(allowed) or not resolved.is_relative_to(workspace) or not target.exists():
+                raise RuntimeError("The selected path is outside its expected model folder. Nothing was deleted.")
+            if entry["category"] == "Added manually" and target.is_file():
+                manual_root = (self.manager_root / "models" / "manual").resolve()
+                if not resolved.is_relative_to(manual_root):
+                    raise RuntimeError("Refusing to delete a manual model outside models/manual.")
+            if target.is_dir():
+                shutil.rmtree(target)
+            else:
+                target.unlink()
+            message = f"Deleted {entry['name']} ({self.manager_app.manager.format_size(entry['size'])})."
+        except (OSError, RuntimeError) as exc:
+            message = str(exc)
+        try:
+            self.app.call_from_thread(self._delete_finished, message)
+        except (RuntimeError, AttributeError):
+            pass
+
+    def _set_delete_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self.query_one("#delete", Button).disabled = busy or self._service_running or not self._selected
+
+    def _delete_finished(self, message: str) -> None:
+        if not self.is_mounted:
+            return
+        self._set_delete_busy(False)
+        self.notify(message, title="Model library", severity="information" if message.startswith("Deleted ") else "error", timeout=6)
+        self.load_entries()
+
+    def action_refresh(self) -> None:
+        self.query_one("#library-list", Static).update("Scanning model folders...")
+        self.load_entries()
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
+class DeleteModelScreen(ModalScreen[bool]):
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    CSS = """
+    ModalScreen { align: center middle; background: #000000 65%; }
+    #delete-model-box { width: 74; max-width: 92%; height: auto; border: round #586174; background: #20232a; padding: 1 2; }
+    #delete-model-box Static { height: auto; padding: 0 0 1 0; }
+    #delete-model-actions { height: auto; align-horizontal: right; }
+    #delete-model-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin-left: 1; }
+    .delete-model-title { color: #f1f3f4; text-style: bold; }
+    .delete-model-note { color: #c1c7d0; }
+    """
+
+    def __init__(self, entry: dict[str, Any]) -> None:
+        super().__init__()
+        self.entry = entry
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="delete-model-box"):
+            yield Static("Delete model files?", classes="delete-model-title")
+            yield Static(f"{escape(self.entry['category'])}\n{escape(self.entry['name'])}\n{self.entry['size'] / 1024**3:.2f} GB\n{escape(str(self.entry['path']))}", classes="delete-model-note")
+            yield Static(self.entry.get("delete_scope", "This permanently removes the selected model files."), classes="delete-model-note")
+            with Horizontal(id="delete-model-actions"):
+                yield Button("Cancel", id="cancel")
+                yield Button("Delete files", id="confirm-delete", variant="error")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "confirm-delete")
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
 
 
 class CachedModelScreen(ModalScreen[str | None]):
