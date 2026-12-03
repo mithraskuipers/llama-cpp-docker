@@ -83,6 +83,7 @@ class ManagerTui(App[int]):
     }
     #section-grid {
         grid-size: 2;
+        grid-rows: auto;
         grid-gutter: 0 1;
         height: auto;
     }
