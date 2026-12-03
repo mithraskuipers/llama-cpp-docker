@@ -23,6 +23,7 @@ from textual.binding import Binding
 from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Footer, Header, Input, LoadingIndicator, RichLog, Select, Static
+from rich.markup import escape
 
 
 class ManagerTui(App[int]):
@@ -831,7 +832,7 @@ class ModelDownloadsScreen(Screen[None]):
     .download-card { height: auto; border: round #343943; background: #1b1e25; padding: 1 2; margin: 0 0 1 0; }
     .download-title { color: #f1f3f4; text-style: bold; }
     .download-note { color: #aab2bf; height: auto; }
-    #download-list { height: auto; min-height: 3; color: #e8eaed; padding: 1 0; }
+    #download-list { height: auto; min-height: 3; color: #e8eaed; padding: 1 1; border: round #343943; background: #15181e; }
     .download-actions { height: auto; }
     .download-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
     """
@@ -864,19 +865,32 @@ class ModelDownloadsScreen(Screen[None]):
         jobs = self.manager_app.download_jobs
         lines: list[str] = []
         options: list[tuple[str, str]] = []
+        bar_width = max(12, min(32, self.size.width - 40))
         for job in reversed(jobs):
-            percent = f"{job['percent']}%" if job.get("percent") is not None else ""
+            state = str(job.get("state", "Unknown"))
+            model = escape(str(job.get("model", "Unknown model")))
+            message = escape(str(job.get("message", "")))
+            colors = {"Downloading": "#81c995", "Complete": "#81c995", "Failed": "#f28b82", "Paused": "#e8aa57", "Pausing": "#e8aa57", "Queued": "#aab2bf", "Preparing": "#8ab4f8"}
+            color = colors.get(state, "#aab2bf")
+            percent_value = job.get("percent")
+            if state == "Complete":
+                percent_value = 100
             if job.get("total"):
                 amount = f"{self.manager_app.manager.format_size(int(job.get('done') or 0))} / {self.manager_app.manager.format_size(int(job['total']))}"
-                fill = int(job.get("percent") or 0) * 20 // 100
-                bar = f"[{('#' * fill)}{('.' * (20 - fill))}] {percent}"
             else:
                 amount = ""
-                bar = ""
-            lines.append(f"{job['state']:<12} {job['model']}\n  {bar} {amount}\n  {job['message']}")
-            label = f"{job['state']}  {job['model']}"
+            if percent_value is not None:
+                percent_value = max(0, min(100, int(percent_value)))
+                fill = percent_value * bar_width // 100
+                bar = f"[{color}]{'━' * fill}[/][#343943]{'━' * (bar_width - fill)}[/] [bold]{percent_value:3d}%[/]"
+            else:
+                bar = f"[dim #596273]{'━' * bar_width}[/]"
+            lines.append(f"[bold]{model}[/]  [{color}]{escape(state)}[/]\n{bar}  {escape(amount)}\n[dim]{message}[/]")
+            label = f"{state}  {job['model']}"
             options.append((label, job["id"]))
-        self.query_one("#download-list", Static).update("\n\n".join(lines) if lines else "No downloads yet. Use Add a model from the dashboard to begin.")
+        header = f"[bold]Downloads[/]  [dim]{len(self.manager_app._active_downloads())} active[/]\n\n" if lines else ""
+        content = "\n\n[dim]────────────────────────────────────────[/]\n\n".join(lines)
+        self.query_one("#download-list", Static).update(header + (content if content else "No downloads yet. Use Add a model from the dashboard to begin."))
         select = self.query_one("#job-select", Select)
         select.set_options(options)
         select.disabled = not options
