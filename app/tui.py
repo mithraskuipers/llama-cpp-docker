@@ -161,7 +161,7 @@ class ManagerTui(App[int]):
     Button {
         width: auto;
         min-width: 0;
-        height: 2;
+        height: 3;
         padding: 0 2;
         margin: 0 1 0 0;
         border: round #4a5d7a;
@@ -883,7 +883,7 @@ class ModelDownloadScreen(Screen[None]):
     .model-note { color: #a8b2c0; height: auto; padding: 0 0 1 0; }
     #model-select, #model-input { width: 1fr; margin: 0 0 1 0; }
     .model-actions { height: auto; }
-    .model-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
+    .model-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin: 0 1 0 0; }
     """
 
     def __init__(self, manager_app: ManagerTui, *, purpose: str = "add") -> None:
@@ -981,7 +981,7 @@ class ModelDownloadsScreen(Screen[None]):
     .download-label { color: #d3dae5; text-style: bold; height: auto; padding: 1 0 0 0; }
     #download-list { height: auto; min-height: 3; color: #eef1f6; padding: 1 1; border: round #2b3039; background: #151923; }
     .download-actions { height: auto; }
-    .download-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
+    .download-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin: 0 1 0 0; }
     """
 
     def __init__(self, manager_app: ManagerTui) -> None:
@@ -1114,7 +1114,7 @@ class ConnectionDetailsScreen(Screen[None]):
     #connection-info { height: auto; color: #eef1f6; padding: 1; border: round #2b3039; background: #151923; }
     #connection-logs { height: auto; max-height: 18; color: #c6cdd9; padding: 1; border: round #2b3039; background: #151923; }
     .connection-actions { height: auto; }
-    .connection-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
+    .connection-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin: 0 1 0 0; }
     """
 
     def __init__(self, manager: Any) -> None:
@@ -1221,7 +1221,7 @@ class ModelLibraryScreen(Screen[None]):
     #library-state { height: auto; color: #d29922; padding: 0 0 1 0; }
     #library-model-select { width: 1fr; margin: 0 0 1 0; }
     .library-actions { height: auto; }
-    .library-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
+    .library-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin: 0 1 0 0; }
     """
 
     def __init__(self, manager_app: ManagerTui) -> None:
@@ -1484,7 +1484,7 @@ class DeleteModelScreen(ModalScreen[bool]):
     #delete-model-box { width: 74; max-width: 92%; height: auto; border: round #6c86ad; background: #1d222b; padding: 1 2; }
     #delete-model-box Static { height: auto; padding: 0 0 1 0; }
     #delete-model-actions { height: auto; align-horizontal: right; }
-    #delete-model-actions Button { width: auto; min-width: 0; height: 2; padding: 0 2; margin-left: 1; }
+    #delete-model-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin-left: 1; }
     .delete-model-title { color: #ffffff; text-style: bold; }
     .delete-model-note { color: #c6cdd9; }
     """
@@ -1516,7 +1516,7 @@ class CachedModelScreen(ModalScreen[str | None]):
     #cached-box { width: 68; max-width: 92%; height: auto; border: round #6c86ad; background: #1d222b; padding: 1 2; }
     #cached-box Static { height: auto; padding: 0 0 1 0; }
     #cached-actions { height: auto; align-horizontal: right; }
-    #cached-actions Button { width: auto; min-width: 0; height: 2; padding: 0 2; margin-left: 1; }
+    #cached-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin-left: 1; }
     .cache-heading { color: #ffffff; text-style: bold; }
     .cache-note { color: #c6cdd9; }
     """
@@ -1583,14 +1583,14 @@ class WebSearchScreen(Screen[None]):
     #profile-select { width: 1fr; margin: 0; }
     #profile-note { height: auto; color: #a8b2c0; padding: 0; }
     .web-actions { height: auto; }
-    .web-actions Button { width: auto; min-width: 0; height: 2; padding: 0 2; margin: 0 1 0 0; }
+    .web-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin: 0 1 0 0; }
     #web-log { display: none; height: 6; max-height: 10; border: round #2b3039; background: #151923; margin: 1 0; }
     #back { margin: 0; }
     ModalScreen { align: center middle; background: #000000 70%; }
     #confirm-box { width: 64; max-width: 90%; height: auto; border: round #6c86ad; background: #1d222b; padding: 1 1; }
     #confirm-box Static { height: auto; padding: 0 0 1 0; }
     #confirm-buttons { height: auto; align-horizontal: right; }
-    #confirm-buttons Button { width: auto; min-width: 0; height: 2; padding: 0 2; margin-left: 1; }
+    #confirm-buttons Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin-left: 1; }
     """
 
     def __init__(self, manager: Any) -> None:
