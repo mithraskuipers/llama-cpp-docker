@@ -6,6 +6,14 @@ import shutil
 import sys
 import json
 import subprocess
+import re
+import time
+import threading
+import queue
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import Any
 from pathlib import Path
 
@@ -14,7 +22,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, Footer, Header, LoadingIndicator, RichLog, Select, Static
+from textual.widgets import Button, Footer, Header, Input, LoadingIndicator, RichLog, Select, Static
 
 
 class ManagerTui(App[int]):
@@ -135,6 +143,8 @@ class ManagerTui(App[int]):
         self._service_label = "Checking status..."
         self._backend_label = "Checking installation..."
         self._docker_label = "Checking Docker..."
+        self.download_jobs: list[dict[str, Any]] = []
+        self._router_prepare_lock = threading.Lock()
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
@@ -168,6 +178,8 @@ class ManagerTui(App[int]):
                 with Vertical(classes="action-group"):
                     yield Static("MODELS", classes="section-title")
                     yield Button("Add or switch a model", id="models")
+                    yield Static("No model downloads running", id="download-summary", classes="action-description")
+                    yield Button("View downloads", id="downloads")
                     yield Button("Manage downloaded models", id="cache")
                     yield Button("Set Hugging Face token", id="token")
                 with Vertical(classes="action-group"):
@@ -193,6 +205,7 @@ class ManagerTui(App[int]):
         self._apply_layout(self.size.width)
         self.query_one("#start", Button).focus()
         self.refresh_status()
+        self.sync_router_downloads()
 
     def on_resize(self, event: Any) -> None:
         if self._ui_ready:
@@ -311,7 +324,6 @@ class ManagerTui(App[int]):
             "stop": self.manager.stop_service,
             "restart": lambda: self.manager.start_service(restart=True),
             "details": self.manager.show_status,
-            "models": self.manager.manage_model,
             "cache": self.manager.model_cache,
             "token": self.manager.configure_token,
             "install": self.manager.install,
@@ -320,10 +332,388 @@ class ManagerTui(App[int]):
             "opencode": lambda: self.manager.host_integration("opencode-configure"),
         }
         callback = callbacks.get(action)
-        if callback:
+        if action == "models":
+            self.push_screen(ModelDownloadScreen(self))
+        elif action == "downloads":
+            self.push_screen(ModelDownloadsScreen(self))
+        elif callback:
             self._run_flow(action, callback)
         elif action == "websearch":
             self.push_screen(WebSearchScreen(self.manager))
+
+    def begin_model_download(self, model: str, *, replace_cache: bool = False, queued: bool = False) -> None:
+        model = model.strip()
+        if not re.fullmatch(r"[^/\s]+/[^/\s]+(?::[^/\s]+)?", model):
+            self.notify("Enter a Hugging Face model as owner/repository or owner/repository:quantization.", title="Check the model name", severity="warning")
+            return
+        active = next((job for job in self.download_jobs if job["model"].lower() == model.lower() and job["state"] in ("Queued", "Preparing", "Downloading", "Pausing")), None)
+        if active:
+            self.notify(f"{model} is already {active['state'].lower()}. Open View downloads to follow it.", title="Download already exists", timeout=6)
+            return
+        info = self.manager.model_cache_info(model)
+        if info["cached"]:
+            self.push_screen(CachedModelScreen(model, info), lambda choice: self._cached_model_decision(model, choice))
+            return
+        if info["repo_cached"]:
+            self.notify(f"Another variant from this repository is cached ({self.manager.format_size(info['repo_size'])}). Those files will be kept.", title="Different variant found", timeout=8)
+        if info.get("partial"):
+            self.notify(f"Found partial model files ({self.manager.format_size(info['partial_size'])}). llama.cpp will try to resume them.", title="Partial download found", timeout=8)
+        self.push_screen(DownloadModeScreen(model), lambda mode: self._download_mode_decision(model, mode, replace_cache=replace_cache))
+
+    def _cached_model_decision(self, model: str, choice: str | None) -> None:
+        if choice == "use":
+            self.push_screen(DownloadModeScreen(model), lambda mode: self._download_mode_decision(model, mode, replace_cache=False))
+        elif choice == "replace":
+            self.push_screen(DownloadModeScreen(model), lambda mode: self._download_mode_decision(model, mode, replace_cache=True))
+
+    def _download_mode_decision(self, model: str, mode: str | None, *, replace_cache: bool = False) -> None:
+        if mode not in ("parallel", "queue"):
+            return
+        queued = mode == "queue" and bool(self._active_downloads())
+        job = {
+            "id": str(int(time.time() * 1000)), "model": model, "state": "Queued" if queued else "Preparing",
+            "done": 0, "total": 0, "percent": None, "message": "Waiting for another download" if queued else "Preparing the llama.cpp model manager",
+            "replace": replace_cache,
+        }
+        self.download_jobs.append(job)
+        self.manager.set_env({"LLAMA_MODEL": model, "LLAMA_ROUTER_MODE": "true"})
+        self.query_one("#download-summary", Static).update(self._download_summary())
+        self.notify("Added to the download queue." if queued else "Download started in the background. You can keep using the manager.", title="Model download", timeout=5)
+        self.refresh_status()
+        if queued:
+            self._advance_download_queue()
+        else:
+            self._launch_download(job)
+        self.push_screen(ModelDownloadsScreen(self))
+
+    def _active_downloads(self) -> list[dict[str, Any]]:
+        return [job for job in self.download_jobs if job["state"] in ("Preparing", "Downloading", "Pausing")]
+
+    def _launch_download(self, job: dict[str, Any]) -> None:
+        job["state"] = "Preparing"
+        job["message"] = "Preparing the llama.cpp model manager"
+        self._publish_job(job)
+        self._run_model_download(job)
+
+    def _advance_download_queue(self) -> None:
+        if self._active_downloads():
+            return
+        queued = next((job for job in self.download_jobs if job["state"] == "Queued"), None)
+        if queued:
+            self._launch_download(queued)
+
+    def _download_summary(self) -> str:
+        active = self._active_downloads()
+        queued = sum(job["state"] == "Queued" for job in self.download_jobs)
+        if not active and not queued:
+            return "No model downloads running"
+        parts = [f"{len(active)} active" if active else "", f"{queued} queued" if queued else ""]
+        return "Downloads: " + " · ".join(part for part in parts if part)
+
+    @work(thread=True, exclusive=True, group="download-sync")
+    def sync_router_downloads(self) -> None:
+        try:
+            container = self.manager.inspect()
+            port = self.manager.container_port(container)
+            if not port:
+                return
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/models", timeout=8) as response:
+                payload = json.load(response)
+            jobs = []
+            for item in payload.get("data", []) if isinstance(payload, dict) else []:
+                if not isinstance(item, dict):
+                    continue
+                model = str(item.get("id", item.get("model", "")))
+                status = item.get("status", {})
+                status_value = str(status.get("value", "")) if isinstance(status, dict) else str(status)
+                if status_value not in ("downloading", "incomplete"):
+                    continue
+                progress = status.get("progress", {}) if isinstance(status, dict) else {}
+                counters = list(progress.values()) if isinstance(progress, dict) else []
+                done = sum(int(value.get("done", 0)) for value in counters if isinstance(value, dict))
+                total = sum(int(value.get("total", 0)) for value in counters if isinstance(value, dict))
+                percent = min(100, int(done * 100 / total)) if total else None
+                jobs.append({"model": model, "state": "Downloading" if status_value == "downloading" else "Paused", "done": done, "total": total, "percent": percent, "message": "Resumed status from the llama.cpp model manager" if status_value == "downloading" else "Partial files are ready to resume", "remote": True})
+            active_models = {job["model"].lower() for job in jobs}
+            known_jobs = [dict(job) for job in self.download_jobs if job.get("remote") and job["state"] in ("Downloading", "Paused")]
+            for known in known_jobs:
+                if known["model"].lower() in active_models:
+                    continue
+                info = self.manager.model_cache_info(known["model"])
+                if info["cached"]:
+                    jobs.append({"model": known["model"], "state": "Complete", "done": info["size"], "total": info["size"], "percent": 100, "message": "Model files are present under models/downloaded", "remote": True})
+                else:
+                    jobs.append({"model": known["model"], "state": "Failed", "done": 0, "total": 0, "percent": None, "message": "The server no longer reports this transfer. Retry to resume any partial files.", "remote": True})
+            self.call_from_thread(self._merge_router_downloads, jobs)
+        except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError, RuntimeError):
+            pass
+
+    def _merge_router_downloads(self, remote_jobs: list[dict[str, Any]]) -> None:
+        for update in remote_jobs:
+            job = next((item for item in self.download_jobs if item["model"].lower() == update["model"].lower()), None)
+            if job:
+                if job["state"] not in ("Complete", "Failed", "Cancelled"):
+                    job.update(update)
+            else:
+                self.download_jobs.append({"id": "remote-" + update["model"], "replace": False, **update})
+        self.query_one("#download-summary", Static).update(self._download_summary())
+        for screen in self.screen_stack:
+            if isinstance(screen, ModelDownloadsScreen):
+                screen.refresh_jobs()
+                break
+
+    def _publish_job(self, job: dict[str, Any]) -> None:
+        try:
+            self.call_from_thread(self._apply_job_update, dict(job))
+        except RuntimeError:
+            self._apply_job_update(dict(job))
+
+    def _apply_job_update(self, update: dict[str, Any]) -> None:
+        job = next((item for item in self.download_jobs if item["id"] == update["id"]), None)
+        if job:
+            job.update(update)
+        try:
+            self.query_one("#download-summary", Static).update(self._download_summary())
+        except Exception:
+            pass
+        for screen in self.screen_stack:
+            if isinstance(screen, ModelDownloadsScreen):
+                screen.refresh_jobs()
+                break
+
+    def _set_job(self, job_id: str, **updates: Any) -> None:
+        job = next((item for item in self.download_jobs if item["id"] == job_id), None)
+        if job:
+            job.update(updates)
+            self._publish_job(job)
+
+    @work(thread=True, group="model-download", exclusive=False)
+    def _run_model_download(self, job: dict[str, Any]) -> None:
+        model = job["model"]
+        job_id = job["id"]
+        try:
+            with self._router_prepare_lock:
+                self._set_job(job_id, state="Preparing", message="Starting or checking the llama.cpp model manager")
+                if not self._ensure_router():
+                    raise RuntimeError("Could not start the llama.cpp model manager. Check Docker and the installed image, then retry.")
+            container = self.manager.inspect()
+            port = self.manager.container_port(container)
+            if not port.isdigit():
+                raise RuntimeError("The model manager started without a published port.")
+            base_url = f"http://127.0.0.1:{port}"
+            if job.get("replace"):
+                self._set_job(job_id, state="Preparing", message="Removing the selected cached variant")
+                query = urllib.parse.urlencode({"model": model})
+                delete = urllib.request.Request(base_url + "/models?" + query, method="DELETE")
+                with urllib.request.urlopen(delete, timeout=30) as response:
+                    result = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
+                if not result.get("success"):
+                    raise RuntimeError("llama.cpp could not remove this cached model. Stop any active use and try again.")
+            payload = json.dumps({"model": model, "sidecars": ["mmproj"]}).encode("utf-8")
+            request = urllib.request.Request(base_url + "/models", data=payload, headers={"Content-Type": "application/json"}, method="POST")
+            self._set_job(job_id, state="Downloading", message="Connecting to Hugging Face and checking model files")
+            with urllib.request.urlopen(request, timeout=30) as response:
+                result = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
+            if not result.get("success"):
+                error = result.get("error", {}).get("message", "llama.cpp rejected the download request")
+                raise RuntimeError(str(error))
+            with urllib.request.urlopen(base_url + "/models/sse", timeout=3600) as stream:
+                events: queue.Queue[str | None] = queue.Queue()
+                stop_reader = threading.Event()
+
+                def read_events() -> None:
+                    try:
+                        while not stop_reader.is_set():
+                            raw = stream.readline()
+                            if not raw:
+                                break
+                            events.put(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+                    except (OSError, ValueError):
+                        pass
+                    finally:
+                        events.put(None)
+
+                reader = threading.Thread(target=read_events, daemon=True)
+                reader.start()
+                event_name = ""
+                completed = False
+                last_progress = last_status_check = time.monotonic()
+                finalizing_since: float | None = None
+                done = total = 0
+                stream_closed = False
+                try:
+                    while True:
+                        now = time.monotonic()
+                        try:
+                            line = events.get(timeout=2)
+                        except queue.Empty:
+                            line = ""
+                        if line is None:
+                            stream_closed = True
+                            line = ""
+                        if line.startswith("event:"):
+                            event_name = line[6:].strip()
+                        elif line.startswith("data:"):
+                            try:
+                                event = json.loads(line[5:].strip())
+                            except json.JSONDecodeError:
+                                event = {}
+                            if event.get("model", "").lower() == model.lower():
+                                name = event.get("event") or event_name
+                                data = event.get("data") or {}
+                                if name == "download_progress":
+                                    progress = data.get("progress", data) if isinstance(data, dict) else {}
+                                    counters = list(progress.values()) if isinstance(progress, dict) else []
+                                    done = sum(int(item.get("done", 0)) for item in counters if isinstance(item, dict))
+                                    total = sum(int(item.get("total", 0)) for item in counters if isinstance(item, dict))
+                                    percent = min(100, int(done * 100 / total)) if total else None
+                                    if done > int(job.get("last_progress_bytes") or 0):
+                                        last_progress = now
+                                        job["last_progress_bytes"] = done
+                                    if percent is not None and percent >= 100:
+                                        if finalizing_since is None:
+                                            finalizing_since = now
+                                        message = "All bytes received. llama.cpp is finalizing model files."
+                                    else:
+                                        message = "Downloading model files"
+                                    self._set_job(job_id, state="Downloading", message=message, done=done, total=total, percent=percent)
+                                elif name == "download_finished":
+                                    completed = True
+                                    break
+                                elif name == "download_failed":
+                                    if isinstance(data, dict) and data.get("stopped"):
+                                        self._set_job(job_id, state="Paused", message="Paused. Partial files are kept and can resume later.")
+                                        return
+                                    raise RuntimeError("llama.cpp reported that the model download failed. Review Docker logs for details.")
+                        now = time.monotonic()
+                        if now - last_status_check >= 10:
+                            last_status_check = now
+                            try:
+                                model_state, listed = self.manager.router_model_status(base_url, model)
+                                if listed and model_state in ("unloaded", "loaded", "sleeping"):
+                                    completed = True
+                                    break
+                                if model_state == "failed":
+                                    raise RuntimeError("llama.cpp could not finalize this model. Review Docker logs, then retry; completed files are kept.")
+                            except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError):
+                                pass
+                        if finalizing_since is not None and now - finalizing_since >= 300:
+                            self._request_pause(base_url, model)
+                            raise RuntimeError("Progress reached 100%, but llama.cpp did not confirm completion after 5 minutes. The download was paused; partial files remain. Check View downloads and retry if needed.")
+                        if finalizing_since is None and now - last_progress >= 600:
+                            self._request_pause(base_url, model)
+                            raise RuntimeError("No download progress arrived for 10 minutes. The download was paused and partial files are kept. Check Docker logs and internet access, then retry.")
+                        if stream_closed:
+                            model_state, listed = self.manager.router_model_status(base_url, model)
+                            completed = listed and model_state in ("unloaded", "loaded", "sleeping")
+                            if completed:
+                                break
+                            raise RuntimeError("llama.cpp closed its progress stream before confirming completion. Check View downloads and retry if needed; existing files remain available.")
+                finally:
+                    stop_reader.set()
+                    stream.close()
+            if not completed:
+                raise RuntimeError("The progress stream closed before llama.cpp confirmed completion. Reopen View downloads to check whether the model is available.")
+            try:
+                urllib.request.urlopen(base_url + "/models?reload=1", timeout=15).close()
+            except (urllib.error.URLError, TimeoutError):
+                pass
+            size = self.manager.format_size(int(job.get("total") or 0)) if job.get("total") else "size unavailable"
+            self._set_job(job_id, state="Complete", percent=100, message=f"Ready in models/downloaded ({size})")
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError, RuntimeError, OSError) as exc:
+            detail = str(exc)
+            if re.search(r"403|401|restricted|authorized|gated", detail, re.I):
+                detail = "Hugging Face denied access. Accept the model terms, then save an authorized token in the manager."
+            self._set_job(job_id, state="Failed", message=detail)
+        finally:
+            try:
+                self.call_from_thread(self._after_model_download, job_id)
+            except RuntimeError:
+                pass
+
+    def _after_model_download(self, _job_id: str) -> None:
+        self.refresh_status()
+        self._advance_download_queue()
+
+    def _ensure_router(self) -> bool:
+        env = self.manager.env()
+        if self.manager.docker("info", quiet=True).returncode or self.manager.docker("compose", "version", quiet=True).returncode:
+            return False
+        if not self.manager.installed_images():
+            return False
+        container = self.manager.inspect()
+        is_router = any(item.startswith("LLAMA_ROUTER_MODE=") and item.split("=", 1)[1].lower() in ("1", "true", "yes", "on") for item in ((container or {}).get("Config") or {}).get("Env", []))
+        if container and (container.get("State") or {}).get("Running") and is_router:
+            port = self.manager.container_port(container)
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=4):
+                    return True
+            except (urllib.error.URLError, TimeoutError):
+                pass
+        self.manager.ensure_env()
+        self.manager.ensure_model_dirs()
+        self.manager.set_env({"LLAMA_ROUTER_MODE": "true", "LLAMA_MODELS_MAX": env.get("LLAMA_MODELS_MAX") or "1"})
+        profile, mode = self.manager.backend(container)
+        if not self.manager.start_compose(profile, mode, build=False, quiet=True):
+            return False
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            container = self.manager.inspect()
+            if not container or (container.get("State") or {}).get("Status") in ("exited", "dead", "restarting"):
+                return False
+            port = self.manager.container_port(container)
+            if port:
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=4):
+                        return True
+                except (urllib.error.URLError, TimeoutError):
+                    pass
+            time.sleep(2)
+        return False
+
+    @staticmethod
+    def _request_pause(base_url: str, model: str) -> None:
+        payload = json.dumps({"model": model}).encode("utf-8")
+        request = urllib.request.Request(base_url + "/models/unload", data=payload, headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            urllib.request.urlopen(request, timeout=10).close()
+        except (urllib.error.URLError, TimeoutError):
+            pass
+
+    def pause_model_download(self, job_id: str) -> None:
+        job = next((item for item in self.download_jobs if item["id"] == job_id), None)
+        if not job or job["state"] != "Downloading":
+            return
+        self._set_job(job_id, state="Pausing", message="Pause requested. Keeping completed and partial files.")
+        self._pause_model_download(job)
+
+    @work(thread=True, group="model-download-control", exclusive=False)
+    def _pause_model_download(self, job: dict[str, Any]) -> None:
+        try:
+            port = self.manager.container_port(self.manager.inspect())
+            payload = json.dumps({"model": job["model"]}).encode("utf-8")
+            request = urllib.request.Request(f"http://127.0.0.1:{port}/models/unload", data=payload, headers={"Content-Type": "application/json"}, method="POST")
+            urllib.request.urlopen(request, timeout=15).close()
+        except (urllib.error.URLError, TimeoutError) as exc:
+            self._set_job(job["id"], state="Failed", message=f"Could not pause the download: {exc}")
+
+    def cancel_queued_download(self, job_id: str) -> None:
+        self._set_job(job_id, state="Cancelled", message="Removed from the download queue")
+        self._advance_download_queue()
+
+    def use_local_model(self, relative_path: str) -> None:
+        if self._active_downloads():
+            self.notify("Pause or finish active downloads before switching out of router mode. This avoids interrupting model files.", title="Downloads are active", severity="warning", timeout=8)
+            return
+        model = "/models/" + relative_path.removeprefix("models/").removeprefix("/")
+        self.manager.set_env({"LLAMA_MODEL": model, "LLAMA_ROUTER_MODE": "false", "LLAMA_ARG_HF_FILE": ""})
+        for key in ("LLAMA_MODEL", "LLAMA_ROUTER_MODE", "LLAMA_ARG_HF_FILE"):
+            os.environ.pop(key, None)
+        self.notify("Local model selected. Starting the service with that file.", title="Local model", timeout=5)
+        self._run_flow("start", lambda: self.manager.start_service(force=True))
+
+    def action_open_downloads(self) -> None:
+        self.push_screen(ModelDownloadsScreen(self))
 
     def _run_flow(self, action: str, callback: Any) -> None:
         self._busy = True
@@ -342,6 +732,248 @@ class ManagerTui(App[int]):
             for button in self.query(Button):
                 button.disabled = False
             self.refresh_status()
+
+
+class ModelDownloadScreen(Screen[None]):
+    """Select a Hugging Face model without suspending the dashboard."""
+
+    BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back")]
+    CSS = """
+    #model-page { height: 1fr; width: 100%; overflow-y: auto; padding: 1 3; }
+    .model-card { height: auto; border: round #343943; background: #1b1e25; padding: 1 2; margin: 0 0 1 0; }
+    .model-title { color: #f1f3f4; text-style: bold; }
+    .model-note { color: #aab2bf; height: auto; padding: 0 0 1 0; }
+    #model-select, #model-input { width: 1fr; margin: 0 0 1 0; }
+    .model-actions { height: auto; }
+    .model-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
+    """
+
+    def __init__(self, manager_app: ManagerTui) -> None:
+        super().__init__()
+        self.manager_app = manager_app
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=False)
+        with VerticalScroll(id="model-page"):
+            with Vertical(classes="model-card"):
+                yield Static("Add a model", classes="model-title")
+                yield Static("Choose a suggestion or enter any Hugging Face GGUF repository. Downloads are saved under models/downloaded. The saved Hugging Face token is used automatically.", classes="model-note")
+                choices = []
+                for label, model, estimate in self.manager_app.manager.suggestions:
+                    cached = self.manager_app.manager.model_cache_info(model)
+                    status = f"already downloaded · {self.manager_app.manager.format_size(cached['size'])}" if cached["cached"] else f"download · about {self.manager_app.manager.format_size(estimate)}"
+                    choices.append((f"{label}  |  {model}  |  {status}", model))
+                root = Path(__file__).resolve().parent.parent
+                local_models = self.manager_app.manager.local_models()
+                choices.extend((f"Local GGUF  |  {path.relative_to(root).as_posix()}", "local:" + path.relative_to(root).as_posix()) for path in local_models)
+                choices.append(("Enter a different model", "custom"))
+                yield Select(choices, value=choices[0][1] if choices else Select.BLANK, id="model-select")
+                yield Input(placeholder="owner/repository:Q4_K_M", id="model-input")
+                yield Static("Already downloaded models are detected before starting. You can reuse the files or explicitly replace that exact variant.", id="model-selection-note", classes="model-note")
+                with Horizontal(classes="model-actions"):
+                    yield Button("Continue", id="download", variant="primary")
+                    yield Button("Back", id="back")
+            with Vertical(classes="model-card"):
+                yield Static("Background downloads", classes="model-title")
+                yield Static("The model manager stays open while files download. Progress and pause controls are available from View downloads. You may start a second download in parallel or place it in the queue.", classes="model-note")
+                yield Button("View downloads", id="downloads")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#model-input", Input).focus()
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id != "model-select" or event.value == Select.BLANK:
+            return
+        if event.value != "custom":
+            if str(event.value).startswith("local:"):
+                self.query_one("#model-input", Input).value = ""
+                self.query_one("#model-selection-note", Static).update("This local GGUF is already on disk. Continuing starts the service with that file; no download is needed.")
+            else:
+                self.query_one("#model-input", Input).value = str(event.value)
+                self.query_one("#model-selection-note", Static).update("Already downloaded models are detected before starting. You can reuse the files or explicitly replace that exact variant.")
+        else:
+            self.query_one("#model-input", Input).value = ""
+            self.query_one("#model-selection-note", Static).update("Enter a public Hugging Face GGUF repository. Downloads are saved under models/downloaded.")
+            self.query_one("#model-input", Input).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "back":
+            self.app.pop_screen()
+        elif event.button.id == "downloads":
+            self.app.push_screen(ModelDownloadsScreen(self.manager_app))
+        elif event.button.id == "download":
+            selected = self.query_one("#model-select", Select).value
+            entered = self.query_one("#model-input", Input).value.strip()
+            if not entered and isinstance(selected, str) and selected.startswith("local:"):
+                self.manager_app.use_local_model(selected.removeprefix("local:"))
+                self.app.pop_screen()
+                return
+            model = entered
+            if not model:
+                model = "" if selected in (Select.BLANK, "custom") else str(selected)
+            self.manager_app.begin_model_download(model)
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
+class ModelDownloadsScreen(Screen[None]):
+    """Show background and queued model jobs and allow pause or queue removal."""
+
+    BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back"), Binding("r", "refresh_jobs", "Refresh")]
+    CSS = """
+    #downloads-page { height: 1fr; width: 100%; overflow-y: auto; padding: 1 3; }
+    .download-card { height: auto; border: round #343943; background: #1b1e25; padding: 1 2; margin: 0 0 1 0; }
+    .download-title { color: #f1f3f4; text-style: bold; }
+    .download-note { color: #aab2bf; height: auto; }
+    #download-list { height: auto; min-height: 3; color: #e8eaed; padding: 1 0; }
+    .download-actions { height: auto; }
+    .download-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
+    """
+
+    def __init__(self, manager_app: ManagerTui) -> None:
+        super().__init__()
+        self.manager_app = manager_app
+        self._selected = ""
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=False)
+        with VerticalScroll(id="downloads-page"):
+            with Vertical(classes="download-card"):
+                yield Static("Model downloads", classes="download-title")
+                yield Static("Downloads continue while you move around this manager. Parallel jobs share available bandwidth. Queued jobs start when active jobs finish.", classes="download-note")
+                yield Static("", id="download-list")
+                yield Select([], prompt="Select a download for actions", id="job-select", disabled=True)
+                with Horizontal(classes="download-actions"):
+                    yield Button("Pause selected download", id="pause", disabled=True)
+                    yield Button("Remove selected queued item", id="cancel-queued", disabled=True)
+                    yield Button("Refresh", id="refresh")
+                    yield Button("Back", id="back")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.refresh_jobs()
+        self.manager_app.sync_router_downloads()
+
+    def refresh_jobs(self) -> None:
+        jobs = self.manager_app.download_jobs
+        lines: list[str] = []
+        options: list[tuple[str, str]] = []
+        for job in reversed(jobs):
+            percent = f"{job['percent']}%" if job.get("percent") is not None else ""
+            if job.get("total"):
+                amount = f"{self.manager_app.manager.format_size(int(job.get('done') or 0))} / {self.manager_app.manager.format_size(int(job['total']))}"
+                fill = int(job.get("percent") or 0) * 20 // 100
+                bar = f"[{('#' * fill)}{('.' * (20 - fill))}] {percent}"
+            else:
+                amount = ""
+                bar = ""
+            lines.append(f"{job['state']:<12} {job['model']}\n  {bar} {amount}\n  {job['message']}")
+            label = f"{job['state']}  {job['model']}"
+            options.append((label, job["id"]))
+        self.query_one("#download-list", Static).update("\n\n".join(lines) if lines else "No downloads yet. Use Add a model from the dashboard to begin.")
+        select = self.query_one("#job-select", Select)
+        select.set_options(options)
+        select.disabled = not options
+        if options:
+            values = [value for _label, value in options]
+            if self._selected not in values:
+                self._selected = values[0]
+            select.value = self._selected
+            self._set_controls(self._selected)
+        else:
+            self.query_one("#pause", Button).disabled = True
+            self.query_one("#cancel-queued", Button).disabled = True
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id == "job-select" and event.value != Select.BLANK:
+            self._selected = str(event.value)
+            self._set_controls(self._selected)
+
+    def _set_controls(self, job_id: str) -> None:
+        job = next((item for item in self.manager_app.download_jobs if item["id"] == job_id), None)
+        state = job["state"] if job else ""
+        self.query_one("#pause", Button).disabled = state != "Downloading"
+        self.query_one("#cancel-queued", Button).disabled = state != "Queued"
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "back":
+            self.app.pop_screen()
+        elif event.button.id == "refresh":
+            self.refresh_jobs()
+            self.manager_app.sync_router_downloads()
+        elif event.button.id == "pause":
+            self.manager_app.pause_model_download(self._selected)
+        elif event.button.id == "cancel-queued":
+            self.manager_app.cancel_queued_download(self._selected)
+
+    def action_refresh_jobs(self) -> None:
+        self.refresh_jobs()
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
+class CachedModelScreen(ModalScreen[str | None]):
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    CSS = """
+    ModalScreen { align: center middle; background: #000000 65%; }
+    #cached-box { width: 68; max-width: 92%; height: auto; border: round #586174; background: #20232a; padding: 1 2; }
+    #cached-box Static { height: auto; padding: 0 0 1 0; }
+    #cached-actions { height: auto; align-horizontal: right; }
+    #cached-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin-left: 1; }
+    .cache-heading { color: #f1f3f4; text-style: bold; }
+    .cache-note { color: #c1c7d0; }
+    """
+
+    def __init__(self, model: str, info: dict[str, Any]) -> None:
+        super().__init__()
+        self.model = model
+        self.info = info
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="cached-box"):
+            yield Static("This model is already downloaded", classes="cache-heading")
+            yield Static(self.model, classes="cache-note")
+            yield Static(f"Found {len(self.info['files'])} model file(s), {self.info['size'] / 1024**3:.2f} GB under models/downloaded or the legacy cache.", classes="cache-note")
+            yield Static("Use the existing files, or delete this exact model variant and download it again? Using an existing model can still fetch a missing projector file. Replacement deletes this cached copy first.", classes="cache-note")
+            with Horizontal(id="cached-actions"):
+                yield Button("Cancel", id="cancel")
+                yield Button("Use existing", id="use", variant="primary")
+                yield Button("Replace and download", id="replace", variant="error")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss({"use": "use", "replace": "replace"}.get(event.button.id))
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class DownloadModeScreen(ModalScreen[str | None]):
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    CSS = CachedModelScreen.CSS
+
+    def __init__(self, model: str) -> None:
+        super().__init__()
+        self.model = model
+
+    def compose(self) -> ComposeResult:
+        active = bool(self.app._active_downloads())
+        with Vertical(id="cached-box"):
+            yield Static("Download model", classes="cache-heading")
+            yield Static(self.model, classes="cache-note")
+            yield Static("Background downloads need llama.cpp router mode. The manager may briefly restart a single-model service to enable it. Existing model files are kept under models/downloaded.", classes="cache-note")
+            with Horizontal(id="cached-actions"):
+                yield Button("Cancel", id="cancel")
+                yield Button("Start in parallel", id="parallel", variant="primary")
+                yield Button("Queue after active downloads", id="queue", disabled=not active)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss({"parallel": "parallel", "queue": "queue"}.get(event.button.id))
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
 
 class WebSearchScreen(Screen[None]):

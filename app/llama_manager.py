@@ -45,6 +45,7 @@ class Manager:
             os.system("")  # Enable ANSI colors in modern Windows terminals.
         self.cli_args: tuple[str | None, str | None] | None = None
         self.gpu_cache: tuple[list[dict[str, str]], str] | None = None
+        self.suggestions = SUGGESTIONS
 
     def paint(self, value: str, color: str) -> str:
         return f"{self.colors[color]}{value}{self.colors['reset']}" if self.color else value
@@ -338,12 +339,13 @@ class Manager:
         except OSError:
             return False
 
-    def prepare_legacy_cache(self) -> None:
+    def prepare_legacy_cache(self, *, quiet: bool = False) -> None:
         self.ensure_model_dirs()
         running = self.inspect()
         if running and (running.get("State") or {}).get("Running") and any((ROOT / path).exists() for path in ("cache/llama.cpp", "cache/huggingface")):
-            self.say("Stopping llama.cpp briefly to organize existing downloads under ./models...")
-            self.docker("stop", "--time", "10", "llama-cpp", capture=False)
+            if not quiet:
+                self.say("Stopping llama.cpp briefly to organize existing downloads under ./models...")
+            self.docker("stop", "--time", "10", "llama-cpp", quiet=quiet)
         for source, target in ((ROOT / "cache/llama.cpp", ROOT / "models/downloaded/llama.cpp"), (ROOT / "cache/huggingface", ROOT / "models/downloaded/huggingface")):
             if not source.exists():
                 continue
@@ -358,22 +360,25 @@ class Manager:
                 elif item.is_file() and destination.is_file() and item.stat().st_size == destination.stat().st_size:
                     item.unlink()
                 else:
-                    self.say(f"Kept conflicting legacy cache item at {item}.", "yellow")
+                    if not quiet:
+                        self.say(f"Kept conflicting legacy cache item at {item}.", "yellow")
             try:
                 source.rmdir()
             except OSError:
                 pass
 
-    def start_compose(self, profile: str, mode: str, *, build: bool) -> bool:
-        self.prepare_legacy_cache()
+    def start_compose(self, profile: str, mode: str, *, build: bool, quiet: bool = False) -> bool:
+        self.prepare_legacy_cache(quiet=quiet)
         env = self.env()
         try:
             preferred = int(os.environ.get("LLAMA_PORT") or env.get("LLAMA_PORT") or "8080")
         except ValueError:
-            self.say("LLAMA_PORT must be a number from 1 to 65535.", "red")
+            if not quiet:
+                self.say("LLAMA_PORT must be a number from 1 to 65535.", "red")
             return False
         if not 1 <= preferred <= 65535:
-            self.say("LLAMA_PORT must be a number from 1 to 65535.", "red")
+            if not quiet:
+                self.say("LLAMA_PORT must be a number from 1 to 65535.", "red")
             return False
         command = self.compose(profile, mode)
         port_overridden = bool(os.environ.get("LLAMA_PORT"))
@@ -381,55 +386,108 @@ class Manager:
         for offset in range(25):
             port = (preferred - 1 + offset) % 65535 + 1
             if self.port_in_use(port):
-                self.say(f"Port {port} is already in use. Trying {port + 1 if port < 65535 else 1}...", "yellow")
+                if not quiet:
+                    self.say(f"Port {port} is already in use. Trying {port + 1 if port < 65535 else 1}...", "yellow")
                 continue
             os.environ["LLAMA_PORT"] = str(port)
             if router:
                 os.environ["LLAMA_ROUTER_MODE"] = "true"
                 os.environ["LLAMA_MODEL"] = ""
                 os.environ["LLAMA_ARG_HF_FILE"] = ""
-            self.say(f"Starting llama.cpp on host port {port}...", "cyan")
+            if not quiet:
+                self.say(f"Starting llama.cpp on host port {port}...", "cyan")
             args = [*command, "up", "-d", "--force-recreate"]
             args.append("--build" if build else "--no-build")
             result = self.run(args, capture=True)
-            if result.stdout:
+            if result.stdout and not quiet:
                 print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
             if result.returncode == 0:
                 actual = self.container_port()
                 if not actual.isdigit():
-                    self.say("Docker started the container but did not publish container port 8080 to the host.", "red")
-                    self.say("The service cannot be reached from Windows, Linux, or WSL. Review the resolved Compose port mapping.", "yellow")
+                    if not quiet:
+                        self.say("Docker started the container but did not publish container port 8080 to the host.", "red")
+                        self.say("The service cannot be reached from Windows, Linux, or WSL. Review the resolved Compose port mapping.", "yellow")
                     return False
                 if port != preferred:
                     if port_overridden:
-                        self.say(f"Using host port {port} for this start.", "yellow")
+                        if not quiet:
+                            self.say(f"Using host port {port} for this start.", "yellow")
                     else:
                         self.set_env({"LLAMA_PORT": str(port)})
-                        self.say(f"Port {port} saved in .env for future starts.", "green")
+                        if not quiet:
+                            self.say(f"Port {port} saved in .env for future starts.", "green")
                 profile_mode = f"{profile}-{mode}"
                 (ROOT / ".backend").write_text(profile_mode + "\n", encoding="utf-8")
                 (ROOT / ".image-mode").write_text(mode + "\n", encoding="utf-8")
                 return True
             output = result.stdout or ""
             if re.search(r"port is already allocated|address already in use|ports are not available|failed to bind host port|only one usage of each socket address", output, re.I):
-                self.say(f"Docker could not bind port {port}. Trying another port...", "yellow")
+                if not quiet:
+                    self.say(f"Docker could not bind port {port}. Trying another port...", "yellow")
                 continue
-            self.say(f"Docker Compose could not start llama.cpp on port {port} (exit code {result.returncode}).", "red")
+            if not quiet:
+                self.say(f"Docker Compose could not start llama.cpp on port {port} (exit code {result.returncode}).", "red")
             return False
-        self.say(f"Could not find an available host port after 25 attempts starting at {preferred}.", "red")
+        if not quiet:
+            self.say(f"Could not find an available host port after 25 attempts starting at {preferred}.", "red")
         return False
 
-    def model_cached(self, model: str) -> bool:
+    def model_cache_info(self, model: str) -> dict[str, Any]:
+        """Find completed files for this repository and, when tagged, this quantization."""
         if model.lower().endswith(".gguf"):
             relative = model.removeprefix("/models/").removeprefix("models/")
-            return (ROOT / "models" / relative).is_file()
-        repo = model.split(":", 1)[0]
+            path = ROOT / "models" / relative
+            size = path.stat().st_size if path.is_file() else 0
+            return {"cached": bool(size), "repo_cached": bool(size), "size": size, "repo_size": size, "files": [path] if size else [], "variant_match": bool(size), "partial": False, "partial_size": 0, "partial_files": []}
+
+        repo, _, variant = model.partition(":")
         cache_key = "models--" + repo.replace("/", "--")
-        roots = [ROOT / "models/downloaded/huggingface/hub" / cache_key, ROOT / "cache/huggingface/hub" / cache_key]
-        if any(path.exists() and any(path.rglob("*.gguf")) for path in roots):
-            return True
+        found: list[Path] = []
+        partials: list[Path] = []
+        for root in (ROOT / "models/downloaded/huggingface/hub" / cache_key, ROOT / "cache/huggingface/hub" / cache_key):
+            if not root.is_dir():
+                continue
+            for path in root.glob("snapshots/*/**/*.gguf"):
+                if path.is_file() and not path.name.lower().startswith("mmproj"):
+                    found.append(path)
+            partials.extend(path for suffix in ("*.incomplete", "*.part") for path in root.rglob(suffix) if path.is_file())
         prefix = repo.replace("/", "_") + "_"
-        return any((ROOT / path).exists() and any((ROOT / path).glob(prefix + "*.gguf")) for path in ("models/downloaded/llama.cpp", "cache/llama.cpp"))
+        for root in (ROOT / "models/downloaded/llama.cpp", ROOT / "cache/llama.cpp"):
+            if root.is_dir():
+                found.extend(path for path in root.glob(prefix + "*.gguf") if path.is_file())
+                partials.extend(path for suffix in (prefix + "*.incomplete", prefix + "*.part") for path in root.glob(suffix) if path.is_file())
+        unique = list(dict.fromkeys(found))
+        if variant:
+            pattern = re.compile(rf"(?<![A-Z0-9]){re.escape(variant)}(?![A-Z0-9])", re.I)
+            matched = [path for path in unique if pattern.search(path.name)]
+        else:
+            matched = unique
+        size = sum(path.stat().st_size for path in matched if path.is_file())
+        repo_size = sum(path.stat().st_size for path in unique if path.is_file())
+        partial_size = sum(path.stat().st_size for path in partials if path.is_file())
+        return {"cached": bool(matched), "repo_cached": bool(unique), "size": size, "repo_size": repo_size, "files": matched, "variant_match": bool(matched), "partial": bool(partials), "partial_size": partial_size, "partial_files": partials}
+
+    def model_cached(self, model: str) -> bool:
+        return bool(self.model_cache_info(model)["cached"])
+
+    @staticmethod
+    def router_model_status(base_url: str, model: str) -> tuple[str, bool]:
+        """Return the router's reported state and whether the model is in its cache list."""
+        with urllib.request.urlopen(base_url + "/models", timeout=10) as response:
+            payload = json.load(response)
+        entries = payload.get("data", []) if isinstance(payload, dict) else []
+        for item in entries if isinstance(entries, list) else []:
+            if not isinstance(item, dict) or str(item.get("id", item.get("model", ""))).lower() != model.lower():
+                continue
+            status = item.get("status", {})
+            if isinstance(status, dict):
+                value = str(status.get("value", "unknown")).lower()
+                if status.get("failed"):
+                    value = "failed"
+            else:
+                value = str(status or "unknown").lower()
+            return value, True
+        return "not listed", False
 
     def check_model_access(self, model: str) -> bool:
         if not model or model.lower().endswith(".gguf") or self.model_cached(model):
@@ -1020,8 +1078,11 @@ class Manager:
 
         event_name = ""
         last_report = time.monotonic()
+        last_status_check = last_report
+        completion_started: float | None = None
         done = total = 0
         finished = failed = False
+        finalization_timed_out = False
         try:
             while not (finished or failed):
                 try:
@@ -1029,7 +1090,7 @@ class Manager:
                 except queue.Empty:
                     line = ""
                 if line is None:
-                    break
+                    line = ""
                 if line.startswith("event:"):
                     event_name = line[6:].strip()
                 elif line.startswith("data:"):
@@ -1054,6 +1115,32 @@ class Manager:
                             percent = min(100, done * 100 // total)
                             fill = percent * 24 // 100
                             self.say(f"\r  [{'#' * fill}{'.' * (24 - fill)}] {percent:3}%  {self.format_size(done)} / {self.format_size(total)}", "cyan")
+                            if percent >= 100 and completion_started is None:
+                                completion_started = time.monotonic()
+                                self.say("\nAll expected bytes have arrived. Waiting for llama.cpp to finalize the model files...", "gray")
+                now = time.monotonic()
+                if now - last_status_check >= 10:
+                    last_status_check = now
+                    try:
+                        model_state, listed = self.router_model_status(base_url, model)
+                        if listed and model_state in ("unloaded", "loaded", "sleeping"):
+                            finished = True
+                            break
+                        if model_state == "failed":
+                            failed = True
+                            break
+                    except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError):
+                        pass
+                if completion_started is not None and now - completion_started >= 300 and not finished:
+                    unload = json.dumps({"model": model}).encode("utf-8")
+                    stop_request = urllib.request.Request(base_url + "/models/unload", data=unload, headers={"Content-Type": "application/json"}, method="POST")
+                    try:
+                        urllib.request.urlopen(stop_request, timeout=10).close()
+                    except (urllib.error.URLError, TimeoutError):
+                        pass
+                    finalization_timed_out = True
+                    failed = True
+                    break
                 cancel = self.read_key().lower() == "x"
                 if cancel:
                     unload = json.dumps({"model": model}).encode("utf-8")
@@ -1065,7 +1152,7 @@ class Manager:
                     self.say("\n\nDownload paused. Partial files remain and can resume next time.", "yellow")
                     return False
                 if time.monotonic() - last_report >= 30:
-                    self.say("\nDownloading or preparing the model. Waiting for llama.cpp progress...", "gray")
+                    self.say("\nDownloading or finalizing the model. Files remain under ./models/downloaded.", "gray")
                     last_report = time.monotonic()
         except KeyboardInterrupt:
             unload = json.dumps({"model": model}).encode("utf-8")
@@ -1080,6 +1167,10 @@ class Manager:
             stop_reader.set()
             stream.close()
 
+        if finalization_timed_out:
+            self.say("\nThe byte counter reached 100%, but llama.cpp did not confirm completion after 5 minutes.", "yellow")
+            self.say("Partial and completed files remain under ./models/downloaded. Check option 9, then retry option 7 if the model is missing; llama.cpp can resume existing files.", "yellow")
+            return False
         if failed or not finished:
             self.say("llama.cpp reported that the download failed. Recent service output:", "red")
             self.docker("logs", "--tail=60", "llama-cpp", capture=False)
