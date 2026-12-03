@@ -31,7 +31,7 @@ set_legacy_protocol() {
   rm -f -- "$helper"
   return "$status"
 }
-state_value() { grep -F "${1}=" "$state_file" 2>/dev/null | tail -n 1 | cut -d= -f2-; }
+state_value() { grep -F "${1}=" "$state_file" 2>/dev/null | tail -n 1 | cut -d= -f2- || true; }
 state_set() {
   local key="$1" value="$2" tmp="${state_file}.tmp"
   awk -F= -v key="$key" '$1 != key { print }' "$state_file" 2>/dev/null > "$tmp" || true

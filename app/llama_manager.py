@@ -1045,6 +1045,36 @@ class Manager:
             path.unlink()
         self.say("Downloaded model data deleted.", "green")
 
+    def clear_downloaded_models(self) -> bool:
+        """Remove every tool-downloaded model file. Returns True if anything was removed.
+
+        Only touches the tool-owned download folders (models/downloaded and the
+        legacy cache/). models/manual is never touched. Returns False when there
+        was nothing to remove.
+        """
+        removed = False
+        for relative in ("models/downloaded", "cache"):
+            target = ROOT / relative
+            if not target.is_dir():
+                continue
+            try:
+                resolved = target.resolve()
+                resolved.relative_to(ROOT.resolve())
+            except ValueError:
+                continue
+            try:
+                for child in sorted(target.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+                    try:
+                        os.chmod(child, 0o777)
+                    except OSError:
+                        pass
+                shutil.rmtree(target)
+                removed = True
+            except OSError:
+                # Leave stray files in place but do not fail the whole cleanup.
+                pass
+        return removed
+
     def download_router_model(self, model: str) -> bool:
         if model.lower().endswith(".gguf"):
             self.say("This local GGUF is already available to the router. No download is needed.", "green")

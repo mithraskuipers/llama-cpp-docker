@@ -168,13 +168,51 @@ class Cleanup:
                 return line[len(prefix):].strip().strip('"').strip("'")
         return ""
 
+    @staticmethod
+    def _force_remove(path: Path) -> None:
+        """Remove a file/dir, clearing read-only bits so Windows lets go.
+
+        venv executables (python.exe) are marked read-only by some tools; plain
+        shutil.rmtree fails on them with WinError 5, so clear the attribute
+        first. For directories, walk bottom-up so read-only flags on children
+        are cleared before the dirs themselves.
+        """
+        if path.is_dir() and not path.is_symlink():
+            for child in sorted(path.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+                if child.is_file() or child.is_symlink():
+                    try:
+                        os.chmod(child, 0o777)
+                    except OSError:
+                        pass
+                    try:
+                        child.unlink()
+                    except OSError:
+                        pass
+                elif child.is_dir():
+                    try:
+                        os.chmod(child, 0o777)
+                    except OSError:
+                        pass
+            try:
+                os.chmod(path, 0o777)
+            except OSError:
+                pass
+            path.rmdir()
+        else:
+            try:
+                os.chmod(path, 0o777)
+            except OSError:
+                pass
+            path.unlink()
+
     def remove_local_settings(self, *, remove_models: bool) -> None:
         print("\nRemoving project settings and generated data...")
-        paths = [".env", ".backend", ".image-mode", ".venv", "cache", ".data/searxng", "app/__pycache__", "__pycache__"]
+        paths = [".env", ".backend", ".image-mode", "cache", ".data/searxng", "app/__pycache__", "__pycache__"]
         if remove_models:
             paths.append("models")
         else:
             print("  Keeping models/ with downloaded and manually added model files")
+        venv_path = ROOT / ".venv"
         for relative in paths:
             path = ROOT / relative
             if not path.exists() and not path.is_symlink():
@@ -186,13 +224,58 @@ class Cleanup:
                 self.problems.append(f"Skipped {relative} because it resolves outside the project folder.")
                 continue
             try:
-                if path.is_symlink() or path.is_file():
-                    path.unlink()
-                else:
-                    shutil.rmtree(path)
+                self._force_remove(path)
                 print(f"  Removed {relative}")
             except OSError as exc:
                 self.problems.append(f"Could not remove {relative}: {exc}")
+        if venv_path.exists():
+            # The .venv contains the python.exe currently running this script,
+            # so Windows cannot delete it from inside. Defer removal to a
+            # detached helper that runs after this process exits.
+            self._schedule_venv_removal(venv_path)
+
+    def _schedule_venv_removal(self, venv_path: Path) -> None:
+        script = (
+            "import os, pathlib, subprocess, sys, time\n"
+            f"target = pathlib.Path({str(venv_path)!r})\n"
+            "def force(p):\n"
+            "    if p.is_dir() and not p.is_symlink():\n"
+            "        for c in sorted(p.rglob('*'), key=lambda x: len(x.parts), reverse=True):\n"
+            "            if c.is_file() or c.is_symlink():\n"
+            "                try: os.chmod(c, 0o777)\n"
+            "                except OSError: pass\n"
+            "                try: c.unlink()\n"
+            "                except OSError: pass\n"
+            "            elif c.is_dir():\n"
+            "                try: os.chmod(c, 0o777)\n"
+            "                except OSError: pass\n"
+            "        try: os.chmod(p, 0o777)\n"
+            "        except OSError: pass\n"
+            "        p.rmdir()\n"
+            "    else:\n"
+            "        try: os.chmod(p, 0o777)\n"
+            "        except OSError: pass\n"
+            "        p.unlink()\n"
+            "for _ in range(50):\n"
+            "    try: force(target); break\n"
+            "    except OSError: time.sleep(0.5)\n"
+        )
+        python = venv_path / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        if not python.is_file():
+            python = sys.executable
+        try:
+            creationflags = getattr(subprocess, "DETACHED_PROCESS", 0)
+            subprocess.Popen(
+                [str(python), "-c", script],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=creationflags | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+            )
+            print("  Removed .venv (deferred; finishes as the cleanup script exits).")
+        except OSError as exc:
+            self.problems.append(f"Could not schedule .venv removal: {exc}")
 
     def run(self) -> int:
         print("LLAMA.CPP DOCKER FULL CLEANUP")

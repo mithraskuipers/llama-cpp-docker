@@ -291,11 +291,17 @@ class ManagerTui(App[int]):
                     yield Button("Restart service", id="restart")
                     yield Button("Connection details", id="details")
                 with Vertical(classes="action-group"):
-                    yield Static("MODELS", classes="section-title")
+                    yield Static("ADD A MODEL", classes="section-title")
+                    yield Static("Choose or download a model for the service.", classes="action-description")
+                    yield Button("Add a model", id="models")
+                with Vertical(classes="action-group"):
+                    yield Static("MODEL LIBRARY", classes="section-title")
+                    yield Static("Browse or delete installed models.", classes="action-description")
                     yield Button("Browse / delete models", id="cache")
-                    yield Button("Add or switch a model", id="models")
+                with Vertical(classes="action-group"):
+                    yield Static("DOWNLOADS", classes="section-title")
                     yield Static("No model downloads running", id="download-summary", classes="action-description")
-                    yield Button("View downloads", id="downloads")
+                    yield Button("View downloads & history", id="downloads")
                 with Vertical(classes="action-group"):
                     yield Static("HUGGING FACE", classes="section-title")
                     yield Static("Checking token status...", id="hf-token-state", classes="action-description")
@@ -841,6 +847,31 @@ class ManagerTui(App[int]):
         self._set_job(job_id, state="Cancelled", message="Removed from the download queue")
         self._advance_download_queue()
 
+    def clear_download_history(self) -> None:
+        """Clear the saved download history (the jobs list on disk)."""
+        self.download_jobs.clear()
+        try:
+            self._download_state_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        self.notify("Download history cleared. Downloaded files are kept.", title="Downloads", severity="information", timeout=5)
+
+    def clear_all_model_downloads(self) -> None:
+        """Remove all tool-downloaded model files from disk and clear history."""
+        if self._active_downloads():
+            self.notify("Pause active downloads before removing model files.", title="Downloads are active", severity="warning", timeout=8)
+            return
+        removed = self.manager.clear_downloaded_models()
+        self.download_jobs.clear()
+        try:
+            self._download_state_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if removed:
+            self.notify("All downloaded model files removed.", title="Downloads", severity="information", timeout=5)
+        else:
+            self.notify("No downloaded model files were found to remove.", title="Downloads", severity="information", timeout=5)
+
     def use_local_model(self, relative_path: str) -> None:
         if self._active_downloads():
             self.notify("Pause or finish active downloads before switching out of router mode. This avoids interrupting model files.", title="Downloads are active", severity="warning", timeout=8)
@@ -917,16 +948,8 @@ class ModelDownloadScreen(Screen[None]):
                 yield Static("Already downloaded models are detected before starting. You can reuse the files or explicitly replace that exact variant.", id="model-selection-note", classes="model-note")
                 yield Static("OpenCode tip: the 1.5B DeepSeek is for basic chat. Choose the 8B Qwen3 model for more reliable coding-agent instructions and tool calls.", id="opencode-model-tip", classes="model-note")
                 with Horizontal(classes="model-actions"):
-                    yield Button("Download and start service" if self.purpose == "start" else "Continue", id="download", variant="primary")
+                    yield Button("Download and start service" if self.purpose == "start" else "Download", id="download", variant="primary")
                     yield Button("Back", id="back")
-            with Vertical(classes="model-card"):
-                yield Static("Model library", classes="model-title")
-                yield Static("Browse or delete tool-downloaded models and your own manual GGUF files.", classes="model-note")
-                yield Button("Browse / delete models", id="library")
-            with Vertical(classes="model-card"):
-                yield Static("Background downloads", classes="model-title")
-                yield Static("The model manager stays open while files download. Progress and pause controls are available from View downloads. You may start a second download in parallel or place it in the queue.", classes="model-note")
-                yield Button("View downloads", id="downloads")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -950,10 +973,6 @@ class ModelDownloadScreen(Screen[None]):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "back":
             self.app.pop_screen()
-        elif event.button.id == "library":
-            self.app.push_screen(ModelLibraryScreen(self.manager_app))
-        elif event.button.id == "downloads":
-            self.app.push_screen(ModelDownloadsScreen(self.manager_app))
         elif event.button.id == "download":
             selected = self.query_one("#model-select", Select).value
             entered = self.query_one("#model-input", Input).value.strip()
@@ -1006,6 +1025,12 @@ class ModelDownloadsScreen(Screen[None]):
                     yield Button("Remove selected queued item", id="cancel-queued", disabled=True)
                     yield Button("Refresh", id="refresh")
                     yield Button("Back", id="back")
+            with Vertical(classes="download-card"):
+                yield Static("CLEAR DOWNLOADS", classes="download-title")
+                yield Static("Remove downloaded model files from disk and clear the download history. Your own models under models/manual are never touched.", classes="download-note")
+                with Horizontal(classes="download-actions"):
+                    yield Button("Remove all downloaded model files", id="clear-files", variant="error")
+                    yield Button("Clear download history only", id="clear-history")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -1095,6 +1120,20 @@ class ModelDownloadsScreen(Screen[None]):
             self.manager_app.resume_model_download(self._selected)
         elif event.button.id == "cancel-queued":
             self.manager_app.cancel_queued_download(self._selected)
+        elif event.button.id == "clear-files":
+            self.app.push_screen(ConfirmClearDownloadsScreen("files"), self._clear_confirmed)
+        elif event.button.id == "clear-history":
+            self.app.push_screen(ConfirmClearDownloadsScreen("history"), self._clear_confirmed)
+
+    def _clear_confirmed(self, choice: str | None) -> None:
+        if not choice:
+            return
+        if choice == "files":
+            self.manager_app.clear_all_model_downloads()
+        else:
+            self.manager_app.clear_download_history()
+        self.refresh_jobs()
+        self.manager_app.refresh_status()
 
     def action_refresh_jobs(self) -> None:
         self.refresh_jobs()
@@ -1856,6 +1895,34 @@ class ConfirmRemoveScreen(ModalScreen[bool]):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss(event.button.id == "confirm")
+
+
+class ConfirmClearDownloadsScreen(ModalScreen[str]):
+    """Ask before removing all downloaded model files or clearing history."""
+
+    CSS = WebSearchScreen.CSS
+
+    def __init__(self, mode: str) -> None:
+        super().__init__()
+        self.mode = mode  # "files" or "history"
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="confirm-box"):
+            if self.mode == "files":
+                yield Static("Remove ALL downloaded model files?", classes="web-title")
+                yield Static("This deletes every tool-downloaded model under models/downloaded (including partial downloads) from disk. Your own models under models/manual are kept.", classes="web-muted")
+            else:
+                yield Static("Clear the download history?", classes="web-title")
+                yield Static("This removes the list of past downloads from the manager. Already downloaded model files stay on disk.", classes="web-muted")
+            with Horizontal(id="confirm-buttons"):
+                yield Button("Cancel", id="cancel")
+                yield Button("Remove everything" if self.mode == "files" else "Clear history", id="confirm", variant="error")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(self.mode if event.button.id == "confirm" else None)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
 
 def run(manager: Any) -> int:

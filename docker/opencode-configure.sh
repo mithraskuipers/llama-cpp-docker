@@ -21,7 +21,7 @@ remove_env_value() {
   local key="$1" tmp=".env.opencode-$$.tmp"
   awk -v key="$key" '$0 !~ "^[[:space:]]*" key "[[:space:]]*=" { print }' .env > "$tmp" && mv -- "$tmp" .env
 }
-state_value() { sed -n "s/^$1=//p" .llama-cpp-docker-opencode.state 2>/dev/null | tail -n 1 | tr -d '\r'; }
+state_value() { sed -n "s/^$1=//p" .llama-cpp-docker-opencode.state 2>/dev/null | tail -n 1 | tr -d '\r' || true; }
 state_set() {
   local key="$1" value="$2" tmp=".llama-cpp-docker-opencode.state.$$"
   awk -F= -v key="$key" -v value="$value" 'BEGIN{done=0} {sub(/\r$/, "")} $1==key {if(!done){print key "=" value; done=1}; next} {print} END{if(!done) print key "=" value}' \
