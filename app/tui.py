@@ -144,7 +144,9 @@ class ManagerTui(App[int]):
         self._service_label = "Checking status..."
         self._backend_label = "Checking installation..."
         self._docker_label = "Checking Docker..."
-        self.download_jobs: list[dict[str, Any]] = []
+        self._download_state_path = Path(__file__).resolve().parent.parent / "models" / ".download-state.json"
+        self._download_state_lock = threading.Lock()
+        self.download_jobs: list[dict[str, Any]] = self._load_download_jobs()
         self._router_prepare_lock = threading.Lock()
 
     def compose(self) -> ComposeResult:
@@ -157,9 +159,6 @@ class ManagerTui(App[int]):
                 with Vertical(classes="status-card"):
                     yield Static("SERVICE", classes="card-label")
                     yield Static("Checking status...", id="service-value", classes="card-value")
-                with Vertical(classes="status-card"):
-                    yield Static("MODEL", classes="card-label")
-                    yield Static("Checking configuration...", id="model-value", classes="card-value")
                 with Vertical(classes="status-card"):
                     yield Static("BACKEND", classes="card-label")
                     yield Static("Checking installation...", id="backend-value", classes="card-value")
@@ -182,7 +181,10 @@ class ManagerTui(App[int]):
                     yield Static("No model downloads running", id="download-summary", classes="action-description")
                     yield Button("View downloads", id="downloads")
                     yield Button("Manage downloaded models", id="cache")
-                    yield Button("Set Hugging Face token", id="token")
+                with Vertical(classes="action-group"):
+                    yield Static("HUGGING FACE", classes="section-title")
+                    yield Static("Checking token status...", id="hf-token-state", classes="action-description")
+                    yield Button("Manage Hugging Face token", id="token")
                 with Vertical(classes="action-group"):
                     yield Static("INSTALLATION", classes="section-title")
                     yield Button("Install or reinstall", id="install")
@@ -207,6 +209,7 @@ class ManagerTui(App[int]):
         self._dashboard_query_one("#start", Button).focus()
         self.refresh_status()
         self.sync_router_downloads()
+        self._update_hf_token_status()
 
     def on_resize(self, event: Any) -> None:
         if self._ui_ready:
@@ -221,18 +224,89 @@ class ManagerTui(App[int]):
         """Find a dashboard widget even when a modal or secondary screen is active."""
         return self.screen_stack[0].query_one(selector, widget_type)
 
+    def _load_download_jobs(self) -> list[dict[str, Any]]:
+        try:
+            data = json.loads(self._download_state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, json.JSONDecodeError):
+            return []
+        if not isinstance(data, list):
+            return []
+        jobs = []
+        for item in data:
+            if not isinstance(item, dict) or not item.get("model"):
+                continue
+            job = dict(item)
+            job.setdefault("id", "saved-" + str(int(time.time() * 1000)))
+            job.setdefault("done", 0)
+            job.setdefault("total", 0)
+            job.setdefault("percent", None)
+            job.setdefault("replace", False)
+            job["speed_samples"] = []
+            job["speed_bps"] = None
+            job["speed_updated"] = None
+            if job.get("state") in ("Queued", "Preparing", "Downloading", "Pausing"):
+                job["state"] = "Paused"
+                job["message"] = "Previous session ended. Partial files are saved; resume to continue."
+            jobs.append(job)
+        return jobs[-50:]
+
+    def _persist_download_jobs(self) -> None:
+        fields = ("id", "model", "state", "done", "total", "percent", "message", "replace", "remote")
+        payload = [{key: job.get(key) for key in fields if key in job} for job in self.download_jobs[-50:]]
+        try:
+            with self._download_state_lock:
+                self._download_state_path.parent.mkdir(parents=True, exist_ok=True)
+                temporary = self._download_state_path.with_suffix(".tmp")
+                temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(temporary, self._download_state_path)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _record_download_speed(job: dict[str, Any], done: int) -> None:
+        now = time.monotonic()
+        samples = job.setdefault("speed_samples", [])
+        if samples and now - samples[-1][0] > 30:
+            samples.clear()
+        if not samples or done > samples[-1][1]:
+            samples.append((now, done))
+            job["speed_updated"] = now
+        while len(samples) > 2 and samples[1][0] < now - 30:
+            samples.pop(0)
+        if len(samples) > 1 and samples[-1][0] > samples[0][0]:
+            job["speed_bps"] = max(0, samples[-1][1] - samples[0][1]) / (samples[-1][0] - samples[0][0])
+
+    @staticmethod
+    def _format_speed(speed: float | None) -> str:
+        if speed is None:
+            return "measuring"
+        if speed >= 1024 * 1024:
+            return f"{speed / (1024 * 1024):.1f} MB/s"
+        if speed >= 1024:
+            return f"{speed / 1024:.0f} KB/s"
+        return f"{speed:.0f} B/s"
+
+    def _update_hf_token_status(self) -> None:
+        try:
+            saved = bool(self.manager.env().get("HF_TOKEN", "").strip())
+            widget = self._dashboard_query_one("#hf-token-state", Static)
+            widget.update("Token saved locally · value hidden" if saved else "Not set · gated model downloads may need one")
+            widget.styles.color = "#81c995" if saved else "#e8aa57"
+        except Exception:
+            pass
+
     @work(thread=True, exclusive=True)
     def refresh_status(self) -> None:
         gpus, _ = self.manager.nvidia(check_docker=False)
         gpu = ", ".join(item["name"] for item in gpus) if gpus else "CPU only"
         if not shutil.which("docker"):
-            self._publish_status("Docker CLI not installed", self.manager.env().get("LLAMA_MODEL") or "No model selected", "Not available", "Install Docker Desktop" if self.manager.windows else "Install Docker Engine", gpu)
+            self._publish_status("Docker CLI not installed", "Not available", "Install Docker Desktop" if self.manager.windows else "Install Docker Engine", gpu)
             return
         if self.manager.docker("info", quiet=True).returncode:
-            self._publish_status("Docker is not running", self.manager.env().get("LLAMA_MODEL") or "No model selected", "Waiting for Docker", "Start Docker Desktop" if self.manager.windows else "Start Docker Engine", gpu)
+            self._publish_status("Docker is not running", "Waiting for Docker", "Start Docker Desktop" if self.manager.windows else "Start Docker Engine", gpu)
             return
         if self.manager.docker("compose", "version", quiet=True).returncode:
-            self._publish_status("Docker Compose unavailable", self.manager.env().get("LLAMA_MODEL") or "No model selected", "Waiting for Compose v2", "Update Docker or install Compose v2", gpu)
+            self._publish_status("Docker Compose unavailable", "Waiting for Compose v2", "Update Docker or install Compose v2", gpu)
             return
         container = self.manager.inspect()
         state = (container or {}).get("State", {})
@@ -247,8 +321,6 @@ class ManagerTui(App[int]):
             port = self.manager.container_port(container)
             if port and state.get("Running"):
                 service += f" · port {port}"
-        env = self.manager.env()
-        model = env.get("LLAMA_MODEL") or "No model selected"
         images = self.manager.installed_images()
         if container or images:
             profile, mode = self.manager.backend(container)
@@ -257,15 +329,15 @@ class ManagerTui(App[int]):
         else:
             backend = "Not installed"
         docker = "Ready · Compose v2"
-        self._publish_status(service, model, backend, docker, gpu)
+        self._publish_status(service, backend, docker, gpu)
 
-    def _publish_status(self, service: str, model: str, backend: str, docker: str, gpu: str) -> None:
+    def _publish_status(self, service: str, backend: str, docker: str, gpu: str) -> None:
         try:
-            self.call_from_thread(self._set_status, service, model, backend, docker, gpu)
+            self.call_from_thread(self._set_status, service, backend, docker, gpu)
         except RuntimeError:
             pass
 
-    def _set_status(self, service: str, model: str, backend: str, docker: str, gpu: str) -> None:
+    def _set_status(self, service: str, backend: str, docker: str, gpu: str) -> None:
         self._service_label = service
         self._backend_label = backend
         self._docker_label = docker
@@ -283,7 +355,6 @@ class ManagerTui(App[int]):
             elif "running" in service.lower():
                 details_button.variant = "primary"
         service_widget = self._dashboard_query_one("#service-value", Static)
-        model_widget = self._dashboard_query_one("#model-value", Static)
         backend_widget = self._dashboard_query_one("#backend-value", Static)
         docker_widget = self._dashboard_query_one("#docker-value", Static)
         gpu_widget = self._dashboard_query_one("#gpu-value", Static)
@@ -297,8 +368,6 @@ class ManagerTui(App[int]):
             service_widget.styles.color = "#b06000"
         else:
             service_widget.styles.color = "#5f6368"
-        model_widget.update(model)
-        model_widget.styles.color = "#e8aa57" if "no model" in model.lower() else "#f1f3f4"
         backend_widget.update(backend)
         backend_widget.styles.color = "#aab2bf" if backend == "Not installed" or backend == "Not available" else "#f1f3f4"
         docker_widget.update(docker)
@@ -378,9 +447,19 @@ class ManagerTui(App[int]):
         job = {
             "id": str(int(time.time() * 1000)), "model": model, "state": "Queued" if queued else "Preparing",
             "done": 0, "total": 0, "percent": None, "message": "Waiting for another download" if queued else "Preparing the llama.cpp model manager",
-            "replace": replace_cache,
+            "replace": replace_cache, "speed_samples": [], "speed_bps": None, "speed_updated": None,
         }
+        info = self.manager.model_cache_info(model)
+        previous = next((item for item in reversed(self.download_jobs) if item["model"].lower() == model.lower() and item.get("total")), None)
+        if info.get("partial"):
+            job["done"] = max(int(info.get("partial_size") or 0), int((previous or {}).get("done") or 0))
+            job["total"] = int((previous or {}).get("total") or 0)
+            job["progress_offset"] = job["done"]
+            if job["total"]:
+                job["percent"] = min(99, int(job["done"] * 100 / job["total"]))
+            job["message"] = f"Resuming from {self.manager.format_size(job['done'])} already downloaded"
         self.download_jobs.append(job)
+        self._persist_download_jobs()
         self.manager.set_env({"LLAMA_MODEL": model, "LLAMA_ROUTER_MODE": "true"})
         self._dashboard_query_one("#download-summary", Static).update(self._download_summary())
         self.notify("Added to the download queue." if queued else "Download started in the background. You can keep using the manager.", title="Model download", timeout=5)
@@ -399,6 +478,30 @@ class ManagerTui(App[int]):
         job["message"] = "Preparing the llama.cpp model manager"
         self._publish_job(job)
         self._run_model_download(job)
+
+    def resume_model_download(self, job_id: str) -> None:
+        job = next((item for item in self.download_jobs if item["id"] == job_id), None)
+        if not job or job.get("state") not in ("Paused", "Failed"):
+            return
+        info = self.manager.model_cache_info(job["model"])
+        if info.get("cached"):
+            job.update(state="Complete", done=info.get("size", job.get("done", 0)), total=max(info.get("size", 0), job.get("total", 0)), percent=100, message="Model files are present under models/downloaded")
+            self._publish_job(job)
+            return
+        if info.get("partial"):
+            job["done"] = max(int(info.get("partial_size") or 0), int(job.get("done") or 0))
+            if job.get("total"):
+                job["percent"] = min(99, int(job["done"] * 100 / job["total"]))
+        job["progress_offset"] = int(job.get("done") or 0)
+        job["replace"] = False
+        job["speed_samples"] = []
+        job["speed_bps"] = None
+        job["speed_updated"] = None
+        job["state"] = "Preparing"
+        job["message"] = f"Resuming from {self.manager.format_size(job.get('done', 0))} already downloaded" if job.get("done") else "Resuming download from saved partial files"
+        self._publish_job(job)
+        self._run_model_download(job)
+        self.push_screen(ModelDownloadsScreen(self))
 
     def _advance_download_queue(self) -> None:
         if self._active_downloads():
@@ -438,7 +541,12 @@ class ManagerTui(App[int]):
                 done = sum(int(value.get("done", 0)) for value in counters if isinstance(value, dict))
                 total = sum(int(value.get("total", 0)) for value in counters if isinstance(value, dict))
                 percent = min(100, int(done * 100 / total)) if total else None
-                jobs.append({"model": model, "state": "Downloading" if status_value == "downloading" else "Paused", "done": done, "total": total, "percent": percent, "message": "Resumed status from the llama.cpp model manager" if status_value == "downloading" else "Partial files are ready to resume", "remote": True})
+                info = self.manager.model_cache_info(model) if status_value == "incomplete" else {}
+                existing = next((job for job in self.download_jobs if job["model"].lower() == model.lower()), {})
+                done = max(done, int(info.get("partial_size") or 0), int(existing.get("done") or 0))
+                total = max(total, int(existing.get("total") or 0))
+                percent = min(99, int(done * 100 / total)) if total else None
+                jobs.append({"model": model, "state": "Downloading" if status_value == "downloading" else "Paused", "done": done, "total": total, "percent": percent, "message": "Resumed status from llama.cpp; existing partial files are retained" if status_value == "downloading" else "Partial files are ready to resume", "remote": True})
             active_models = {job["model"].lower() for job in jobs}
             known_jobs = [dict(job) for job in self.download_jobs if job.get("remote") and job["state"] in ("Downloading", "Paused")]
             for known in known_jobs:
@@ -448,7 +556,12 @@ class ManagerTui(App[int]):
                 if info["cached"]:
                     jobs.append({"model": known["model"], "state": "Complete", "done": info["size"], "total": info["size"], "percent": 100, "message": "Model files are present under models/downloaded", "remote": True})
                 else:
-                    jobs.append({"model": known["model"], "state": "Failed", "done": 0, "total": 0, "percent": None, "message": "The server no longer reports this transfer. Retry to resume any partial files.", "remote": True})
+                    done = max(int(info.get("partial_size") or 0), int(known.get("done") or 0))
+                    total = int(known.get("total") or 0)
+                    state = "Paused" if info.get("partial") else "Failed"
+                    percent = min(99, int(done * 100 / total)) if total else None
+                    message = "Partial files are ready to resume" if info.get("partial") else "The server no longer reports this transfer. Retry to resume any partial files."
+                    jobs.append({"model": known["model"], "state": state, "done": done, "total": total, "percent": percent, "message": message, "remote": True})
             self.call_from_thread(self._merge_router_downloads, jobs)
         except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError, RuntimeError):
             pass
@@ -458,9 +571,17 @@ class ManagerTui(App[int]):
             job = next((item for item in self.download_jobs if item["model"].lower() == update["model"].lower()), None)
             if job:
                 if job["state"] not in ("Complete", "Failed", "Cancelled"):
+                    if update.get("state") == "Downloading":
+                        self._record_download_speed(job, int(update.get("done") or 0))
+                        update["speed_bps"] = job.get("speed_bps")
+                        update["speed_updated"] = job.get("speed_updated")
                     job.update(update)
             else:
-                self.download_jobs.append({"id": "remote-" + update["model"], "replace": False, **update})
+                job = {"id": "remote-" + update["model"], "replace": False, "speed_samples": [], **update}
+                if update.get("state") == "Downloading":
+                    self._record_download_speed(job, int(update.get("done") or 0))
+                self.download_jobs.append(job)
+        self._persist_download_jobs()
         self._dashboard_query_one("#download-summary", Static).update(self._download_summary())
         for screen in self.screen_stack:
             if isinstance(screen, ModelDownloadsScreen) and screen.is_mounted:
@@ -477,6 +598,7 @@ class ManagerTui(App[int]):
         job = next((item for item in self.download_jobs if item["id"] == update["id"]), None)
         if job:
             job.update(update)
+            self._persist_download_jobs()
         try:
             self._dashboard_query_one("#download-summary", Static).update(self._download_summary())
         except Exception:
@@ -490,6 +612,7 @@ class ManagerTui(App[int]):
         job = next((item for item in self.download_jobs if item["id"] == job_id), None)
         if job:
             job.update(updates)
+            self._persist_download_jobs()
             self._publish_job(job)
 
     @work(thread=True, group="model-download", exclusive=False)
@@ -569,9 +692,15 @@ class ManagerTui(App[int]):
                                 if name == "download_progress":
                                     progress = data.get("progress", data) if isinstance(data, dict) else {}
                                     counters = list(progress.values()) if isinstance(progress, dict) else []
-                                    done = sum(int(item.get("done", 0)) for item in counters if isinstance(item, dict))
+                                    reported_done = sum(int(item.get("done", 0)) for item in counters if isinstance(item, dict))
                                     total = sum(int(item.get("total", 0)) for item in counters if isinstance(item, dict))
+                                    offset = int(job.get("progress_offset") or 0)
+                                    done = offset + reported_done if offset and reported_done < offset else reported_done
+                                    done = max(done, int(job.get("done") or 0))
+                                    if offset and job.get("total") and total < int(job["total"]):
+                                        total += offset
                                     percent = min(100, int(done * 100 / total)) if total else None
+                                    self._record_download_speed(job, done)
                                     if done > int(job.get("last_progress_bytes") or 0):
                                         last_progress = now
                                         job["last_progress_bytes"] = done
@@ -581,7 +710,7 @@ class ManagerTui(App[int]):
                                         message = "All bytes received. llama.cpp is finalizing model files."
                                     else:
                                         message = "Downloading model files"
-                                    self._set_job(job_id, state="Downloading", message=message, done=done, total=total, percent=percent)
+                                    self._set_job(job_id, state="Downloading", message=message, done=done, total=total, percent=percent, speed_bps=job.get("speed_bps"), speed_updated=job.get("speed_updated"), speed_samples=job.get("speed_samples", []))
                                 elif name == "download_finished":
                                     completed = True
                                     break
@@ -624,7 +753,8 @@ class ManagerTui(App[int]):
             except (urllib.error.URLError, TimeoutError):
                 pass
             size = self.manager.format_size(int(job.get("total") or 0)) if job.get("total") else "size unavailable"
-            self._set_job(job_id, state="Complete", percent=100, message=f"Ready in models/downloaded ({size})")
+            total = int(job.get("total") or 0)
+            self._set_job(job_id, state="Complete", done=max(total, int(job.get("done") or 0)), total=total, percent=100, message=f"Ready in models/downloaded ({size})")
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError, RuntimeError, OSError) as exc:
             detail = str(exc)
             if re.search(r"403|401|restricted|authorized|gated", detail, re.I):
@@ -699,6 +829,7 @@ class ManagerTui(App[int]):
             payload = json.dumps({"model": job["model"]}).encode("utf-8")
             request = urllib.request.Request(f"http://127.0.0.1:{port}/models/unload", data=payload, headers={"Content-Type": "application/json"}, method="POST")
             urllib.request.urlopen(request, timeout=15).close()
+            self._set_job(job["id"], state="Paused", message="Paused. Partial files are saved and can be resumed.")
         except (urllib.error.URLError, TimeoutError) as exc:
             self._set_job(job["id"], state="Failed", message=f"Could not pause the download: {exc}")
 
@@ -736,6 +867,7 @@ class ManagerTui(App[int]):
             for button in self.screen_stack[0].query(Button):
                 button.disabled = False
             self.refresh_status()
+            self._update_hf_token_status()
 
 
 class ModelDownloadScreen(Screen[None]):
@@ -847,11 +979,12 @@ class ModelDownloadsScreen(Screen[None]):
         with VerticalScroll(id="downloads-page"):
             with Vertical(classes="download-card"):
                 yield Static("Model downloads", classes="download-title")
-                yield Static("Downloads continue while you move around this manager. Parallel jobs share available bandwidth. Queued jobs start when active jobs finish.", classes="download-note")
+                yield Static("Progress is saved between sessions. Resume continues partial files from the local cache.", classes="download-note")
                 yield Static("", id="download-list")
                 yield Select([], prompt="Select a download for actions", id="job-select", disabled=True)
                 with Horizontal(classes="download-actions"):
                     yield Button("Pause selected download", id="pause", disabled=True)
+                    yield Button("Resume selected download", id="resume", disabled=True, variant="primary")
                     yield Button("Remove selected queued item", id="cancel-queued", disabled=True)
                     yield Button("Refresh", id="refresh")
                     yield Button("Back", id="back")
@@ -860,6 +993,11 @@ class ModelDownloadsScreen(Screen[None]):
     def on_mount(self) -> None:
         self.refresh_jobs()
         self.manager_app.sync_router_downloads()
+        self.set_interval(5, self._refresh_live_status)
+
+    def _refresh_live_status(self) -> None:
+        self.manager_app.sync_router_downloads()
+        self.refresh_jobs()
 
     def refresh_jobs(self) -> None:
         jobs = self.manager_app.download_jobs
@@ -877,6 +1015,8 @@ class ModelDownloadsScreen(Screen[None]):
                 percent_value = 100
             if job.get("total"):
                 amount = f"{self.manager_app.manager.format_size(int(job.get('done') or 0))} / {self.manager_app.manager.format_size(int(job['total']))}"
+            elif job.get("done"):
+                amount = f"{self.manager_app.manager.format_size(int(job['done']))} downloaded"
             else:
                 amount = ""
             if percent_value is not None:
@@ -885,7 +1025,15 @@ class ModelDownloadsScreen(Screen[None]):
                 bar = f"[{color}]{'━' * fill}[/][#343943]{'━' * (bar_width - fill)}[/] [bold]{percent_value:3d}%[/]"
             else:
                 bar = f"[dim #596273]{'━' * bar_width}[/]"
-            lines.append(f"[bold]{model}[/]  [{color}]{escape(state)}[/]\n{bar}  {escape(amount)}\n[dim]{message}[/]")
+            if state == "Downloading":
+                updated = job.get("speed_updated")
+                speed = self.manager_app._format_speed(job.get("speed_bps")) if updated and time.monotonic() - updated < 20 else "waiting for byte progress"
+                speed_line = f"Average speed (last 30s): {speed}"
+            elif job.get("done"):
+                speed_line = f"Saved progress: {self.manager_app.manager.format_size(int(job['done']))}"
+            else:
+                speed_line = ""
+            lines.append(f"[bold]{model}[/]  [{color}]{escape(state)}[/]\n{bar}  {escape(amount)}\n[dim]{escape(speed_line)}[/]\n[dim]{message}[/]")
             label = f"{state}  {job['model']}"
             options.append((label, job["id"]))
         header = f"[bold]Downloads[/]  [dim]{len(self.manager_app._active_downloads())} active[/]\n\n" if lines else ""
@@ -902,6 +1050,7 @@ class ModelDownloadsScreen(Screen[None]):
             self._set_controls(self._selected)
         else:
             self.query_one("#pause", Button).disabled = True
+            self.query_one("#resume", Button).disabled = True
             self.query_one("#cancel-queued", Button).disabled = True
 
     def on_select_changed(self, event: Select.Changed) -> None:
@@ -913,6 +1062,7 @@ class ModelDownloadsScreen(Screen[None]):
         job = next((item for item in self.manager_app.download_jobs if item["id"] == job_id), None)
         state = job["state"] if job else ""
         self.query_one("#pause", Button).disabled = state != "Downloading"
+        self.query_one("#resume", Button).disabled = state not in ("Paused", "Failed")
         self.query_one("#cancel-queued", Button).disabled = state != "Queued"
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -923,6 +1073,8 @@ class ModelDownloadsScreen(Screen[None]):
             self.manager_app.sync_router_downloads()
         elif event.button.id == "pause":
             self.manager_app.pause_model_download(self._selected)
+        elif event.button.id == "resume":
+            self.manager_app.resume_model_download(self._selected)
         elif event.button.id == "cancel-queued":
             self.manager_app.cancel_queued_download(self._selected)
 
@@ -1079,8 +1231,8 @@ class WebSearchScreen(Screen[None]):
 
     def _post(self, callback: Any, *args: Any) -> None:
         try:
-            self.call_from_thread(self._apply_if_mounted, callback, args)
-        except RuntimeError:
+            self.app.call_from_thread(self._apply_if_mounted, callback, args)
+        except (RuntimeError, AttributeError):
             pass
 
     def _apply_if_mounted(self, callback: Any, args: tuple[Any, ...]) -> None:
@@ -1119,7 +1271,10 @@ class WebSearchScreen(Screen[None]):
             self.query_one("#profile-loading", LoadingIndicator).remove()
             self._has_loaded = True
         self.query_one("#searxng-state", Static).update("Could not read Web Search status")
-        self.query_one("#profile-note", Static).update(message)
+        clean_message = " ".join(str(message).split())
+        if len(clean_message) > 500:
+            clean_message = clean_message[:497] + "..."
+        self.query_one("#profile-note", Static).update(clean_message or "Could not read the Web Search setup status.")
         self._host_docker_ready = False
         self._set_profile_actions(None)
         self._set_service_actions()
