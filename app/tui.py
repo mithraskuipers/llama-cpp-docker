@@ -161,7 +161,7 @@ class ManagerTui(App[int]):
             with Grid(id="section-grid"):
                 with Vertical(classes="action-group"):
                     yield Static("SERVICE", classes="section-title")
-                    yield Button("Start service", id="start", variant="primary")
+                    yield Button("Start service", id="start")
                     yield Button("Stop service", id="stop")
                     yield Button("Restart service", id="restart")
                     yield Button("Connection details", id="details")
@@ -251,6 +251,19 @@ class ManagerTui(App[int]):
         self._service_label = service
         self._backend_label = backend
         self._docker_label = docker
+        start_button = self.query_one("#start", Button)
+        details_button = self.query_one("#details", Button)
+        install_button = self.query_one("#install", Button)
+        start_button.variant = "default"
+        details_button.variant = "default"
+        install_button.variant = "default"
+        if docker.startswith("Ready"):
+            if backend == "Not installed":
+                install_button.variant = "primary"
+            elif service.lower() == "stopped" or service.lower().startswith("not started"):
+                start_button.variant = "primary"
+            elif "running" in service.lower():
+                details_button.variant = "primary"
         service_widget = self.query_one("#service-value", Static)
         model_widget = self.query_one("#model-value", Static)
         backend_widget = self.query_one("#backend-value", Static)
