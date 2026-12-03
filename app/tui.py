@@ -201,7 +201,7 @@ class ManagerTui(App[int]):
                     yield Static("WEB SEARCH", classes="section-title")
                     yield Static("Manage SearXNG search for OpenCode.", classes="action-description")
                     yield Button("Manage web search", id="websearch")
-            yield Static("Setup opens a focused terminal flow and returns here. Web search stays in this dashboard. Use Tab and Enter, R to refresh, or Q to quit.", id="footer-note")
+            yield Static("Manage the service, models, downloads, and integrations here. Use Tab and Enter, R to refresh, or Q to quit.", id="footer-note")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -407,6 +407,13 @@ class ManagerTui(App[int]):
         callback = callbacks.get(action)
         if action == "models":
             self.push_screen(ModelDownloadScreen(self))
+        elif action in ("start", "restart"):
+            env = self.manager.env()
+            router = env.get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on")
+            if not router and not env.get("LLAMA_MODEL"):
+                self.push_screen(ModelDownloadScreen(self, purpose="start"))
+            elif callback:
+                self._run_flow(action, callback)
         elif action == "details":
             self.push_screen(ConnectionDetailsScreen(self.manager))
         elif action == "cache":
@@ -887,16 +894,20 @@ class ModelDownloadScreen(Screen[None]):
     .model-actions Button { width: auto; min-width: 0; height: 2; padding: 0 1; margin: 0 1 0 0; }
     """
 
-    def __init__(self, manager_app: ManagerTui) -> None:
+    def __init__(self, manager_app: ManagerTui, *, purpose: str = "add") -> None:
         super().__init__()
         self.manager_app = manager_app
+        self.purpose = purpose
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
         with VerticalScroll(id="model-page"):
             with Vertical(classes="model-card"):
-                yield Static("Add a model", classes="model-title")
-                yield Static("Choose a suggestion or enter any Hugging Face GGUF repository. Downloads are saved under models/downloaded. The saved Hugging Face token is used automatically.", classes="model-note")
+                yield Static("Choose a model to start" if self.purpose == "start" else "Add a model", classes="model-title")
+                if self.purpose == "start":
+                    yield Static("Choose a model for the service. Downloads start in the background, and the dashboard stays available. You can track progress, pause, or switch screens at any time.", classes="model-note")
+                else:
+                    yield Static("Choose a suggestion or enter any Hugging Face GGUF repository. Downloads are saved under models/downloaded. The saved Hugging Face token is used automatically.", classes="model-note")
                 yield Static("MODEL CHOICE  ·  Click the field or press Enter to open the list", classes="model-title")
                 choices = []
                 for label, model, estimate in self.manager_app.manager.suggestions:
@@ -910,8 +921,9 @@ class ModelDownloadScreen(Screen[None]):
                 yield Select(choices, value=choices[0][1] if choices else Select.BLANK, id="model-select")
                 yield Input(placeholder="owner/repository:Q4_K_M", id="model-input")
                 yield Static("Already downloaded models are detected before starting. You can reuse the files or explicitly replace that exact variant.", id="model-selection-note", classes="model-note")
+                yield Static("OpenCode tip: the 1.5B DeepSeek is for basic chat. Choose the 8B Qwen3 model for more reliable coding-agent instructions and tool calls.", id="opencode-model-tip", classes="model-note")
                 with Horizontal(classes="model-actions"):
-                    yield Button("Continue", id="download", variant="primary")
+                    yield Button("Download and start service" if self.purpose == "start" else "Continue", id="download", variant="primary")
                     yield Button("Back", id="back")
             with Vertical(classes="model-card"):
                 yield Static("Model library", classes="model-title")

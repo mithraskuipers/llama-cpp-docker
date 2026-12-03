@@ -269,54 +269,6 @@ class Manager:
         self.gpu_cache = found
         return found
 
-    def dashboard(self, profile: str) -> None:
-        container = self.inspect()
-        images = self.installed_images()
-        gpus, gpu_access = self.nvidia()
-        env = self.env()
-        state = (container or {}).get("State", {})
-        health = (state.get("Health") or {}).get("Status", "not available")
-        service_status, _ = self.container_status(state) if container else ("NOT INSTALLED", "gray")
-        if not container:
-            service_details = "Install image to create the service"
-        elif (state.get("Status") or "").lower() == "running":
-            service_details = f"health: {health}"
-        elif service_status in ("STOPPED", "NOT STARTED"):
-            service_details = "Ready to start"
-        elif state.get("ExitCode") not in (None, 0):
-            service_details = f"last exit code: {state.get('ExitCode')}"
-        else:
-            service_details = "Review service output for details"
-        rows = [
-            ("Docker Engine", "RUNNING", "daemon connection"),
-            ("Docker Compose v2", "AVAILABLE", "Compose plugin"),
-            ("NVIDIA GPU", "DETECTED" if gpus else "NOT DETECTED", "; ".join(f"{g['name']} (driver {g['driver']})" for g in gpus) or "CPU mode remains available"),
-            ("Docker GPU access", gpu_access.upper(), "CUDA test container"),
-            ("llama.cpp service", service_status, service_details),
-            ("Backend selected", profile, "GPU passthrough available" if gpu_access == "available" else "CPU fallback or selected"),
-            ("Source image", "INSTALLED" if self.image_for(profile, "source") in images else "NOT INSTALLED", self.image_for(profile, "source")),
-            ("Prebuilt image", "INSTALLED" if self.image_for(profile, "prebuilt") in images else "NOT INSTALLED", self.image_for(profile, "prebuilt")),
-        ]
-        if profile == "cuda" and gpus:
-            driver = next((gpu.get("driver", "") for gpu in gpus), "")
-            numbers = tuple(int(part) for part in re.findall(r"\d+", driver)[:2])
-            compatibility = "COMPATIBLE" if numbers >= (572, 61) else "OLDER DRIVER" if numbers else "UNKNOWN"
-            rows.append(("Prebuilt CUDA driver", compatibility, f"Detected {driver or 'driver version unavailable'}; 572.61 or newer recommended"))
-        self.say("\nSTARTUP STATUS", "cyan")
-        self.say("+----------------------+----------------+--------------------------------------------------+")
-        self.say("| Check                | Status         | Details                                          |")
-        self.say("+----------------------+----------------+--------------------------------------------------+")
-        for label, status, details in rows:
-            color = "green" if status in ("RUNNING", "AVAILABLE", "DETECTED", "INSTALLED") else "gray" if status in ("STOPPED", "NOT STARTED") else "yellow" if status in ("STARTING", "NOT INSTALLED") or status.startswith("FAILED") else "red"
-            colored_status = self.paint(status, color) + (" " * max(0, 16 - len(status)))
-            self.say(f"| {label:<20} | {colored_status} | {details[:48]:<48} |")
-        self.say("+----------------------+----------------+--------------------------------------------------+\n")
-        for index, gpu in enumerate(gpus):
-            self.say(f"GPU {index}: {gpu['name']} (driver {gpu['driver']})", "green")
-        if gpus and gpu_access != "available":
-            self.say("Windows: In Docker Desktop, open Settings > General, enable 'Use WSL 2 based engine', then Apply & restart.", "yellow")
-            self.say("Linux: install NVIDIA Container Toolkit and configure the Docker runtime.", "yellow")
-
     def compose(self, profile: str, mode: str) -> list[str]:
         files = ["docker/docker-compose.yml"]
         if profile == "cuda":
@@ -789,7 +741,6 @@ class Manager:
                 if self.ask("Switch to the source build? [Y/n] ", "Y").lower() in ("n", "no"):
                     return None
                 mode = "source"
-        self.dashboard(profile)
         return profile, mode
 
     def install(self, profile: str | None = None, mode: str | None = None) -> bool:
