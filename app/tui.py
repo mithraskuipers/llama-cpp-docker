@@ -42,6 +42,9 @@ class _TuiDownloadCallbacks(download.DownloadCallbacks):
     def say(self, value: str) -> None:
         self.manager_app._set_job(self.job_id, message=value)
 
+    def opened(self) -> None:
+        self.manager_app._set_job(self.job_id, state="Downloading", message="Connecting to Hugging Face and checking model files")
+
     def set_progress(self, done: int, total: int, percent: int | None) -> None:
         manager_app = self.manager_app
         if done > self._last_progress_bytes:
@@ -1206,6 +1209,9 @@ class ModelLibraryScreen(Screen[None]):
             seen_files: set[tuple[int, int] | str] = set()
             try:
                 for file in path.rglob("*"):
+                    is_gguf = file.suffix.lower() == ".gguf"
+                    if is_gguf:
+                        names.add(file.name)
                     if not file.is_file():
                         continue
                     is_symlink = file.is_symlink()
@@ -1217,8 +1223,6 @@ class ModelLibraryScreen(Screen[None]):
                     if not is_symlink and identity not in seen_files:
                         seen_files.add(identity)
                         size += stat.st_size
-                    if file.suffix.lower() == ".gguf":
-                        names.add(file.name)
             except OSError:
                 pass
             if not size and not names:
@@ -1244,17 +1248,30 @@ class ModelLibraryScreen(Screen[None]):
             (root / "models" / "downloaded" / "llama.cpp", "Tool download"),
             (root / "cache" / "llama.cpp", "Tool download · legacy cache"),
         ):
-            if parent.is_dir():
-                for path in parent.glob("*.gguf"):
-                    if path.is_file() and not path.is_symlink():
-                        try:
-                            stat = path.stat()
-                        except OSError:
-                            continue
-                        key = str(path.resolve())
-                        if key not in seen:
-                            seen.add(key)
-                            entries.append({"id": key, "category": kind, "name": path.name, "path": path, "allowed_root": parent, "size": stat.st_size, "details": path.name, "delete_scope": "This removes only this downloaded GGUF file."})
+            if not parent.is_dir():
+                continue
+            # llama.cpp caches Hugging Face downloads in the hub layout
+            # (models--user--repo/.../snapshots/<commit>/file.gguf) under
+            # LLAMA_CACHE; group these whole cache folders like the
+            # huggingface/hub listing above. Standalone .gguf files stored
+            # directly in the cache folder are listed individually.
+            hub_folders = sorted(parent.glob("models--*"))
+            standalone = sorted(parent.glob("*.gguf"))
+            if hub_folders:
+                for folder in hub_folders:
+                    if not folder.is_dir() or folder.is_symlink():
+                        continue
+                    add_directory(folder, kind, folder.name.removeprefix("models--").replace("--", "/"), parent)
+            for path in standalone:
+                if path.is_file() and not path.is_symlink():
+                    try:
+                        stat = path.stat()
+                    except OSError:
+                        continue
+                    key = str(path.resolve())
+                    if key not in seen:
+                        seen.add(key)
+                        entries.append({"id": key, "category": kind, "name": path.name, "path": path, "allowed_root": parent, "size": stat.st_size, "details": path.name, "delete_scope": "This removes only this downloaded GGUF file."})
 
         manual_root = root / "models" / "manual"
         if manual_root.is_dir():

@@ -50,6 +50,9 @@ class DownloadCallbacks:
     def set_progress(self, done: int, total: int, percent: int | None) -> None:
         """Report byte progress."""
 
+    def opened(self) -> None:
+        """Called once the download has been accepted by the router."""
+
     def should_cancel(self) -> bool:
         """Return True when the user requested a pause."""
         return False

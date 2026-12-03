@@ -36,6 +36,60 @@ SUGGESTIONS = [
 ]
 
 
+def _hub_cache_file_available(path: Path) -> bool:
+    """Return True when a hub-cache snapshot file has real content.
+
+    In the Hugging Face hub-cache layout, ``snapshots/<commit>/<file>`` is a
+    symlink to ``blobs/<oid>``. Docker Desktop's Windows file sharing can turn
+    that symlink into a broken 0-byte reparse point (``stat`` raises, neither
+    ``is_file`` nor ``is_symlink`` is true) even though the blob content is
+    present and the container reads it fine. A snapshot file counts as
+    available when it is a readable non-empty file, or when its hub directory
+    has a non-empty ``blobs/`` folder.
+    """
+    try:
+        if path.is_file():
+            try:
+                return path.stat().st_size > 0
+            except OSError:
+                pass
+    except OSError:
+        pass
+    hub = path.parent.parent.parent  # <cache>/models--X/snapshots/<sha>/file.gguf
+    blobs = hub / "blobs"
+    if not blobs.is_dir():
+        return False
+    try:
+        return any(entry.is_file() and entry.stat().st_size > 0 for entry in blobs.iterdir())
+    except OSError:
+        return False
+
+
+def _hub_cache_file_size(path: Path) -> int:
+    """Return the byte size of a hub-cache snapshot file via its blob.
+
+    Uses the same logic as :func:`_hub_cache_file_available`: a readable file's
+    own size when possible, otherwise the total size of the hub's ``blobs/``
+    directory (which holds the real content on broken-symlink Windows mounts).
+    """
+    try:
+        if path.is_file():
+            try:
+                return path.stat().st_size
+            except OSError:
+                pass
+    except OSError:
+        pass
+    hub = path.parent.parent.parent  # <cache>/models--X/snapshots/<sha>/file.gguf
+    blobs = hub / "blobs"
+    if not blobs.is_dir():
+        return 0
+    try:
+        return sum(entry.stat().st_size for entry in blobs.iterdir() if entry.is_file())
+    except OSError:
+        return 0
+
+
 class Manager:
     def __init__(self) -> None:
         self.windows = os.name == "nt"
@@ -400,22 +454,34 @@ class Manager:
             if not root.is_dir():
                 continue
             for path in root.glob("snapshots/*/**/*.gguf"):
-                if path.is_file() and not path.name.lower().startswith("mmproj"):
+                if _hub_cache_file_available(path) and not path.name.lower().startswith("mmproj"):
                     found.append(path)
             partials.extend(path for suffix in ("*.incomplete", "*.part") for path in root.rglob(suffix) if path.is_file())
         prefix = repo.replace("/", "_") + "_"
         for root in (ROOT / "models/downloaded/llama.cpp", ROOT / "cache/llama.cpp"):
-            if root.is_dir():
-                found.extend(path for path in root.glob(prefix + "*.gguf") if path.is_file())
-                partials.extend(path for suffix in (prefix + "*.incomplete", prefix + "*.part") for path in root.glob(suffix) if path.is_file())
+            if not root.is_dir():
+                continue
+            found.extend(path for path in root.glob(prefix + "*.gguf") if path.is_file())
+            partials.extend(path for suffix in (prefix + "*.incomplete", prefix + "*.part") for path in root.glob(suffix) if path.is_file())
+            # llama.cpp uses the Hugging Face hub-cache layout under LLAMA_CACHE:
+            # <cache>/models--user--repo/snapshots/<commit>/file.gguf, where the
+            # snapshot files are symlinks to content in blobs/. On Windows those
+            # symlinks can surface as broken 0-byte stubs even though the blob
+            # content is present, so availability is judged through the blob.
+            hub_root = root / cache_key
+            if hub_root.is_dir():
+                for path in hub_root.glob("snapshots/*/**/*.gguf"):
+                    if _hub_cache_file_available(path) and not path.name.lower().startswith("mmproj"):
+                        found.append(path)
+                partials.extend(path for suffix in ("*.incomplete", "*.part") for path in hub_root.rglob(suffix) if path.is_file())
         unique = list(dict.fromkeys(found))
         if variant:
             pattern = re.compile(rf"(?<![A-Z0-9]){re.escape(variant)}(?![A-Z0-9])", re.I)
             matched = [path for path in unique if pattern.search(path.name)]
         else:
             matched = unique
-        size = sum(path.stat().st_size for path in matched if path.is_file())
-        repo_size = sum(path.stat().st_size for path in unique if path.is_file())
+        size = sum(_hub_cache_file_size(path) for path in matched)
+        repo_size = sum(_hub_cache_file_size(path) for path in unique)
         partial_size = sum(path.stat().st_size for path in partials if path.is_file())
         return {"cached": bool(matched), "repo_cached": bool(unique), "size": size, "repo_size": repo_size, "files": matched, "variant_match": bool(matched), "partial": bool(partials), "partial_size": partial_size, "partial_files": partials}
 
@@ -934,6 +1000,14 @@ class Manager:
                         items.append((path, path.name.removeprefix("models--").replace("--", "/"), size))
         for root in (ROOT / "models/downloaded/llama.cpp", ROOT / "cache/llama.cpp"):
             if root.exists():
+                # llama.cpp caches Hugging Face downloads in the hub layout
+                # (models--user--repo/.../snapshots/<commit>/file.gguf) under
+                # LLAMA_CACHE. Group those folders like the huggingface/hub
+                # listing; standalone .gguf files are listed individually.
+                for path in root.glob("models--*"):
+                    if path.is_dir() and not path.is_symlink():
+                        size = sum(f.stat().st_size for f in path.rglob("*") if f.is_file() and not f.is_symlink())
+                        items.append((path, path.name.removeprefix("models--").replace("--", "/"), size))
                 for path in root.glob("*.gguf"):
                     if path.is_file() and not path.is_symlink():
                         items.append((path, path.name, path.stat().st_size))
