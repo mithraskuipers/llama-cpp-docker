@@ -180,7 +180,8 @@ class ManagerTui(App[int]):
                     yield Button("Add or switch a model", id="models")
                     yield Static("No model downloads running", id="download-summary", classes="action-description")
                     yield Button("View downloads", id="downloads")
-                    yield Button("Manage model library", id="cache")
+                    yield Static("Browse tool downloads and your manual GGUF files.", classes="action-description")
+                    yield Button("Browse / delete models", id="cache")
                 with Vertical(classes="action-group"):
                     yield Static("HUGGING FACE", classes="section-title")
                     yield Static("Checking token status...", id="hf-token-state", classes="action-description")
