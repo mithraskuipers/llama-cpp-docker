@@ -143,10 +143,10 @@ class ManagerTui(App[int]):
         height: auto;
         border: round #2b3039;
         background: #14161c;
-        padding: 0 0 1 0;
+        padding: 0;
     }
     .section-title {
-        height: 2;
+        height: 1;
         padding: 0 1;
         background: #232a37;
         color: #e2e8f1;
@@ -161,54 +161,56 @@ class ManagerTui(App[int]):
     Button {
         width: auto;
         min-width: 0;
-        height: 3;
+        height: 2;
         padding: 0 2;
         margin: 0 1 0 0;
-        border: round #4a5d7a;
+        border: none;
+        border-bottom: tall #4a5d7a;
         background: #2c3b52;
         color: #e8edf5;
         content-align: left middle;
     }
     Button:hover {
         background: #3a4f6d;
-        border: round #6c86ad;
+        border-bottom: tall #6c86ad;
         color: #ffffff;
     }
     Button:focus {
         background: #3f5a7f;
-        border: round #7aa2f7;
+        border-bottom: tall #7aa2f7;
         color: #ffffff;
         text-style: bold;
     }
     Button:disabled {
         background: #1e232d;
-        border: round #2c313c;
+        border-bottom: tall #2c313c;
         color: #6b7483;
         text-style: none;
     }
     Button.-primary {
         background: #1f6feb;
-        border: round #5b9bff;
+        border-bottom: tall #5b9bff;
         color: #ffffff;
     }
     Button.-primary:hover, Button.-primary:focus {
         background: #2b7bfa;
-        border: round #7db3ff;
+        border-bottom: tall #7db3ff;
         color: #ffffff;
     }
     Button.-error {
         background: #c1402e;
-        border: round #e07163;
+        border-bottom: tall #e07163;
         color: #ffffff;
     }
     Button.-error:hover, Button.-error:focus {
         background: #d14d39;
-        border: round #ee8a7d;
+        border-bottom: tall #ee8a7d;
         color: #ffffff;
     }
     .action-group Button {
         width: 100%;
-        margin: 0 0 1 0;
+        margin: 0;
+        border-top: none;
     }
     Input {
         border: tall #414d63;
@@ -291,17 +293,11 @@ class ManagerTui(App[int]):
                     yield Button("Restart service", id="restart")
                     yield Button("Connection details", id="details")
                 with Vertical(classes="action-group"):
-                    yield Static("ADD A MODEL", classes="section-title")
-                    yield Static("Choose or download a model for the service.", classes="action-description")
+                    yield Static("MODELS", classes="section-title")
                     yield Button("Add a model", id="models")
-                with Vertical(classes="action-group"):
-                    yield Static("MODEL LIBRARY", classes="section-title")
-                    yield Static("Browse or delete installed models.", classes="action-description")
                     yield Button("Browse / delete models", id="cache")
-                with Vertical(classes="action-group"):
-                    yield Static("DOWNLOADS", classes="section-title")
-                    yield Static("No model downloads running", id="download-summary", classes="action-description")
                     yield Button("View downloads & history", id="downloads")
+                    yield Static("No model downloads running", id="download-summary", classes="action-description")
                 with Vertical(classes="action-group"):
                     yield Static("HUGGING FACE", classes="section-title")
                     yield Static("Checking token status...", id="hf-token-state", classes="action-description")
@@ -314,16 +310,11 @@ class ManagerTui(App[int]):
                     yield Static("CONFIGURATION", classes="section-title")
                     yield Button("Context window", id="context")
                 with Vertical(classes="action-group"):
-                    yield Static("OPENCODE CONNECTION", classes="section-title")
-                    yield Static("Connect OpenCode to your local server.", classes="action-description")
+                    yield Static("OPENCODE", classes="section-title")
                     yield Button("Configure OpenCode", id="opencode")
-                with Vertical(classes="action-group"):
-                    yield Static("WEB SEARCH", classes="section-title")
-                    yield Static("Manage SearXNG search for OpenCode.", classes="action-description")
                     yield Button("Manage web search", id="websearch")
                 with Vertical(classes="action-group"):
-                    yield Static("FULL CLEANUP", classes="section-title")
-                    yield Static("Remove containers, images, .env, OpenCode setup, and optionally models.", classes="action-description")
+                    yield Static("CLEANUP", classes="section-title")
                     yield Button("Delete all project resources", id="deleteall", variant="error")
             yield Static("Manage the service, models, downloads, and integrations here. Use Tab and Enter, R to refresh, or Q to quit.", id="footer-note")
         yield Footer()
@@ -951,7 +942,7 @@ class ModelDownloadScreen(Screen[None]):
     .model-note { color: #a8b2c0; height: auto; padding: 0 0 1 0; }
     #model-select, #model-input { width: 1fr; margin: 0 0 1 0; }
     .model-actions { height: auto; }
-    .model-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin: 0 1 0 0; }
+    .model-actions Button { width: auto; min-width: 0; height: 2; padding: 0 2; margin: 0 1 0 0; }
     """
 
     def __init__(self, manager_app: ManagerTui, *, purpose: str = "add") -> None:
@@ -1037,7 +1028,7 @@ class ModelDownloadsScreen(Screen[None]):
     .download-label { color: #d3dae5; text-style: bold; height: auto; padding: 1 0 0 0; }
     #download-list { height: auto; min-height: 3; color: #eef1f6; padding: 1 1; border: round #2b3039; background: #151923; }
     .download-actions { height: auto; }
-    .download-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin: 0 1 0 0; }
+    .download-actions Button { width: auto; min-width: 0; height: 2; padding: 0 2; margin: 0 1 0 0; }
     """
 
     def __init__(self, manager_app: ManagerTui) -> None:
@@ -1190,7 +1181,7 @@ class ConnectionDetailsScreen(Screen[None]):
     #connection-info { height: auto; color: #eef1f6; padding: 1; border: round #2b3039; background: #151923; }
     #connection-logs { height: auto; max-height: 18; color: #c6cdd9; padding: 1; border: round #2b3039; background: #151923; }
     .connection-actions { height: auto; }
-    .connection-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin: 0 1 0 0; }
+    .connection-actions Button { width: auto; min-width: 0; height: 2; padding: 0 2; margin: 0 1 0 0; }
     """
 
     def __init__(self, manager: Any) -> None:
@@ -1297,7 +1288,7 @@ class ModelLibraryScreen(Screen[None]):
     #library-state { height: auto; color: #d29922; padding: 0 0 1 0; }
     #library-model-select { width: 1fr; margin: 0 0 1 0; }
     .library-actions { height: auto; }
-    .library-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin: 0 1 0 0; }
+    .library-actions Button { width: auto; min-width: 0; height: 2; padding: 0 2; margin: 0 1 0 0; }
     """
 
     def __init__(self, manager_app: ManagerTui) -> None:
@@ -1560,7 +1551,7 @@ class DeleteModelScreen(ModalScreen[bool]):
     #delete-model-box { width: 74; max-width: 92%; height: auto; border: round #6c86ad; background: #1d222b; padding: 1 2; }
     #delete-model-box Static { height: auto; padding: 0 0 1 0; }
     #delete-model-actions { height: auto; align-horizontal: right; }
-    #delete-model-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin-left: 1; }
+    #delete-model-actions Button { width: auto; min-width: 0; height: 2; padding: 0 2; margin-left: 1; }
     .delete-model-title { color: #ffffff; text-style: bold; }
     .delete-model-note { color: #c6cdd9; }
     """
@@ -1592,7 +1583,7 @@ class CachedModelScreen(ModalScreen[str | None]):
     #cached-box { width: 68; max-width: 92%; height: auto; border: round #6c86ad; background: #1d222b; padding: 1 2; }
     #cached-box Static { height: auto; padding: 0 0 1 0; }
     #cached-actions { height: auto; align-horizontal: right; }
-    #cached-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin-left: 1; }
+    #cached-actions Button { width: auto; min-width: 0; height: 2; padding: 0 2; margin-left: 1; }
     .cache-heading { color: #ffffff; text-style: bold; }
     .cache-note { color: #c6cdd9; }
     """
@@ -1659,14 +1650,14 @@ class WebSearchScreen(Screen[None]):
     #profile-select { width: 1fr; margin: 0; }
     #profile-note { height: auto; color: #a8b2c0; padding: 0; }
     .web-actions { height: auto; }
-    .web-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin: 0 1 0 0; }
+    .web-actions Button { width: auto; min-width: 0; height: 2; padding: 0 2; margin: 0 1 0 0; }
     #web-log { display: none; height: 6; max-height: 10; border: round #2b3039; background: #151923; margin: 1 0; }
     #back { margin: 0; }
     ModalScreen { align: center middle; background: #000000 70%; }
     #confirm-box { width: 64; max-width: 90%; height: auto; border: round #6c86ad; background: #1d222b; padding: 1 1; }
     #confirm-box Static { height: auto; padding: 0 0 1 0; }
     #confirm-buttons { height: auto; align-horizontal: right; }
-    #confirm-buttons Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin-left: 1; }
+    #confirm-buttons Button { width: auto; min-width: 0; height: 2; padding: 0 2; margin-left: 1; }
     """
 
     def __init__(self, manager: Any) -> None:
