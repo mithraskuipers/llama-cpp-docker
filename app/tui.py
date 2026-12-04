@@ -168,7 +168,7 @@ class ManagerTui(App[int]):
         border-bottom: tall #4a5d7a;
         background: #2c3b52;
         color: #e8edf5;
-        content-align: left middle;
+        content-align: center middle;
     }
     Button:hover {
         background: #3a4f6d;
