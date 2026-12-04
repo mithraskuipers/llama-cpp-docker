@@ -1076,6 +1076,79 @@ class Manager:
                 pass
         return removed
 
+    def clear_downloaded_model(self, model: str) -> bool:
+        """Remove downloaded files for a specific Hugging Face model.
+
+        Looks in the llama.cpp hub-cache layout (models--user--repo) under
+        models/downloaded/llama.cpp and the legacy cache/, plus the
+        huggingface/hub layout. models/manual is never touched.
+        """
+        if model.lower().endswith(".gguf"):
+            return False
+        repo = model.split(":", 1)[0]
+        cache_key = "models--" + repo.replace("/", "--")
+        prefix = repo.replace("/", "_") + "_"
+        removed = False
+        for root in (ROOT / "models/downloaded/llama.cpp", ROOT / "cache/llama.cpp"):
+            if root.is_dir():
+                for target in root.glob(cache_key + "*"):
+                    if target.is_dir() or target.is_symlink():
+                        try:
+                            shutil.rmtree(target)
+                            removed = True
+                        except OSError:
+                            pass
+                for target in root.glob(prefix + "*.gguf"):
+                    try:
+                        target.unlink()
+                        removed = True
+                    except OSError:
+                        pass
+        for root in (ROOT / "models/downloaded/huggingface/hub", ROOT / "cache/huggingface/hub"):
+            if root.is_dir():
+                for target in root.glob(cache_key + "*"):
+                    if target.is_dir() or target.is_symlink():
+                        try:
+                            shutil.rmtree(target)
+                            removed = True
+                        except OSError:
+                            pass
+        return removed
+
+    def pause_all_router_downloads(self) -> None:
+        """Ask the router to stop every in-progress model transfer.
+
+        Used for the 'stop and kill all downloads' clean-slate action: the
+        router's in-progress downloads are unloaded (which stops them), so their
+        partial files are not left actively writing.
+        """
+        port = self.container_port(self.inspect())
+        if not str(port).isdigit():
+            return
+        base_url = f"http://127.0.0.1:{port}"
+        try:
+            with urllib.request.urlopen(base_url + "/models", timeout=8) as response:
+                payload = json.load(response)
+        except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError, OSError):
+            return
+        entries = payload.get("data", []) if isinstance(payload, dict) else []
+        for item in entries if isinstance(entries, list) else []:
+            if not isinstance(item, dict):
+                continue
+            status = item.get("status", {})
+            status_value = str(status.get("value", "")) if isinstance(status, dict) else str(status)
+            if status_value not in ("downloading", "incomplete"):
+                continue
+            model = str(item.get("id", item.get("model", "")))
+            if not model:
+                continue
+            payload = json.dumps({"model": model}).encode("utf-8")
+            request = urllib.request.Request(base_url + "/models/unload", data=payload, headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                urllib.request.urlopen(request, timeout=10).close()
+            except (urllib.error.URLError, TimeoutError, OSError):
+                pass
+
     def download_router_model(self, model: str) -> bool:
         if model.lower().endswith(".gguf"):
             self.say("This local GGUF is already available to the router. No download is needed.", "green")

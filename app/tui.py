@@ -21,7 +21,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, Footer, Header, Input, LoadingIndicator, RichLog, Select, Static
+from textual.widgets import Button, Footer, Header, Input, LoadingIndicator, RichLog, SelectionList, Select, Static
 from rich.markup import escape
 
 import download
@@ -355,7 +355,14 @@ class ManagerTui(App[int]):
                 job["state"] = "Paused"
                 job["message"] = "Previous session ended. Partial files are saved; resume to continue."
             jobs.append(job)
-        return jobs[-50:]
+        # Collapse duplicate entries for the same model: keep the newest entry.
+        unique: dict[str, dict[str, Any]] = {}
+        for job in jobs:
+            key = str(job.get("model", "")).lower()
+            existing = unique.get(key)
+            if existing is None or job.get("total", 0) >= existing.get("total", 0):
+                unique[key] = job
+        return list(unique.values())[-50:]
 
     def _persist_download_jobs(self) -> None:
         fields = ("id", "model", "state", "done", "total", "percent", "message", "replace", "remote")
@@ -587,14 +594,23 @@ class ManagerTui(App[int]):
         if mode not in ("parallel", "queue"):
             return
         queued = mode == "queue" and bool(self._active_downloads())
+        info = self.manager.model_cache_info(model)
+        previous = next((item for item in reversed(self.download_jobs) if item["model"].lower() == model.lower() and item.get("total")), None)
+        # Avoid duplicate jobs for the same model: reuse an existing entry if
+        # one is still active/queued, otherwise drop stale completed/failed
+        # entries for this model before creating a fresh job.
+        existing = next((item for item in self.download_jobs if item["model"].lower() == model.lower()), None)
+        if existing and existing["state"] in ("Queued", "Preparing", "Downloading", "Pausing"):
+            self.notify(f"{model} is already downloading or queued. Open View downloads to follow it.", title="Download already exists", timeout=6)
+            return
+        if existing:
+            self.download_jobs[:] = [item for item in self.download_jobs if item["model"].lower() != model.lower()]
         job = {
             "id": str(int(time.time() * 1000)), "model": model, "state": "Queued" if queued else "Preparing",
             "done": 0, "total": 0, "percent": None, "message": "Waiting for another download" if queued else "Preparing the llama.cpp model manager",
             "replace": replace_cache, "speed_samples": [], "speed_bps": None, "speed_updated": None,
             "_pause_requested": False, "_paused": False,
         }
-        info = self.manager.model_cache_info(model)
-        previous = next((item for item in reversed(self.download_jobs) if item["model"].lower() == model.lower() and item.get("total")), None)
         if info.get("partial"):
             job["done"] = max(int(info.get("partial_size") or 0), int((previous or {}).get("done") or 0))
             job["total"] = int((previous or {}).get("total") or 0)
@@ -889,6 +905,50 @@ class ManagerTui(App[int]):
         else:
             self.notify("No downloaded model files were found to remove.", title="Downloads", severity="information", timeout=5)
 
+    def stop_all_downloads(self) -> None:
+        """Stop and kill every listed download: active, queued, failed, and
+        completed entries are all removed. Active router transfers are paused,
+        queued jobs are cancelled, downloaded model files are wiped, and the
+        history list is cleared — a clean slate."""
+        # Signal every active download to pause (the downloader checks
+        # _pause_requested and asks the router to unload).
+        for job in list(self.download_jobs):
+            if job["state"] in ("Preparing", "Downloading", "Pausing"):
+                job["_pause_requested"] = True
+                job["_paused"] = True
+                self._set_job(job["id"], state="Pausing", message="Stopping download...")
+        # Ask the router to stop any in-progress transfers by unloading them.
+        self.manager.pause_all_router_downloads()
+        # Wipe downloaded model files on disk (models/manual untouched).
+        self.manager.clear_downloaded_models()
+        # Clear the whole list and the on-disk history.
+        self.download_jobs.clear()
+        try:
+            self._download_state_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        self._advance_download_queue()
+        self.notify("All downloads stopped and removed. Clean slate.", title="Downloads", severity="information", timeout=6)
+
+    def delete_download_jobs(self, job_ids: list[str]) -> None:
+        """Remove the given download entries from the list and delete their
+        downloaded model files from disk (models/manual untouched)."""
+        models: list[str] = []
+        for job_id in job_ids:
+            job = next((item for item in self.download_jobs if str(item.get("id")) == str(job_id)), None)
+            if job:
+                if job["state"] in ("Preparing", "Downloading", "Pausing"):
+                    job["_pause_requested"] = True
+                    job["_paused"] = True
+                models.append(str(job.get("model", "")))
+                self.download_jobs.remove(job)
+        self._persist_download_jobs()
+        # Remove the downloaded files for the selected models (deduplicated).
+        for model in dict.fromkeys(m for m in models if m):
+            self.manager.clear_downloaded_model(model)
+        self._advance_download_queue()
+        self.notify(f"Removed {len(job_ids)} download(s). Files deleted where they were tool-downloaded.", title="Downloads", severity="information", timeout=5)
+
     def use_local_model(self, relative_path: str) -> None:
         if self._active_downloads():
             self.notify("Pause or finish active downloads before switching out of router mode. This avoids interrupting model files.", title="Downloads are active", severity="warning", timeout=8)
@@ -923,15 +983,19 @@ class ManagerTui(App[int]):
 
 
 class ModelDownloadScreen(Screen[None]):
-    """Select a Hugging Face model without suspending the dashboard."""
+    """Pick a model to download or use, without suspending the dashboard."""
 
     BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back")]
     CSS = """
-    #model-page { height: 1fr; width: 100%; overflow-y: auto; padding: 1 3; }
+    #model-page { height: 1fr; width: 100%; overflow-y: auto; padding: 1 2; }
     .model-card { height: auto; border: round #2b3039; background: #14161c; padding: 1 2; margin: 0 0 1 0; }
     .model-title { color: #ffffff; text-style: bold; }
     .model-note { color: #a8b2c0; height: auto; padding: 0 0 1 0; }
-    #model-select, #model-input { width: 1fr; margin: 0 0 1 0; }
+    #model-input { width: 1fr; margin: 0 0 1 0; }
+    #model-list { width: 1fr; margin: 0 0 1 0; border: tall #414d63; background: #151923; color: #eef1f6; min-height: 4; }
+    #model-list:focus { border: tall #7aa2f7; }
+    #model-selection-note { color: #d3dae5; height: auto; padding: 0 0 1 0; }
+    #opencode-model-tip { color: #d29922; height: auto; padding: 0 0 1 0; }
     .model-actions { height: auto; }
     .model-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin: 0 1 0 0; }
     """
@@ -941,29 +1005,34 @@ class ModelDownloadScreen(Screen[None]):
         self.manager_app = manager_app
         self.purpose = purpose
 
+    def _model_options(self) -> list[tuple[str, str]]:
+        options: list[tuple[str, str]] = []
+        for label, model, estimate in self.manager_app.manager.suggestions:
+            cached = self.manager_app.manager.model_cache_info(model)
+            status = f"downloaded · {self.manager_app.manager.format_size(cached['size'])}" if cached["cached"] else f"download · about {self.manager_app.manager.format_size(estimate)}"
+            options.append((f"{label}  |  {status}", model))
+        root = Path(__file__).resolve().parent.parent
+        for path in self.manager_app.manager.local_models():
+            options.append((f"Local GGUF  |  {path.relative_to(root).as_posix()}", "local:" + path.relative_to(root).as_posix()))
+        return options
+
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
         with VerticalScroll(id="model-page"):
             with Vertical(classes="model-card"):
                 yield Static("Choose a model to start" if self.purpose == "start" else "Add a model", classes="model-title")
-                if self.purpose == "start":
-                    yield Static("Choose a model for the service. Downloads start in the background, and the dashboard stays available. You can track progress, pause, or switch screens at any time.", classes="model-note")
-                else:
-                    yield Static("Choose a suggestion or enter any Hugging Face GGUF repository. Downloads are saved under models/downloaded. The saved Hugging Face token is used automatically.", classes="model-note")
-                yield Static("MODEL CHOICE  ·  Click the field or press Enter to open the list", classes="model-title")
-                choices = []
-                for label, model, estimate in self.manager_app.manager.suggestions:
-                    cached = self.manager_app.manager.model_cache_info(model)
-                    status = f"already downloaded · {self.manager_app.manager.format_size(cached['size'])}" if cached["cached"] else f"download · about {self.manager_app.manager.format_size(estimate)}"
-                    choices.append((f"{label}  |  {model}  |  {status}", model))
-                root = Path(__file__).resolve().parent.parent
-                local_models = self.manager_app.manager.local_models()
-                choices.extend((f"Local GGUF  |  {path.relative_to(root).as_posix()}", "local:" + path.relative_to(root).as_posix()) for path in local_models)
-                choices.append(("Enter a different model", "custom"))
-                yield Select(choices, value=choices[0][1] if choices else Select.BLANK, id="model-select")
+                yield Static(
+                    "Pick a suggestion below, select a local GGUF, or type any Hugging Face GGUF repository. "
+                    "Downloads start in the background and are shown in the Downloads screen."
+                    if self.purpose != "start" else
+                    "Choose a model for the service. Downloads start in the background; you can track progress in the Downloads screen.",
+                    classes="model-note",
+                )
+                yield Static("MODEL  ·  Pick one from the list, or type your own below", classes="model-title")
+                yield SelectionList(*self._model_options(), id="model-list")
                 yield Input(placeholder="owner/repository:Q4_K_M", id="model-input")
-                yield Static("Already downloaded models are detected before starting. You can reuse the files or explicitly replace that exact variant.", id="model-selection-note", classes="model-note")
-                yield Static("OpenCode tip: the 1.5B DeepSeek is for basic chat. Choose the 8B Qwen3 model for more reliable coding-agent instructions and tool calls.", id="opencode-model-tip", classes="model-note")
+                yield Static("Already downloaded models are detected before starting. You can reuse the files or explicitly replace that exact variant.", id="model-selection-note")
+                yield Static("OpenCode tip: the 1.5B DeepSeek is for basic chat. Choose the 8B Qwen3 model for more reliable coding-agent instructions and tool calls.", id="opencode-model-tip")
                 with Horizontal(classes="model-actions"):
                     yield Button("Download and start service" if self.purpose == "start" else "Download", id="download", variant="primary")
                     yield Button("Back", id="back")
@@ -972,36 +1041,42 @@ class ModelDownloadScreen(Screen[None]):
     def on_mount(self) -> None:
         self.query_one("#model-input", Input).focus()
 
-    def on_select_changed(self, event: Select.Changed) -> None:
-        if event.select.id != "model-select" or event.value == Select.BLANK:
+    def on_selection_list_selected_changed(self, event: SelectionList.SelectedChanged) -> None:
+        if event.selection_list.id != "model-list":
             return
-        if event.value != "custom":
-            if str(event.value).startswith("local:"):
-                self.query_one("#model-input", Input).value = ""
-                self.query_one("#model-selection-note", Static).update("This local GGUF is already on disk. Continuing starts the service with that file; no download is needed.")
-            else:
-                self.query_one("#model-input", Input).value = str(event.value)
-                self.query_one("#model-selection-note", Static).update("Already downloaded models are detected before starting. You can reuse the files or explicitly replace that exact variant.")
-        else:
+        selected = event.selection_list.selected
+        value = str(selected[0]) if selected else ""
+        if not value:
+            return
+        if value.startswith("local:"):
             self.query_one("#model-input", Input).value = ""
-            self.query_one("#model-selection-note", Static).update("Enter a public Hugging Face GGUF repository. Downloads are saved under models/downloaded.")
-            self.query_one("#model-input", Input).focus()
+            self.query_one("#model-selection-note", Static).update("This local GGUF is already on disk. Continuing uses that file; no download is needed.")
+        else:
+            self.query_one("#model-input", Input).value = value
+            self.query_one("#model-selection-note", Static).update("Already downloaded models are detected before starting. You can reuse the files or explicitly replace that exact variant.")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "back":
             self.app.pop_screen()
         elif event.button.id == "download":
-            selected = self.query_one("#model-select", Select).value
+            selected = self.query_one("#model-list", SelectionList).selected
             entered = self.query_one("#model-input", Input).value.strip()
-            if not entered and isinstance(selected, str) and selected.startswith("local:"):
-                self.manager_app.use_local_model(selected.removeprefix("local:"))
+            choice = ""
+            if entered:
+                choice = entered
+            elif selected:
+                choice = str(selected[0])
+            if choice.startswith("local:"):
+                self.manager_app.use_local_model(choice.removeprefix("local:"))
                 self.app.pop_screen()
                 self.manager_app.call_after_refresh(lambda: self.manager_app._run_flow("start", lambda: self.manager_app.manager.start_service(force=True)))
                 return
-            model = entered
-            if not model:
-                model = "" if selected in (Select.BLANK, "custom") else str(selected)
-            self.manager_app.begin_model_download(model)
+            if not choice:
+                self.notify("Pick a model from the list or type a repository.", title="No model chosen", severity="warning")
+                return
+            self.manager_app.begin_model_download(choice)
+            if self.purpose == "start":
+                self.app.pop_screen()
 
     def action_back(self) -> None:
         self.app.pop_screen()
@@ -1025,27 +1100,28 @@ class ModelDownloadsScreen(Screen[None]):
     def __init__(self, manager_app: ManagerTui) -> None:
         super().__init__()
         self.manager_app = manager_app
-        self._selected = ""
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
         with VerticalScroll(id="downloads-page"):
             with Vertical(classes="download-card"):
                 yield Static("Model downloads", classes="download-title")
-                yield Static("Progress is saved between sessions. Resume continues partial files from the local cache.", classes="download-note")
+                yield Static("Tick one or more downloads, then pause, resume, remove, or delete them. Progress is saved between sessions.", classes="download-note")
                 yield Static("", id="download-list")
-                yield Static("DOWNLOAD ACTIONS  ·  Click the field or press Enter to choose a download", classes="download-label")
-                yield Select([], prompt="Select a download", id="job-select", disabled=True)
+                yield Static("DOWNLOADS  ·  Tick the downloads you want to manage", classes="download-label")
+                yield SelectionList(*self._job_options(), id="job-list")
                 with Horizontal(classes="download-actions"):
-                    yield Button("Pause selected download", id="pause", disabled=True)
-                    yield Button("Resume selected download", id="resume", disabled=True, variant="primary")
-                    yield Button("Remove selected queued item", id="cancel-queued", disabled=True)
+                    yield Button("Pause selected", id="pause", disabled=True)
+                    yield Button("Resume selected", id="resume", disabled=True, variant="primary")
+                    yield Button("Remove selected (keep files)", id="remove-selected")
+                    yield Button("Delete selected files", id="delete-selected", variant="error")
                     yield Button("Refresh", id="refresh")
                     yield Button("Back", id="back")
             with Vertical(classes="download-card"):
-                yield Static("CLEAR DOWNLOADS", classes="download-title")
-                yield Static("Remove downloaded model files from disk and clear the download history. Your own models under models/manual are never touched.", classes="download-note")
+                yield Static("STOP & CLEAR", classes="download-title")
+                yield Static("Stop all active and queued downloads, wipe downloaded model files from disk, and clear the download history. Your own models under models/manual are never touched.", classes="download-note")
                 with Horizontal(classes="download-actions"):
+                    yield Button("Stop & clear ALL downloads", id="stop-all", variant="error")
                     yield Button("Remove all downloaded model files", id="clear-files", variant="error")
                     yield Button("Clear download history only", id="clear-history")
         yield Footer()
@@ -1059,10 +1135,21 @@ class ModelDownloadsScreen(Screen[None]):
         self.manager_app.sync_router_downloads()
         self.refresh_jobs()
 
+    def _job_options(self) -> list[tuple[str, str]]:
+        options: list[tuple[str, str]] = []
+        for job in reversed(self.manager_app.download_jobs):
+            state = str(job.get("state", "Unknown"))
+            model = str(job.get("model", "Unknown model"))
+            percent = job.get("percent")
+            if state == "Complete":
+                percent = 100
+            pct = f"  [{int(percent)}%]" if percent is not None else ""
+            options.append((f"{state:12}  {model}{pct}", str(job.get("id"))))
+        return options
+
     def refresh_jobs(self) -> None:
         jobs = self.manager_app.download_jobs
         lines: list[str] = []
-        options: list[tuple[str, str]] = []
         bar_width = max(12, min(32, self.size.width - 40))
         for job in reversed(jobs):
             state = str(job.get("state", "Unknown"))
@@ -1094,36 +1181,28 @@ class ModelDownloadsScreen(Screen[None]):
             else:
                 speed_line = ""
             lines.append(f"[bold]{model}[/]  [{color}]{escape(state)}[/]\n{bar}  {escape(amount)}\n[dim]{escape(speed_line)}[/]\n[dim]{message}[/]")
-            label = f"{state}  {job['model']}"
-            options.append((label, job["id"]))
         header = f"[bold]Downloads[/]  [dim]{len(self.manager_app._active_downloads())} active[/]\n\n" if lines else ""
         content = "\n\n[dim]────────────────────────────────────────[/]\n\n".join(lines)
         self.query_one("#download-list", Static).update(header + (content if content else "No downloads yet. Use Add a model from the dashboard to begin."))
-        select = self.query_one("#job-select", Select)
-        select.set_options(options)
-        select.disabled = not options
-        if options:
-            values = [value for _label, value in options]
-            if self._selected not in values:
-                self._selected = values[0]
-            select.value = self._selected
-            self._set_controls(self._selected)
-        else:
-            self.query_one("#pause", Button).disabled = True
-            self.query_one("#resume", Button).disabled = True
-            self.query_one("#cancel-queued", Button).disabled = True
+        select = self.query_one("#job-list", SelectionList)
+        select.clear_options()
+        select.add_options(self._job_options())
+        self._update_controls(select.selected)
 
-    def on_select_changed(self, event: Select.Changed) -> None:
-        if event.select.id == "job-select" and event.value != Select.BLANK:
-            self._selected = str(event.value)
-            self._set_controls(self._selected)
+    def on_selection_list_selected_changed(self, event: SelectionList.SelectedChanged) -> None:
+        if event.selection_list.id == "job-list":
+            self._update_controls(event.selection_list.selected)
 
-    def _set_controls(self, job_id: str) -> None:
-        job = next((item for item in self.manager_app.download_jobs if item["id"] == job_id), None)
-        state = job["state"] if job else ""
-        self.query_one("#pause", Button).disabled = state != "Downloading"
-        self.query_one("#resume", Button).disabled = state not in ("Paused", "Failed")
-        self.query_one("#cancel-queued", Button).disabled = state != "Queued"
+    def _update_controls(self, selected: list[str]) -> None:
+        jobs = self.manager_app.download_jobs
+        states = [next((j["state"] for j in jobs if str(j.get("id")) == sid), "") for sid in selected]
+        can_pause = any(s == "Downloading" for s in states)
+        can_resume = any(s in ("Paused", "Failed") for s in states)
+        can_remove = any(s == "Queued" for s in states)
+        self.query_one("#pause", Button).disabled = not (selected and can_pause)
+        self.query_one("#resume", Button).disabled = not (selected and can_resume)
+        self.query_one("#remove-selected", Button).disabled = not selected
+        self.query_one("#delete-selected", Button).disabled = not selected
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "back":
@@ -1131,21 +1210,35 @@ class ModelDownloadsScreen(Screen[None]):
         elif event.button.id == "refresh":
             self.refresh_jobs()
             self.manager_app.sync_router_downloads()
-        elif event.button.id == "pause":
-            self.manager_app.pause_model_download(self._selected)
-        elif event.button.id == "resume":
-            self.manager_app.resume_model_download(self._selected)
-        elif event.button.id == "cancel-queued":
-            self.manager_app.cancel_queued_download(self._selected)
+        elif event.button.id in ("pause", "resume", "remove-selected", "delete-selected"):
+            selected = self.query_one("#job-list", SelectionList).selected
+            ids = [str(s) for s in selected]
+            if event.button.id == "pause":
+                for job_id in ids:
+                    self.manager_app.pause_model_download(job_id)
+            elif event.button.id == "resume":
+                for job_id in ids:
+                    self.manager_app.resume_model_download(job_id)
+            elif event.button.id == "remove-selected":
+                for job_id in ids:
+                    self.manager_app.cancel_queued_download(job_id)
+                self.notify(f"Removed {len(ids)} download(s).", title="Downloads", timeout=5)
+            else:
+                self.manager_app.delete_download_jobs(ids)
+            self.refresh_jobs()
         elif event.button.id == "clear-files":
             self.app.push_screen(ConfirmClearDownloadsScreen("files"), self._clear_confirmed)
         elif event.button.id == "clear-history":
             self.app.push_screen(ConfirmClearDownloadsScreen("history"), self._clear_confirmed)
+        elif event.button.id == "stop-all":
+            self.app.push_screen(ConfirmClearDownloadsScreen("all"), self._clear_confirmed)
 
     def _clear_confirmed(self, choice: str | None) -> None:
         if not choice:
             return
-        if choice == "files":
+        if choice == "all":
+            self.manager_app.stop_all_downloads()
+        elif choice == "files":
             self.manager_app.clear_all_model_downloads()
         else:
             self.manager_app.clear_download_history()
@@ -1921,11 +2014,14 @@ class ConfirmClearDownloadsScreen(ModalScreen[str]):
 
     def __init__(self, mode: str) -> None:
         super().__init__()
-        self.mode = mode  # "files" or "history"
+        self.mode = mode  # "all", "files", or "history"
 
     def compose(self) -> ComposeResult:
         with Vertical(id="confirm-box"):
-            if self.mode == "files":
+            if self.mode == "all":
+                yield Static("Stop & clear ALL downloads?", classes="web-title")
+                yield Static("This stops every active and queued download, deletes all downloaded model files from disk, and clears the download history. Your own models under models/manual are never touched. This gives you a clean slate.", classes="web-muted")
+            elif self.mode == "files":
                 yield Static("Remove ALL downloaded model files?", classes="web-title")
                 yield Static("This deletes every tool-downloaded model under models/downloaded (including partial downloads) from disk. Your own models under models/manual are kept.", classes="web-muted")
             else:
@@ -1933,7 +2029,8 @@ class ConfirmClearDownloadsScreen(ModalScreen[str]):
                 yield Static("This removes the list of past downloads from the manager. Already downloaded model files stay on disk.", classes="web-muted")
             with Horizontal(id="confirm-buttons"):
                 yield Button("Cancel", id="cancel")
-                yield Button("Remove everything" if self.mode == "files" else "Clear history", id="confirm", variant="error")
+                label = "Stop & clear all" if self.mode == "all" else ("Remove everything" if self.mode == "files" else "Clear history")
+                yield Button(label, id="confirm", variant="error")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss(self.mode if event.button.id == "confirm" else None)
