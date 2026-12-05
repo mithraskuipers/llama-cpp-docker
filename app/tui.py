@@ -256,6 +256,7 @@ class ManagerTui(App[int]):
         self._download_state_lock = threading.Lock()
         self.download_jobs: list[dict[str, Any]] = self._load_download_jobs()
         self._router_prepare_lock = threading.Lock()
+        self._pending_start = False
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
@@ -355,9 +356,22 @@ class ManagerTui(App[int]):
             job["speed_samples"] = []
             job["speed_bps"] = None
             job["speed_updated"] = None
-            if job.get("state") in ("Queued", "Preparing", "Downloading", "Pausing"):
+            state = str(job.get("state", ""))
+            if state in ("Queued", "Preparing", "Downloading", "Pausing"):
                 job["state"] = "Paused"
                 job["message"] = "Previous session ended. Partial files are saved; resume to continue."
+            # A "Complete" entry whose files are no longer on disk is stale
+            # (e.g. the models folder was cleared by a reinstall). Drop it so
+            # the UI does not show phantom downloaded models.
+            if state in ("Complete", "Paused", "Failed"):
+                info = self.manager.model_cache_info(str(job.get("model", "")))
+                if state == "Complete" and not info.get("cached"):
+                    continue
+                if state == "Complete" and info.get("cached"):
+                    job["done"] = info.get("size", job.get("done", 0))
+                    job["total"] = max(int(job.get("total") or 0), info.get("size", 0))
+                    job["percent"] = 100
+                    job["message"] = "Model files are present under models/downloaded"
             jobs.append(job)
         # Collapse duplicate entries for the same model: keep the newest entry.
         unique: dict[str, dict[str, Any]] = {}
@@ -835,6 +849,11 @@ class ManagerTui(App[int]):
     def _after_model_download(self, _job_id: str) -> None:
         self.refresh_status()
         self._advance_download_queue()
+        # If the user chose a model from the "Choose a model to start" screen,
+        # start the service once its download completes.
+        if self._pending_start:
+            self._pending_start = False
+            self._run_flow("start", lambda: self.manager.start_service(force=True))
 
     def _ensure_router(self) -> bool:
         env = self.manager.env()
@@ -1080,9 +1099,20 @@ class ModelDownloadScreen(Screen[None]):
             if not choice:
                 self.notify("Pick a model from the list or type a repository.", title="No model chosen", severity="warning")
                 return
-            self.manager_app.begin_model_download(choice)
             if self.purpose == "start":
+                info = self.manager_app.manager.model_cache_info(choice)
+                if info.get("cached"):
+                    # Already downloaded: select it and start the service now.
+                    self.manager_app.manager.set_env({"LLAMA_MODEL": choice, "LLAMA_ROUTER_MODE": "false", "LLAMA_ARG_HF_FILE": ""})
+                    self.app.pop_screen()
+                    self.manager_app.call_after_refresh(lambda: self.manager_app._run_flow("start", lambda: self.manager_app.manager.start_service(force=True)))
+                    return
+                # Not on disk: download first, then start the service when done.
+                self.manager_app._pending_start = True
+                self.manager_app.begin_model_download(choice)
                 self.app.pop_screen()
+                return
+            self.manager_app.begin_model_download(choice)
 
     def action_back(self) -> None:
         self.app.pop_screen()
