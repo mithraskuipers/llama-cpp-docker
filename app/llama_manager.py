@@ -1348,11 +1348,13 @@ class Manager:
             self.say("  11. Configure or undo OpenCode connection")
             self.say("\nWEB SEARCH", "cyan")
             self.say("  12. Configure OpenCode web search (SearXNG)")
+            self.say("\nLOCAL RAG", "cyan")
+            self.say("  13. Set up and manage local RAG (notes -> searchable index for OpenCode)")
             self.say("\nMAINTENANCE", "cyan")
-            self.say("  13. Delete all project resources (full cleanup)")
+            self.say("  14. Delete all project resources (full cleanup)")
             self.say("\n  Q. Quit", "gray")
             self.say("\n" + "-" * 64, "gray")
-            choice = self.ask("Select an option [1-13, Q]: ").lower()
+            choice = self.ask("Select an option [1-14, Q]: ").lower()
             if choice == "q":
                 self.say("Goodbye.")
                 return 0
@@ -1368,8 +1370,9 @@ class Manager:
             elif choice == "10": self.configure_token()
             elif choice == "11": self.host_integration("opencode-configure")
             elif choice == "12": self.host_integration("web-search")
-            elif choice == "13": self.delete_all()
-            else: self.say("Enter 1 to 13, or Q to quit.", "yellow")
+            elif choice == "13": self.rag_menu()
+            elif choice == "14": self.delete_all()
+            else: self.say("Enter 1 to 14, or Q to quit.", "yellow")
 
     def manage_model(self) -> None:
         if not self.installed_images() and not self.inspect():
@@ -1391,6 +1394,149 @@ class Manager:
         else:
             if self.start_compose(profile, mode, build=False):
                 self.wait_ready()
+
+    def rag_menu(self) -> None:
+        """Sub-menu for the local RAG feature (text menu)."""
+        try:
+            from rag import RagManager, CONFIG_FILE, WORKSPACE_ROOT_DEFAULT
+        except ImportError:
+            self.say("The RAG module could not be loaded. Restart the manager.", "red")
+            return
+        rag = RagManager(self)
+        config = rag.load_config()
+        while True:
+            source = str(config.get("source_dir", "")).strip()
+            paths = rag.refresh_paths(config)
+            indexed = (paths["index"] / "manifest.json").is_file()
+            venv_ready = rag.venv_python() is not None
+            self.say("\nLOCAL RAG", "cyan")
+            self.say("=" * 64, "gray")
+            self.say(f"Source folder: {source or '<not selected>'}")
+            self.say(f"Index: {'ready' if indexed else 'not built'} | RAG env: {'ready' if venv_ready else 'not set up'}")
+            self.say("\n 1. Select / change source folder")
+            self.say(" 2. Set up RAG environment (venv + PyTorch + packages)")
+            self.say(" 3. Check RAG dependencies")
+            self.say(" 4. Scan source files (report only)")
+            self.say(" 5. Preview chunks (report only)")
+            self.say(" 6. Ingest / update the index")
+            self.say(" 7. Rebuild index from scratch")
+            self.say(" 8. Search the index")
+            self.say(" 9. Index statistics")
+            self.say("10. Backup index")
+            self.say("11. Restore index")
+            self.say("12. Connect index to OpenCode")
+            self.say("13. Disconnect index from OpenCode")
+            self.say("14. Delete this project's index")
+            self.say(" 0. Back to main menu")
+            choice = self.ask("\nSelect an option [0-14]: ").lower()
+            if choice == "0" or choice == "q":
+                return
+            if choice == "1":
+                new_source = self.ask("Enter a folder to index (blank cancels): ").strip()
+                if new_source:
+                    p = Path(new_source).expanduser()
+                    if p.is_dir():
+                        config["source_dir"] = str(p.resolve())
+                        rag.save_config(config)
+                        self.say(f"Source folder set to: {p.resolve()}", "green")
+                    else:
+                        self.say("Not a directory.", "red")
+            elif choice == "2":
+                self.say("PyTorch build:", "cyan")
+                self.say("  1. CPU (safe default)\n  2. CUDA 12.8\n  3. Default PyPI wheel")
+                mode = self.ask("Choose [1/2/3], or 0 to cancel: ", "1")
+                if mode == "1": rag.setup(torch_mode="cpu")
+                elif mode == "2": rag.setup(torch_mode="cuda")
+                elif mode == "3": rag.setup(torch_mode="default")
+                else: self.say("Cancelled.")
+            elif choice == "3":
+                rag.check_dependencies()
+            elif choice in ("4", "5", "6", "7", "8", "9", "10", "11", "14"):
+                if not source:
+                    self.say("Select a source folder first (option 1).", "yellow")
+                else:
+                    self._rag_action(rag, source, paths, choice)
+            elif choice == "12":
+                target = self.ask("Target [wsl/Windows]: ", "wsl").strip().lower()
+                rag.connect_opencode(target=target if target in ("wsl", "windows") else "wsl")
+            elif choice == "13":
+                target = self.ask("Target [wsl/Windows]: ", "wsl").strip().lower()
+                rag.disconnect_opencode(target=target if target in ("wsl", "windows") else "wsl")
+            else:
+                self.say("Enter a number from 0 to 14.", "yellow")
+
+    def _rag_action(self, rag: Any, source: str, paths: dict[str, Any], choice: str) -> None:
+        if choice == "4":
+            rag.pipeline("scan", source=source, paths=paths)
+        elif choice == "5":
+            rag.pipeline("preview", "--limit", "5", source=source, paths=paths)
+        elif choice == "6":
+            rag.pipeline("ingest", source=source, paths=paths)
+        elif choice == "7":
+            if self.ask("Rebuild replaces the current index. Continue? [y/N] ", "n").lower() in ("y", "yes"):
+                rag.pipeline("ingest", "--rebuild", source=source, paths=paths)
+        elif choice == "8":
+            query = self.ask("Query: ").strip()
+            if query:
+                rag.pipeline("search", "--query", query, "--top-k", "8", source=source, paths=paths)
+        elif choice == "9":
+            rag.pipeline("stats", source=source, paths=paths)
+        elif choice == "10":
+            self._rag_backup(paths)
+        elif choice == "11":
+            self._rag_restore(paths)
+        elif choice == "14":
+            if self.ask("Delete the built index for this source? [y/N] ", "n").lower() in ("y", "yes"):
+                import shutil as _sh
+                _sh.rmtree(paths["index"], ignore_errors=True)
+                self.say("Index deleted.", "green")
+
+    def _rag_backup(self, paths: dict[str, Any]) -> None:
+        import tarfile
+        from datetime import datetime as _dt
+        paths["reports"].mkdir(parents=True, exist_ok=True)
+        stamp = _dt.now().strftime("%Y%m%d-%H%M%S")
+        archive = paths["reports"] / f"index-backup-{stamp}.tar.gz"
+        try:
+            with tarfile.open(archive, "w:gz") as tar:
+                if paths["index"].exists():
+                    tar.add(paths["index"], arcname="index")
+                if paths["config"].exists():
+                    tar.add(paths["config"], arcname="config")
+            self.say(f"Backup created: {archive}", "green")
+        except OSError as exc:
+            self.say(f"Backup failed: {exc}", "red")
+
+    def _rag_restore(self, paths: dict[str, Any]) -> None:
+        import tarfile
+        backups = sorted(paths["reports"].glob("index-backup-*.tar.gz")) if paths["reports"].exists() else []
+        if not backups:
+            self.say("No backups found.", "yellow")
+            return
+        self.say("Available backups:", "cyan")
+        for i, b in enumerate(backups, 1):
+            self.say(f"  {i}. {b.name}")
+        choice = self.ask("Choose a backup number (0 to cancel): ").strip()
+        if not choice.isdigit() or int(choice) == 0 or int(choice) > len(backups):
+            return
+        archive = backups[int(choice) - 1]
+        if self.ask("This replaces the current index and config. Continue? [y/N] ", "n").lower() not in ("y", "yes"):
+            return
+        import tempfile
+        try:
+            with tarfile.open(archive, "r:gz") as tar:
+                with tempfile.TemporaryDirectory() as tmp:
+                    tar.extractall(tmp, filter="data")
+                    tmp_path = Path(tmp)
+                    if (tmp_path / "index").exists():
+                        shutil.rmtree(paths["index"], ignore_errors=True)
+                        shutil.copytree(tmp_path / "index", paths["index"])
+                    if (tmp_path / "config").exists():
+                        shutil.rmtree(paths["config"], ignore_errors=True)
+                        shutil.copytree(tmp_path / "config", paths["config"])
+            self.say("Restore completed.", "green")
+        except Exception as exc:
+            self.say(f"Restore failed: {exc}", "red")
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Cross-platform llama.cpp Docker manager")

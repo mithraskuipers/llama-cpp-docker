@@ -305,6 +305,10 @@ class ManagerTui(App[int]):
                     yield Button("Configure OpenCode", id="opencode")
                     yield Button("Manage web search", id="websearch")
                 with Vertical(classes="action-group"):
+                    yield Static("LOCAL RAG", classes="section-title")
+                    yield Static("Turn a notes folder into a searchable index for OpenCode.", classes="action-description")
+                    yield Button("Manage local RAG", id="rag")
+                with Vertical(classes="action-group"):
                     yield Static("CLEANUP", classes="section-title")
                     yield Button("Delete all project resources", id="deleteall", variant="error")
             yield Static("Manage the service, models, downloads, and integrations here. Use Tab and Enter, R to refresh, or Q to quit.", id="footer-note")
@@ -539,6 +543,8 @@ class ManagerTui(App[int]):
             self.push_screen(WebSearchScreen(self.manager))
         elif action == "deleteall":
             self.push_screen(ConfirmDeleteAllScreen(), self._delete_all_confirmed)
+        elif action == "rag":
+            self._run_flow("rag", lambda: self.manager.rag_menu())
 
     def _delete_all_confirmed(self, confirmed: bool | None) -> None:
         if not confirmed:
