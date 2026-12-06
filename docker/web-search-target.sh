@@ -13,9 +13,9 @@ state_file="$config_root/.llama-cpp-docker-websearch.state"
 marker='<!-- managed-by: llama-cpp-docker -->'
 protocol_patcher_b64="${2:-}"
 
-# The official installer places the binary here, but non-interactive shells
-# may not load the profile file that adds this directory to PATH.
-if ! command -v opencode >/dev/null 2>&1 && [[ -x "$HOME/.opencode/bin/opencode" ]]; then
+# Prefer a native WSL OpenCode binary. A Windows shim under /mnt/... would read
+# and write the Windows config, while this script manages the WSL profile.
+if [[ -x "$HOME/.opencode/bin/opencode" ]]; then
   PATH="$HOME/.opencode/bin:$PATH"
   export PATH
 fi
@@ -45,8 +45,17 @@ write_search_command() {
 description: Search the web with the local SearXNG service
 ---
 $marker
-Use the connected SearXNG web search tool to search the web for: \$ARGUMENTS
-Open the most relevant results with the URL-reading tool when useful. Answer concisely and include the source URLs.
+The connected MCP server "llama-cpp-web-search" provides a web search tool. In
+this OpenCode session its fully qualified tool name is:
+
+  mcp__llama-cpp-web-search__searxng_web_search
+
+To answer the user's question, call that tool with the required "query"
+parameter. After getting results, call mcp__llama-cpp-web-search__web_url_read
+on the most relevant URLs to read their full content, then answer concisely
+and include the source URLs.
+
+Search for: \$ARGUMENTS
 EOF
 }
 check_managed_config() {
@@ -67,13 +76,32 @@ configure_search() {
   if [[ -z "$opencode_bin" ]]; then echo 'OpenCode CLI is unavailable in this profile.' >&2; return 1; fi
   if [[ -f "$state_file" ]]; then
     if check_managed_config; then
-      set_legacy_protocol || return 1
+      if ! set_legacy_protocol; then
+        echo 'Warning: could not apply the MCP compatibility protocol; the MCP server may not connect until it is refreshed.' >&2
+      fi
       for f in opencode.json opencode.jsonc; do
         if [[ -n "$(state_value "AFTER_${f}")" && -f "$config_root/$f" ]]; then state_set "AFTER_${f}" "$(file_hash "$config_root/$f")"; fi
       done
+      # Ensure the /llama-search command exists and is fresh.
+      write_search_command
+      state_set COMMAND_SHA256 "$(file_hash "$command_file")"
       echo 'Web search is configured for this OpenCode profile using the compatible legacy MCP handshake.'
       return 0
-    else echo 'OpenCode config changed since setup. It was left untouched; review it before updating or undoing.' >&2; return 1; fi
+    else
+      # The config may differ only because the command file was never created.
+      # If the MCP server entry is present, finish the setup instead of refusing.
+      if grep -q "\"$server_name\"" "$config_root/opencode.json" "$config_root/opencode.jsonc" 2>/dev/null; then
+        for f in opencode.json opencode.jsonc; do
+          if [[ -f "$config_root/$f" ]]; then state_set "AFTER_$f" "$(file_hash "$config_root/$f")"; fi
+        done
+        write_search_command
+        state_set COMMAND_SHA256 "$(file_hash "$command_file")"
+        echo 'Web search registration was found; the /llama-search command was (re)created.'
+        return 0
+      fi
+      echo 'OpenCode config changed since setup. It was left untouched; review it before updating or undoing.' >&2
+      return 1
+    fi
   fi
   if [[ -e "$command_file" ]]; then echo "The global command $command_file already exists and was left untouched." >&2; return 1; fi
   current_list="$(opencode mcp list 2>/dev/null || true)"

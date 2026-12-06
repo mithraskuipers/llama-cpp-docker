@@ -2,6 +2,13 @@
 set -Eeuo pipefail
 cd -- "$(dirname -- "$(readlink -f -- "$0")")/.."
 
+# Prefer a native WSL OpenCode binary over a Windows shim under /mnt/..., which
+# would report the Windows install and its config rather than this profile.
+if [[ -x "$HOME/.opencode/bin/opencode" ]]; then
+  PATH="$HOME/.opencode/bin:$PATH"
+  export PATH
+fi
+
 env_value() {
   local key="$1" fallback="$2" value
   value="$(sed -n "s/^[[:space:]]*${key}[[:space:]]*=[[:space:]]*//p" .env 2>/dev/null | tail -n 1 | tr -d '\r')"

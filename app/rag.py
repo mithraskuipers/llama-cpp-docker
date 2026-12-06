@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -32,12 +33,16 @@ RAG_REQUIREMENTS = [
     "markdown-it-py",
     "pypdf",
     "tiktoken",
-    "numpy",
     "tqdm",
     "PyYAML",
     "Pillow",
     "mcp<2",
 ]
+
+# numpy has to be pinned to a wheel-based release on Windows (>=2.0 has cp313+
+# wheels). Without the pin, pip can resolve it to numpy 1.26.x on newer Pythons
+# and try to build it from source, which fails without a C compiler.
+NUMPY_PIN = "numpy>=2.0"
 
 DEFAULT_SETTINGS = {
     "embedding_model": "BAAI/bge-small-en-v1.5",
@@ -127,21 +132,103 @@ class RagManager:
         }
 
     # ---- venv / dependency setup -------------------------------------------
+    def _compatible_python(self) -> Path | None:
+        """Return a Python (<=3.12) that can install chroma-hnswlib from wheels.
+
+        chroma-hnswlib ships wheels only up to cp312, so chromadb cannot install
+        on Python 3.13+ on Windows without a C compiler. Prefer an existing
+        Python 3.12/3.11; otherwise offer to install Python 3.12 via winget.
+        """
+        candidates: list[Path] = []
+        # py launcher
+        py = shutil.which("py")
+        if py:
+            result = self.parent.run([py, "-0p"], capture=True, quiet=True)
+            for line in result.stdout.splitlines():
+                m = re.match(r".*?-V:(\d+)\.(\d+).*?\s+(\S+.*?\.exe)\s*$", line.strip())
+                if m:
+                    major, minor, exe = int(m.group(1)), int(m.group(2)), m.group(3).strip()
+                    if major == 3 and minor <= 12 and Path(exe).is_file():
+                        candidates.append(Path(exe))
+        # common install locations
+        for pattern in (
+            Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\Python\Python312\python.exe")),
+            Path(r"C:\Python312\python.exe"),
+            Path(r"C:\Python311\python.exe"),
+            Path(r"C:\Python310\python.exe"),
+            Path(r"C:\Program Files\Python312\python.exe"),
+        ):
+            if pattern.is_file() and pattern not in candidates:
+                candidates.append(pattern)
+        if candidates:
+            return candidates[0]
+        # Offer to install Python 3.12 with winget.
+        if self.windows and shutil.which("winget"):
+            if self.parent.ask("RAG needs Python 3.12 (chromadb has no wheels for your newer Python). Install it with winget now? [Y/n] ", "Y").lower() in ("n", "no"):
+                return None
+            self.parent.say("Installing Python 3.12 via winget (this may take a minute)...", "gray")
+            result = self.parent.run(
+                ["winget", "install", "--id", "Python.Python.3.12", "--exact", "--scope", "user", "--accept-package-agreements", "--accept-source-agreements", "--silent"],
+                capture=False,
+            )
+            if result.returncode == 0:
+                py312 = Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\Python\Python312\python.exe"))
+                if py312.is_file():
+                    return py312
+            self.parent.say("Could not install Python 3.12. Install it from python.org, then retry.", "red")
+        return None
+
     def setup(self, *, torch_mode: str = "cpu") -> bool:
         self.parent.say("Setting up the local RAG environment...", "cyan")
         python = self.venv_python()
         if python is None:
-            self.parent.say("Creating the RAG virtual environment (.rag-venv)...", "gray")
-            import venv
+            base = self._compatible_python()
+            if base is None:
+                return False
+            self.parent.say("Creating the RAG virtual environment (.rag-venv) with Python 3.12...", "gray")
             try:
-                venv.EnvBuilder(with_pip=True, clear=False).create(RAG_VENV)
-            except (OSError, venv.Error) as exc:
+                result = self.parent.run([str(base), "-m", "venv", str(RAG_VENV)], capture=False)
+                if result.returncode != 0:
+                    self.parent.say("Could not create .rag-venv with Python 3.12.", "red")
+                    return False
+            except OSError as exc:
                 self.parent.say(f"Could not create .rag-venv: {exc}", "red")
                 return False
             python = self.venv_python()
             if python is None:
                 self.parent.say("RAG venv creation failed.", "red")
                 return False
+        else:
+            # The existing venv may have been created with a too-new Python
+            # (e.g. 3.15), which chromadb cannot install on. Recreate it with a
+            # compatible interpreter so a broken .rag-venv repairs itself.
+            check = self.parent.run(
+                [str(python), "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
+                capture=True, quiet=True,
+            )
+            version = check.stdout.strip()
+            try:
+                major, minor = (int(x) for x in version.split(".")[:2])
+            except (ValueError, AttributeError):
+                major, minor = 0, 0
+            if not (major == 3 and minor <= 12):
+                base = self._compatible_python()
+                if base is None:
+                    return False
+                self.parent.say(f".rag-venv uses Python {version}, which chromadb cannot install on. Recreating with Python 3.12...", "yellow")
+                shutil.rmtree(RAG_VENV, ignore_errors=True)
+                try:
+                    result = self.parent.run([str(base), "-m", "venv", str(RAG_VENV)], capture=False)
+                    if result.returncode != 0:
+                        self.parent.say("Could not recreate .rag-venv with Python 3.12.", "red")
+                        return False
+                except OSError as exc:
+                    self.parent.say(f"Could not recreate .rag-venv: {exc}", "red")
+                    return False
+                python = self.venv_python()
+                if python is None:
+                    self.parent.say("RAG venv recreation failed.", "red")
+                    return False
         if torch_mode == "cuda":
             self.parent.say("Installing PyTorch (CUDA 12.8)...", "gray")
             self._pip(python, ["torch", "torchvision", "torchaudio", "--index-url", "https://download.pytorch.org/whl/cu128"])
@@ -151,6 +238,10 @@ class RagManager:
         else:
             self.parent.say("Installing PyTorch (default PyPI wheel)...", "gray")
             self._pip(python, ["torch", "torchvision", "torchaudio"])
+        self.parent.say("Installing numpy (wheel build, avoids source compile)...", "gray")
+        if not self._pip(python, [NUMPY_PIN]):
+            self.parent.say("numpy installation failed. Check the output above.", "red")
+            return False
         self.parent.say("Installing RAG packages...", "gray")
         if not self._pip(python, RAG_REQUIREMENTS):
             self.parent.say("RAG package installation failed. Check the output above.", "red")
