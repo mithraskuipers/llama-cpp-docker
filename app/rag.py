@@ -70,10 +70,28 @@ DEFAULT_SETTINGS = {
 
 
 def _wsl_path(win_path: str) -> str:
-    """Convert a Windows path like C:/x/y to /mnt/c/x/y."""
+    """Convert a Windows path (including a WSL UNC path) to a WSL mount path."""
     p = str(win_path).replace("\\", "/")
+    # When the Windows installer is started from a WSL working directory,
+    # pathlib resolves the checkout as \\wsl.localhost\<distro>\mnt\c\... .
+    # That UNC path is not a usable path for the Windows Python process used
+    # by the WSL OpenCode profile. Recover the underlying Windows drive path.
+    match = re.match(r"^//wsl(?:\$|\.localhost)/[^/]+/mnt/([a-z])/(.*)$", p, re.IGNORECASE)
+    if match:
+        return f"/mnt/{match.group(1).lower()}/{match.group(2)}"
     if len(p) >= 2 and p[1] == ":":
         p = "/mnt/" + p[0].lower() + p[2:]
+    return p
+
+
+def _windows_python_path(path: str) -> str:
+    """Return a path Windows Python can open when launched through WSL interop."""
+    p = str(path).replace("\\", "/")
+    match = re.match(r"^//wsl(?:\$|\.localhost)/[^/]+/mnt/([a-z])/(.*)$", p, re.IGNORECASE)
+    if match:
+        return f"{match.group(1).upper()}:/{match.group(2)}"
+    if re.match(r"^/mnt/[a-z]/", p, re.IGNORECASE):
+        return p[5].upper() + ":/" + p[7:]
     return p
 
 
@@ -305,11 +323,11 @@ class RagManager:
         if wsl:
             return [
                 _wsl_path(str(python)),
-                _wsl_path(str(PIPELINE)), "mcp",
-                "--source", _wsl_path(source),
-                "--index", _wsl_path(str(paths["index"])),
-                "--reports", _wsl_path(str(paths["reports"])),
-                "--settings", _wsl_path(str(settings_path)),
+                _windows_python_path(str(PIPELINE)), "mcp",
+                "--source", _windows_python_path(source),
+                "--index", _windows_python_path(str(paths["index"])),
+                "--reports", _windows_python_path(str(paths["reports"])),
+                "--settings", _windows_python_path(str(settings_path)),
             ]
         return [
             str(python), str(PIPELINE), "mcp",
