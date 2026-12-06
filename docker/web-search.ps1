@@ -6,6 +6,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSCommandPath)
+# The Windows installer can be launched while the checkout is addressed through
+# WSL's UNC share. Resolve mounted Windows drives back to a native path so
+# Docker Compose can create bind mounts reliably from Windows PowerShell.
+if ($root -match '^\\\\wsl(?:\$|\.localhost)\\[^\\]+\\mnt\\([a-z])\\(.*)$') {
+    $root = '{0}:\{1}' -f $matches[1].ToUpperInvariant(), $matches[2]
+}
 Set-Location $root
 $envPath = Join-Path $root '.env'
 $configRoot = Join-Path $env:USERPROFILE '.config/opencode'

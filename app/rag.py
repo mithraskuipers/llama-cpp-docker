@@ -9,6 +9,7 @@ named 'localrag' (the same registration style as the web-search integration).
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -368,36 +369,30 @@ class RagManager:
             return False
         server = self._server_command(source, paths, python, settings_path, wsl=True)
         payload = json.dumps({"mcp": {"servers": {"localrag": {"type": "local", "command": server, "environment": {}}}}})
+        payload_b64 = base64.b64encode(payload.encode("utf-8")).decode("ascii")
         script = (
             "config=\"${XDG_CONFIG_HOME:-$HOME/.config}/opencode\"\n"
             "mkdir -p \"$config\"\n"
             "file=\"$config/opencode.json\"\n"
-            "if [ -f \"$file\" ]; then\n"
-            "  if grep -q '\"localrag\"' \"$file\" 2>/dev/null; then\n"
-            "    echo 'localrag already registered'\n"
-            "    exit 0\n"
-            "  fi\n"
-            "fi\n"
-            "if command -v python3 >/dev/null 2>&1; then\n"
-            "  LLAMA_RAG_PAYLOAD=" + json.dumps(payload) + " python3 - \"$file\" <<'PYEOF'\n"
-            "import json, os, sys\n"
+            "command -v python3 >/dev/null 2>&1 || { echo 'Python 3 is required to safely update the WSL OpenCode config.' >&2; exit 1; }\n"
+            "LLAMA_RAG_PAYLOAD_B64=" + payload_b64 + " python3 - \"$file\" <<'PYEOF'\n"
+            "import base64, json, os, sys\n"
             "from pathlib import Path\n"
-            "p = json.loads(os.environ['LLAMA_RAG_PAYLOAD'])\n"
+            "p = json.loads(base64.b64decode(os.environ['LLAMA_RAG_PAYLOAD_B64']))\n"
             "f = Path(sys.argv[1])\n"
             "d = json.loads(f.read_text()) if f.exists() else {'mcp': {'servers': {}}}\n"
             "d.setdefault('mcp', {}).setdefault('servers', {})['localrag'] = p['mcp']['servers']['localrag']\n"
-            "f.write_text(json.dumps(d, indent=2))\n"
+            "tmp = f.with_suffix(f.suffix + '.tmp')\n"
+            "tmp.write_text(json.dumps(d, indent=2, ensure_ascii=False), encoding='utf-8')\n"
+            "tmp.replace(f)\n"
             "PYEOF\n"
-            "else\n"
-            "  printf '%s\\n' '" + payload.replace("'", "'\\''") + "' > \"$file\"\n"
-            "fi\n"
-            "echo 'localrag registered in WSL OpenCode config'\n"
+            "echo 'localrag registered or updated in WSL OpenCode config'\n"
         )
         result = self._run_wsl(script, distro)
         if result.returncode != 0:
             self.parent.say(f"Could not register localrag in WSL distro '{distro}'.", "red")
             return False
-        self.parent.say(f"Registered 'localrag' MCP server in WSL: {distro}", "green")
+        self.parent.say(f"Registered or updated 'localrag' MCP server in WSL: {distro}", "green")
         self.parent.say("Restart OpenCode in that distro, then run /mcps to confirm it is connected.", "cyan")
         return True
 

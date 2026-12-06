@@ -85,102 +85,102 @@ class ManagerTui(App[int]):
     SUB_TITLE = "Local AI, made simple"
     CSS = """
     Screen {
-        background: #101216;
-        color: #eef1f6;
+        background: #0d1117;
+        color: #e6edf3;
     }
     Header {
-        background: #101216;
-        color: #eef1f6;
+        background: #0d1117;
+        color: #e6edf3;
         height: 1;
     }
     Footer {
-        background: #1c2129;
-        color: #b9c2cf;
+        background: #161b22;
+        color: #c9d1d9;
     }
     #page {
         width: 100%;
         height: 1fr;
         overflow-y: auto;
-        padding: 0 2 1 2;
+        padding: 1 3 2 3;
     }
     #welcome {
         height: auto;
-        padding: 0;
-        color: #aab3c0;
+        padding: 0 0 1 0;
+        color: #8b949e;
     }
     #welcome-title {
-        color: #ffffff;
+        color: #f0f6fc;
         text-style: bold;
     }
     #status-grid {
-        grid-size: 2;
-        grid-gutter: 0 1;
+        grid-size: 4;
+        grid-gutter: 1 1;
         height: auto;
-        margin: 0 0 1 0;
+        margin: 0 0 2 0;
     }
     .status-card {
         height: auto;
-        min-height: 3;
-        border: round #2b3039;
-        background: #171a21;
+        min-height: 4;
+        border: round #30363d;
+        background: #161b22;
         padding: 0 1;
     }
     .card-label {
-        color: #a8b2c0;
+        color: #8b949e;
         text-style: bold;
     }
     .card-value {
-        color: #ffffff;
+        color: #e6edf3;
         text-style: bold;
     }
     #section-grid {
         grid-size: 2;
         grid-rows: auto;
-        grid-gutter: 0 1;
+        grid-gutter: 1 1;
         height: auto;
     }
     .action-group {
         height: auto;
-        border: round #2b3039;
-        background: #14161c;
-        padding: 0;
+        border: round #30363d;
+        background: #161b22;
+        padding: 0 1 1 1;
     }
     .section-title {
         height: 1;
         padding: 0 1;
-        background: #232a37;
-        color: #e2e8f1;
+        background: #21262d;
+        color: #f0f6fc;
         text-style: bold;
         content-align: left middle;
     }
     .action-description {
         height: auto;
-        padding: 0 1;
-        color: #a8b2c0;
+        padding: 0 1 1 1;
+        color: #8b949e;
     }
     Button {
         width: auto;
         min-width: 0;
         height: 3;
-        padding: 0 2;
-        margin: 0 1 0 0;
+        padding: 0 1;
+        margin: 0 0 0 0;
         border: none;
-        background: #2c3b52;
-        color: #e8edf5;
-        content-align: center middle;
+        background: #21262d;
+        color: #c9d1d9;
+        content-align: left middle;
     }
     Button:hover {
-        background: #3a4f6d;
+        background: #30363d;
         color: #ffffff;
     }
     Button:focus {
-        background: #3f5a7f;
+        background: #30363d;
         color: #ffffff;
         text-style: bold;
     }
     Button:disabled {
-        background: #1e232d;
-        color: #6b7483;
+        background: #161b22;
+        color: #6e7681;
         text-style: none;
     }
     Button.-primary {
@@ -188,15 +188,15 @@ class ManagerTui(App[int]):
         color: #ffffff;
     }
     Button.-primary:hover, Button.-primary:focus {
-        background: #2b7bfa;
+        background: #388bfd;
         color: #ffffff;
     }
     Button.-error {
-        background: #c1402e;
+        background: #da3633;
         color: #ffffff;
     }
     Button.-error:hover, Button.-error:focus {
-        background: #d14d39;
+        background: #f85149;
         color: #ffffff;
     }
     .action-group Button {
@@ -236,7 +236,7 @@ class ManagerTui(App[int]):
     #footer-note {
         height: auto;
         padding: 1 0 0 0;
-        color: #aab3c0;
+        color: #8b949e;
     }
     """
     BINDINGS = [
@@ -262,8 +262,8 @@ class ManagerTui(App[int]):
         yield Header(show_clock=False)
         with VerticalScroll(id="page"):
             with Vertical(id="welcome"):
-                yield Static("Your local model server", id="welcome-title")
-                yield Static("Start chatting, manage models, or adjust your setup.")
+                yield Static("Local AI workspace", id="welcome-title")
+                yield Static("Manage your model server, library, and OpenCode tools from one place.")
             with Grid(id="status-grid"):
                 with Vertical(classes="status-card"):
                     yield Static("SERVICE", classes="card-label")
@@ -291,28 +291,25 @@ class ManagerTui(App[int]):
                     yield Button("View downloads & history", id="downloads")
                     yield Static("No model downloads running", id="download-summary", classes="action-description")
                 with Vertical(classes="action-group"):
-                    yield Static("HUGGING FACE", classes="section-title")
-                    yield Static("Checking token status...", id="hf-token-state", classes="action-description")
-                    yield Button("Manage Hugging Face token", id="token")
-                with Vertical(classes="action-group"):
-                    yield Static("INSTALLATION", classes="section-title")
+                    yield Static("SETUP & PREFERENCES", classes="section-title")
                     yield Button("Install or reinstall", id="install")
                     yield Button("Uninstall", id="uninstall")
-                with Vertical(classes="action-group"):
-                    yield Static("CONFIGURATION", classes="section-title")
                     yield Button("Context window", id="context")
+                    yield Static("Hugging Face", classes="card-label")
+                    yield Static("Checking token status...", id="hf-token-state", classes="action-description")
+                    yield Button("Manage access token", id="token")
                 with Vertical(classes="action-group"):
-                    yield Static("OPENCODE", classes="section-title")
+                    yield Static("OPENCODE INTEGRATIONS", classes="section-title")
                     yield Button("Configure OpenCode", id="opencode")
                     yield Button("Manage web search", id="websearch")
                 with Vertical(classes="action-group"):
-                    yield Static("LOCAL RAG", classes="section-title")
-                    yield Static("Turn a notes folder into a searchable index for OpenCode.", classes="action-description")
+                    yield Static("LOCAL KNOWLEDGE", classes="section-title")
+                    yield Static("Index a folder of notes and search it from OpenCode.", classes="action-description")
                     yield Button("Manage local RAG", id="rag")
                 with Vertical(classes="action-group"):
-                    yield Static("CLEANUP", classes="section-title")
+                    yield Static("MAINTENANCE", classes="section-title")
                     yield Button("Delete all project resources", id="deleteall", variant="error")
-            yield Static("Manage the service, models, downloads, and integrations here. Use Tab and Enter, R to refresh, or Q to quit.", id="footer-note")
+            yield Static("Tab to move · Enter to open · R to refresh · Q to quit", id="footer-note")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -328,9 +325,10 @@ class ManagerTui(App[int]):
             self._apply_layout(event.size.width)
 
     def _apply_layout(self, width: int) -> None:
-        columns = 1 if width < 72 else 2
-        self._dashboard_query_one("#status-grid", Grid).styles.grid_size_columns = columns
-        self._dashboard_query_one("#section-grid", Grid).styles.grid_size_columns = columns
+        section_columns = 1 if width < 76 else 2
+        status_columns = 1 if width < 60 else 2 if width < 128 else 4
+        self._dashboard_query_one("#status-grid", Grid).styles.grid_size_columns = status_columns
+        self._dashboard_query_one("#section-grid", Grid).styles.grid_size_columns = section_columns
 
     def _dashboard_query_one(self, selector: str, widget_type: Any) -> Any:
         """Find a dashboard widget even when a modal or secondary screen is active."""
