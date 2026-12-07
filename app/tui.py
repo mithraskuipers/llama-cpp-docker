@@ -2938,7 +2938,10 @@ class CleanupScreen(Screen[None]):
 
     def _write(self, line: str) -> None:
         if self.is_mounted and line:
-            self.query_one("#cleanup-log", RichLog).write(line.rstrip())
+            message = line.rstrip()
+            self.query_one("#cleanup-log", RichLog).write(message)
+            if message.strip():
+                self.query_one("#cleanup-status", Static).update(message.strip()[:160])
 
     def _run_cleanup(self) -> None:
         try:

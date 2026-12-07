@@ -176,34 +176,25 @@ class Cleanup:
 
     @staticmethod
     def _force_remove(path: Path) -> None:
-        """Remove a file/dir, clearing read-only bits so Windows lets go.
+        """Remove a file or complete directory tree, retrying read-only paths."""
+        def repair_and_retry(function: Any, raw_path: str, _error: Any) -> None:
+            try:
+                os.chmod(raw_path, 0o777)
+            except OSError:
+                pass
+            function(raw_path)
 
-        venv executables (python.exe) are marked read-only by some tools; plain
-        shutil.rmtree fails on them with WinError 5, so clear the attribute
-        first. For directories, walk bottom-up so read-only flags on children
-        are cleared before the dirs themselves.
-        """
         if path.is_dir() and not path.is_symlink():
-            for child in sorted(path.rglob("*"), key=lambda p: len(p.parts), reverse=True):
-                if child.is_file() or child.is_symlink():
-                    try:
-                        os.chmod(child, 0o777)
-                    except OSError:
-                        pass
-                    try:
-                        child.unlink()
-                    except OSError:
-                        pass
-                elif child.is_dir():
-                    try:
-                        os.chmod(child, 0o777)
-                    except OSError:
-                        pass
             try:
                 os.chmod(path, 0o777)
             except OSError:
                 pass
-            path.rmdir()
+            for child in path.rglob("*"):
+                try:
+                    os.chmod(child, 0o777)
+                except OSError:
+                    pass
+            shutil.rmtree(path, onerror=repair_and_retry)
         else:
             try:
                 os.chmod(path, 0o777)
@@ -236,6 +227,7 @@ class Cleanup:
             path = ROOT / relative
             if not path.exists() and not path.is_symlink():
                 continue
+            self.emit(f"  Removing {relative}...")
             try:
                 resolved = path.resolve(strict=False)
                 resolved.relative_to(ROOT.resolve())
@@ -283,31 +275,33 @@ class Cleanup:
 
     def _schedule_venv_removal(self, venv_path: Path) -> None:
         script = (
-            "import os, pathlib, subprocess, sys, time\n"
+            "import os, pathlib, shutil, subprocess, sys, time\n"
             f"target = pathlib.Path({str(venv_path)!r})\n"
-            "def force(p):\n"
-            "    if p.is_dir() and not p.is_symlink():\n"
-            "        for c in sorted(p.rglob('*'), key=lambda x: len(x.parts), reverse=True):\n"
-            "            if c.is_file() or c.is_symlink():\n"
-            "                try: os.chmod(c, 0o777)\n"
-            "                except OSError: pass\n"
-            "                try: c.unlink()\n"
-            "                except OSError: pass\n"
-            "            elif c.is_dir():\n"
-            "                try: os.chmod(c, 0o777)\n"
-            "                except OSError: pass\n"
-            "        try: os.chmod(p, 0o777)\n"
+            "def repair(func, path, error):\n"
+            "    try: os.chmod(path, 0o777)\n"
+            "    except OSError: pass\n"
+            "    func(path)\n"
+            "def force_remove():\n"
+            "    if target.is_dir() and not target.is_symlink():\n"
+            "        try: os.chmod(target, 0o777)\n"
             "        except OSError: pass\n"
-            "        p.rmdir()\n"
+            "        for child in target.rglob('*'):\n"
+            "            try: os.chmod(child, 0o777)\n"
+            "            except OSError: pass\n"
+            "        shutil.rmtree(target, onerror=repair)\n"
             "    else:\n"
-            "        try: os.chmod(p, 0o777)\n"
+            "        try: os.chmod(target, 0o777)\n"
             "        except OSError: pass\n"
-            "        p.unlink()\n"
+            "        target.unlink()\n"
             "for _ in range(50):\n"
-            "    try: force(target); break\n"
+            "    try:\n"
+            "        force_remove()\n"
+            "        break\n"
             "    except OSError: time.sleep(0.5)\n"
         )
-        python = venv_path / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        python = Path(getattr(sys, "_base_executable", sys.executable))
+        if not python.is_file():
+            python = venv_path / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         if not python.is_file():
             python = sys.executable
         try:
