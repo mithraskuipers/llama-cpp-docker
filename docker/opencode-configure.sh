@@ -40,6 +40,23 @@ env_raw_value() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" .env | 
 file_hash() { sha256sum -- "$1" | awk '{print $1}'; }
 target_profile=linux
 grep -qi microsoft /proc/version 2>/dev/null && target_profile=wsl || true
+if [[ "${1:-}" == --list-targets-json ]]; then
+  label='This Linux profile'
+  [[ "$target_profile" == wsl ]] && label="WSL: ${WSL_DISTRO_NAME:-Linux}"
+  configured=false
+  [[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/llama-cpp-docker.manifest" || -f "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/llama-cpp-discovery.ts" ]] && configured=true
+  opencode_status='Not detected'
+  command -v opencode >/dev/null 2>&1 && opencode_status='CLI available'
+  python3 - "$label" "$target_profile" "$configured" "$opencode_status" <<'PY'
+import json, sys
+label, target_id, configured, opencode = sys.argv[1:]
+print(json.dumps({"Profiles": [{"Label": label, "Id": target_id, "Distro": "", "Configured": configured == "true", "OpenCode": opencode}]}))
+PY
+  exit $?
+fi
+requested_action=''
+requested_mode=''
+if [[ "${1:-}" == --action ]]; then requested_action="${2:-}"; requested_mode="${4:-}"; fi
 state_add_target() {
   local target="$1" current="$(state_value TARGETS)" item found=0 result=''
   local -a items=()
@@ -110,6 +127,7 @@ if [[ "${1:-}" == --undo ]]; then
   undo_linux_setup
   exit $?
 fi
+if [[ "$requested_action" == undo ]]; then undo_linux_setup; exit $?; fi
 port="$(env_value LLAMA_PORT 8080)"
 if command -v docker >/dev/null 2>&1; then
   published_port="$(docker inspect --format '{{range (index .NetworkSettings.Ports "8080/tcp")}}{{.HostPort}}{{end}}' llama-cpp 2>/dev/null || true)"
@@ -138,23 +156,29 @@ if curl -fsS --max-time 3 "http://127.0.0.1:$port/health" >/dev/null 2>&1; then
 else
   printf 'llama.cpp: not reachable on port %s. The plugin will keep checking after the service starts.\n' "$port"
 fi
-printf '\nOPENCODE SETUP\n'
-printf '  1. Configure or update the llama.cpp connection\n'
-printf '%s\n' "  2. Undo this app's OpenCode changes"
-while true; do
-  read -r -p 'Choose [1/2], or Q to cancel: ' action
-  case "${action,,}" in 1) break ;; 2) undo_linux_setup; exit $? ;; q) printf 'No changes made.\n'; exit 0 ;; *) printf 'Choose 1, 2, or Q.\n' ;; esac
-done
+if [[ "$requested_action" != configure ]]; then
+  printf '\nOPENCODE SETUP\n'
+  printf '  1. Configure or update the llama.cpp connection\n'
+  printf '%s\n' "  2. Undo this app's OpenCode changes"
+  while true; do
+    read -r -p 'Choose [1/2], or Q to cancel: ' action
+    case "${action,,}" in 1) break ;; 2) undo_linux_setup; exit $? ;; q) printf 'No changes made.\n'; exit 0 ;; *) printf 'Choose 1, 2, or Q.\n' ;; esac
+  done
+fi
 printf '\nMODEL DISCOVERY\n'
 printf 'OpenCode tool use depends on the model following instructions and its llama.cpp chat template. Very small models may print fake tool commands instead of calling tools.\n'
 printf 'The suggested 1.5B DeepSeek is for basic chat; use the 8B Qwen3 suggestion for a better OpenCode experience.\n'
 printf '  1. Discover the model currently served by llama.cpp\n'
 printf '  2. Discover all cached models using llama.cpp multi-model router mode\n'
 printf '     Router mode loads at most one model at a time to limit memory use.\n'
-while true; do
-  read -r -p 'Choose [1/2], or Q to cancel: ' choice
-  case "${choice,,}" in q) printf 'No changes made.\n'; exit 0 ;; 1|2) break ;; *) printf 'Choose 1, 2, or Q.\n' ;; esac
-done
+if [[ "$requested_action" == configure ]]; then
+  case "$requested_mode" in current) choice=1 ;; router) choice=2 ;; *) printf 'OpenCode setup mode is missing or invalid.\n' >&2; exit 2 ;; esac
+else
+  while true; do
+    read -r -p 'Choose [1/2], or Q to cancel: ' choice
+    case "${choice,,}" in q) printf 'No changes made.\n'; exit 0 ;; 1|2) break ;; *) printf 'Choose 1, 2, or Q.\n' ;; esac
+  done
+fi
 if [[ -z "$opencode_bin" && ! -d "$config_root" ]]; then
   read -r -p 'OpenCode was not found. Prepare the user profile anyway so it is ready after installation? [y/N] ' prepare
   [[ "${prepare,,}" == y || "${prepare,,}" == yes ]] || { printf 'No changes made.\n'; exit 0; }

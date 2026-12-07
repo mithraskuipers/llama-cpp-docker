@@ -1,4 +1,10 @@
-param([switch]$UndoAll)
+param(
+    [switch]$UndoAll,
+    [switch]$ListTargetsJson,
+    [ValidateSet('configure','undo')][string]$Action,
+    [string]$Target,
+    [ValidateSet('current','router')][string]$DiscoveryMode
+)
 
 $ErrorActionPreference = 'Stop'
 $root = (Get-Location).Path
@@ -169,6 +175,15 @@ function Invoke-Wsl([string]$Command, [string]$Distro = '') {
     return [pscustomobject]@{ Output = ($output -join [Environment]::NewLine); ExitCode = $exitCode }
 }
 
+function Invoke-WslStream([string]$Command, [string]$Distro) {
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Command))
+    $wrapper = "printf %s $encoded | base64 -d | sh"
+    $previousPreference = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { & $script:wslCommand.Source --distribution $Distro --exec sh -c $wrapper 2>&1; $script:wslStreamExitCode = $LASTEXITCODE }
+    catch { Write-Host $_.Exception.Message -ForegroundColor Red; $script:wslStreamExitCode = 1 }
+    finally { $ErrorActionPreference = $previousPreference }
+}
+
 function Install-WslPlugin([string]$BaseURL, [int]$Context, [bool]$RouterMode, [string]$Distro) {
     $pluginText = [System.IO.File]::ReadAllText((Join-Path $root 'docker/opencode-plugin/index.ts'))
     $settingsText = @{ baseURL = $BaseURL; context = $Context; routerMode = $RouterMode; managedBy = 'llama-cpp-docker' } | ConvertTo-Json -Compress
@@ -177,9 +192,9 @@ function Install-WslPlugin([string]$BaseURL, [int]$Context, [bool]$RouterMode, [
     $sourceHash = Get-FileHashHex (Join-Path $root 'docker/opencode-plugin/index.ts')
     $legacyCheck = 'if [ -e "$target/llama-cpp-discovery.ts" ] || [ -e "$target/llama-cpp-discovery.settings.json" ]; then [ -f "$target/llama-cpp-discovery.ts" ] && [ "$(sha256sum "$target/llama-cpp-discovery.ts" | cut -d" " -f1)" = "' + $sourceHash + '" ] || exit 4; if [ -f "$target/llama-cpp-discovery.settings.json" ]; then grep -q "\\\"baseURL\\\"" "$target/llama-cpp-discovery.settings.json" && grep -q "\\\"context\\\"" "$target/llama-cpp-discovery.settings.json" && grep -q "\\\"routerMode\\\"" "$target/llama-cpp-discovery.settings.json" && ! grep -q "\\\"managedBy\\\"" "$target/llama-cpp-discovery.settings.json" || exit 4; fi; fi; '
     $command = 'set -eu; config="${XDG_CONFIG_HOME:-$HOME/.config}"; target="$config/opencode/plugins"; mkdir -p "$target"; if [ -f "$target/llama-cpp-docker.manifest" ]; then grep -qx "APP_ID=llama-cpp-docker" "$target/llama-cpp-docker.manifest" || exit 4; [ "$(sha256sum "$target/llama-cpp-discovery.ts" | cut -d" " -f1)" = "$(sed -n "s/^PLUGIN_SHA256=//p" "$target/llama-cpp-docker.manifest")" ] || exit 5; [ "$(sha256sum "$target/llama-cpp-discovery.settings.json" | cut -d" " -f1)" = "$(sed -n "s/^SETTINGS_SHA256=//p" "$target/llama-cpp-docker.manifest")" ] || exit 5; else ' + $legacyCheck + 'fi; printf %s ' + $plugin64 + ' | base64 -d > "$target/llama-cpp-discovery.ts"; printf %s ' + $settings64 + ' | base64 -d > "$target/llama-cpp-discovery.settings.json"; chmod 600 "$target/llama-cpp-discovery.settings.json"; printf "APP_ID=llama-cpp-docker\nPLUGIN_SHA256=%s\nSETTINGS_SHA256=%s\n" "$(sha256sum "$target/llama-cpp-discovery.ts" | cut -d" " -f1)" "$(sha256sum "$target/llama-cpp-discovery.settings.json" | cut -d" " -f1)" > "$target/llama-cpp-docker.manifest"; chmod 600 "$target/llama-cpp-docker.manifest"; printf "Installed dynamic model discovery in %s\n" "$target"'
-    $result = Invoke-Wsl $command $Distro
-    if ($result.ExitCode -ne 0) { throw "Could not install the OpenCode plugin in WSL distribution '$Distro'. Exit code: $($result.ExitCode). $($result.Output)" }
-    Write-Host "$Distro`: $($result.Output)" -ForegroundColor Green
+    Write-Host "Installing model discovery in WSL profile '$Distro'..." -ForegroundColor Cyan
+    Invoke-WslStream $command $Distro
+    if ($script:wslStreamExitCode -ne 0) { throw "Could not install the OpenCode plugin in WSL distribution '$Distro'. Exit code: $($script:wslStreamExitCode)." }
 }
 
 $port = 8080
@@ -216,7 +231,8 @@ if ($script:wslCommand) {
         $version = ''
         if ($probe.ExitCode -eq 0) { $version = (Invoke-Wsl 'opencode --version 2>/dev/null || true' $distro).Output.Trim() }
         $pluginProbe = Invoke-Wsl 'config="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins"; test -f "$config/llama-cpp-docker.manifest" || test -f "$config/llama-cpp-discovery.ts"' $distro
-        $wslProfiles += [pscustomobject]@{ Distro = $distro; Available = $available; Version = $version; Configured = ($pluginProbe.ExitCode -eq 0) }
+        $openCodeState = if($probe.ExitCode -eq 0){'CLI available'}elseif($configProbe.ExitCode -eq 0){'Config found'}else{'Not detected'}
+            $wslProfiles += [pscustomobject]@{ Distro = $distro; Available = $available; Version = $version; OpenCode = $openCodeState; Configured = ($pluginProbe.ExitCode -eq 0) }
     }
 }
 
@@ -245,13 +261,17 @@ if ($UndoAll) {
     exit 1
 }
 
-Write-Host ''
 $targets = @()
 $windowsStatus = if ($windowsCommand) { 'Installed: ' + (& $windowsCommand.Source --version 2>$null | Select-Object -First 1) } elseif (Test-Path $windowsConfig) { 'Config found' } else { 'Not detected' }
-if ($windowsAvailable) { $targets += [pscustomobject]@{ Label = 'Windows'; Id = 'windows'; Distro = ''; Configured = $windowsPluginPresent } }
+if ($windowsAvailable) { $targets += [pscustomobject]@{ Label = 'Windows'; Id = 'windows'; Distro = ''; Configured = $windowsPluginPresent; OpenCode = if($windowsCommand){'CLI available'}elseif(Test-Path $windowsConfig){'Config found'}else{'Not detected'} } }
 foreach ($profile in $wslProfiles) {
-    if ($profile.Available) { $targets += [pscustomobject]@{ Label = "WSL: $($profile.Distro)"; Id = "wsl:$($profile.Distro)"; Distro = $profile.Distro; Configured = $profile.Configured } }
+    if ($profile.Available) { $targets += [pscustomobject]@{ Label = "WSL: $($profile.Distro)"; Id = "wsl:$($profile.Distro)"; Distro = $profile.Distro; Configured = $profile.Configured; OpenCode = $profile.OpenCode } }
 }
+if ($ListTargetsJson) {
+    [ordered]@{ Profiles = @($targets | ForEach-Object { [ordered]@{ Label=$_.Label; Id=$_.Id; Distro=$_.Distro; Configured=[bool]$_.Configured; OpenCode=$_.OpenCode } }) } | ConvertTo-Json -Compress -Depth 4
+    exit 0
+}
+Write-Host ''
 $rows = @()
 $choiceNumber = 0
 if ($windowsAvailable) { $choiceNumber++; $windowsChoice = [string]$choiceNumber } else { $windowsChoice = '-' }
@@ -271,24 +291,32 @@ if ($targets.Count -eq 0) {
     Write-Host 'No OpenCode installation or configuration was found in Windows or the registered WSL distributions.' -ForegroundColor Yellow
     exit 0
 }
-while ($true) {
-    $targetChoice = Read-Host "Choose an environment [1-$($targets.Count)], or Q to cancel"
-    if ($targetChoice -match '^(?i:q)$') { Write-Host 'No changes made.'; exit 0 }
-    if ($targetChoice -match '^\d+$' -and [int]$targetChoice -ge 1 -and [int]$targetChoice -le $targets.Count) { break }
-    Write-Host 'Choose one of the numbered environments, or Q.' -ForegroundColor Yellow
+if ($Target) {
+    $selectedTarget = $targets | Where-Object { $_.Id -eq $Target -or $_.Label -eq $Target -or $_.Distro -eq $Target } | Select-Object -First 1
+    if (-not $selectedTarget) { throw "OpenCode profile '$Target' was not found." }
+} else {
+    while ($true) {
+        $targetChoice = Read-Host "Choose an environment [1-$($targets.Count)], or Q to cancel"
+        if ($targetChoice -match '^(?i:q)$') { Write-Host 'No changes made.'; exit 0 }
+        if ($targetChoice -match '^\d+$' -and [int]$targetChoice -ge 1 -and [int]$targetChoice -le $targets.Count) { break }
+        Write-Host 'Choose one of the numbered environments, or Q.' -ForegroundColor Yellow
+    }
+    $selectedTarget = $targets[[int]$targetChoice - 1]
 }
-$selectedTarget = $targets[[int]$targetChoice - 1]
 Write-Host ''
 Write-Host "Selected environment: $($selectedTarget.Label)" -ForegroundColor Cyan
 Write-Host ('llama.cpp connection: ' + $(if ($selectedTarget.Configured) { 'Configured' } else { 'Not configured' }))
 Write-Host ''
 Write-Host '  1. Configure or update llama.cpp model discovery'
 Write-Host '  2. Undo this app''s OpenCode changes in this environment'
-while ($true) {
-    $action = Read-Host 'Choose [1/2], or Q to go back'
-    if ($action -match '^(?i:q)$') { Write-Host 'No changes made.'; exit 0 }
-    if ($action -in @('1','2')) { break }
-    Write-Host 'Choose 1, 2, or Q.' -ForegroundColor Yellow
+if ($Action) { $action = if($Action -eq 'undo'){'2'}else{'1'} }
+else {
+    while ($true) {
+        $action = Read-Host 'Choose [1/2], or Q to go back'
+        if ($action -match '^(?i:q)$') { Write-Host 'No changes made.'; exit 0 }
+        if ($action -in @('1','2')) { break }
+        Write-Host 'Choose 1, 2, or Q.' -ForegroundColor Yellow
+    }
 }
 if ($action -eq '2') {
     $removed = $false
@@ -313,6 +341,7 @@ if ($action -eq '2') {
     exit 0
 }
 $health = $false
+Write-Host "Checking llama.cpp on Windows port $port..." -ForegroundColor Cyan
 try { $null = Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 3; $health = $true } catch { }
 if ($health) {
     $modelCount = 0
@@ -334,11 +363,16 @@ Write-Host '  1. Discover the model currently served by llama.cpp'
 Write-Host '  2. Discover all cached models using llama.cpp multi-model router mode'
 Write-Host '     Router mode loads at most one model at a time to limit memory use.' -ForegroundColor DarkGray
 Write-Host 'Tool use depends on the selected model following instructions and its llama.cpp chat template. Very small models may print fake tool commands instead of calling tools.' -ForegroundColor Yellow
-while ($true) {
-    $choice = Read-Host 'Choose [1/2], or Q to cancel'
-    if ($choice -match '^(?i:q)$') { Write-Host 'No changes made.'; exit 0 }
-    if ($choice -in @('1','2')) { break }
-    Write-Host 'Choose 1, 2, or Q.' -ForegroundColor Yellow
+if ($Action -eq 'configure') {
+    if (-not $DiscoveryMode) { throw 'Choose a model discovery mode.' }
+    $choice = if($DiscoveryMode -eq 'router'){'2'}else{'1'}
+} else {
+    while ($true) {
+        $choice = Read-Host 'Choose [1/2], or Q to cancel'
+        if ($choice -match '^(?i:q)$') { Write-Host 'No changes made.'; exit 0 }
+        if ($choice -in @('1','2')) { break }
+        Write-Host 'Choose 1, 2, or Q.' -ForegroundColor Yellow
+    }
 }
 $enableRouter = $choice -eq '2'
 $installWindows = $selectedTarget.Id -eq 'windows'
@@ -362,6 +396,8 @@ $state.ROUTER_MODE_APPLIED = if ($enableRouter) { 'true' } else { 'false' }
 if ($enableRouter) { $state.MODELS_MAX_TOUCHED = 'true'; $state.MODELS_MAX_APPLIED = '1' }
 $windowsURL = "http://127.0.0.1:$port"
 foreach ($profile in $installWslProfiles) {
+    Write-Host "Checking the network route from WSL '$($profile.Distro)' to llama.cpp..." -ForegroundColor Cyan
+    $networkMode = Invoke-Wsl 'wslinfo --networking-mode 2>/dev/null || true' $profile.Distro
     $candidates = @("http://localhost:$port")
     $hostAddresses = Invoke-Wsl 'printf "%s\n" "$(ip route show | awk ''/default/ {print $3; exit}'')" "$(awk ''$1 == "nameserver" {print $2; exit}'' /etc/resolv.conf 2>/dev/null)"' $profile.Distro
     foreach ($address in ([string]$hostAddresses.Output -split "`r?`n")) {
@@ -372,15 +408,23 @@ foreach ($profile in $installWslProfiles) {
         }
     }
     $wslURL = $null
+    $wslVerified = $false
     foreach ($candidate in $candidates) {
-        $probe = Invoke-Wsl "curl -sS -o /dev/null --max-time 3 '$candidate/health'" $profile.Distro
-        if ($probe.ExitCode -eq 0) { $wslURL = $candidate; break }
+        Write-Host "Testing $candidate" -ForegroundColor Gray
+        $probe = Invoke-Wsl "curl -fsS -o /dev/null --max-time 3 '$candidate/health'" $profile.Distro
+        if ($probe.ExitCode -eq 0) { $wslURL = $candidate; $wslVerified = $true; break }
     }
     if (-not $wslURL) {
-        $tested = $candidates -join ', '
-        throw "OpenCode in WSL distribution '$($profile.Distro)' cannot reach llama.cpp on port $port. Tested: $tested. Start the llama.cpp service, confirm it is healthy on Windows at http://localhost:$port, and check Docker Desktop WSL integration or WSL networking, then configure OpenCode again. No WSL plugin settings were written."
+        if ($health) {
+            $tested = $candidates -join ', '
+            throw "llama.cpp is healthy on Windows, but WSL '$($profile.Distro)' cannot reach it yet. Tested: $tested. Check Docker Desktop WSL integration or WSL networking, then retry. No WSL plugin settings were written."
+        }
+        if ($networkMode.Output.Trim() -match '^(?i:mirrored)$') { $wslURL = $candidates[0] }
+        else { $wslURL = $candidates | Where-Object { $_ -notmatch '://localhost:' } | Select-Object -First 1 }
+        if (-not $wslURL) { $wslURL = $candidates[0] }
     }
-    Write-Host "WSL: $($profile.Distro) will connect to $wslURL (verified reachable)." -ForegroundColor Green
+    if ($wslVerified) { Write-Host "WSL: $($profile.Distro) will connect to $wslURL (verified reachable)." -ForegroundColor Green }
+    else { Write-Host "WSL: $($profile.Distro) will use $wslURL; connect to llama.cpp after the service is started." -ForegroundColor Yellow }
     $profile | Add-Member -NotePropertyName BaseURL -NotePropertyValue $wslURL
 }
 if ($installWindows) {
@@ -391,6 +435,7 @@ if ($installWindows) {
     if ($enableRouter -and (Get-EnvValue 'LLAMA_MODELS_MAX' '') -ne '1') { Set-EnvValue 'LLAMA_MODELS_MAX' '1' }
 }
 foreach ($profile in $installWslProfiles) {
+    Write-Host "Installing the OpenCode model discovery files in '$($profile.Distro)'..." -ForegroundColor Cyan
     Install-WslPlugin $profile.BaseURL $context $enableRouter $profile.Distro
     Add-SetupTarget $state $profile.Id
     Write-SetupState $state

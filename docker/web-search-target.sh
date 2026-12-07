@@ -77,7 +77,8 @@ configure_search() {
   if [[ -f "$state_file" ]]; then
     if check_managed_config; then
       if ! set_legacy_protocol; then
-        echo 'Warning: could not apply the MCP compatibility protocol; the MCP server may not connect until it is refreshed.' >&2
+        echo 'Could not apply the MCP compatibility protocol. No success was reported; review the OpenCode config and retry setup.' >&2
+        return 1
       fi
       for f in opencode.json opencode.jsonc; do
         if [[ -n "$(state_value "AFTER_${f}")" && -f "$config_root/$f" ]]; then state_set "AFTER_${f}" "$(file_hash "$config_root/$f")"; fi

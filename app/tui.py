@@ -132,6 +132,7 @@ class ManagerTui(App[int]):
         color: #e6edf3;
         text-style: bold;
     }
+    .chat-url { height: auto; color: #58a6ff; }
     #section-grid {
         grid-size: 2;
         grid-rows: auto;
@@ -295,6 +296,7 @@ class ManagerTui(App[int]):
                         with Vertical(classes="status-card"):
                             yield Static("SERVICE", classes="card-label")
                             yield Static("Checking status...", id="service-value", classes="card-value")
+                            yield Static("Chat UI available when running", id="chat-url", classes="chat-url")
                         with Vertical(classes="status-card"):
                             yield Static("BACKEND", classes="card-label")
                             yield Static("Checking installation...", id="backend-value", classes="card-value")
@@ -490,6 +492,7 @@ class ManagerTui(App[int]):
             return
         container = self.manager.inspect()
         state = (container or {}).get("State", {})
+        chat_url = "Chat UI available when running"
         if not container:
             service = "Not installed" if not self.manager.installed_images() else "Stopped"
         else:
@@ -501,6 +504,7 @@ class ManagerTui(App[int]):
             port = self.manager.container_port(container)
             if port and state.get("Running"):
                 service += f" · port {port}"
+                chat_url = f"http://localhost:{port}/"
         images = self.manager.installed_images()
         if container or images:
             profile, mode = self.manager.selected_backend(container)
@@ -514,15 +518,15 @@ class ManagerTui(App[int]):
         else:
             backend = "Not installed"
         docker = "Ready · Compose v2"
-        self._publish_status(service, backend, docker, gpu)
+        self._publish_status(service, backend, docker, gpu, chat_url)
 
-    def _publish_status(self, service: str, backend: str, docker: str, gpu: str) -> None:
+    def _publish_status(self, service: str, backend: str, docker: str, gpu: str, chat_url: str = "Chat UI available when running") -> None:
         try:
-            self.call_from_thread(self._set_status, service, backend, docker, gpu)
+            self.call_from_thread(self._set_status, service, backend, docker, gpu, chat_url)
         except RuntimeError:
             pass
 
-    def _set_status(self, service: str, backend: str, docker: str, gpu: str) -> None:
+    def _set_status(self, service: str, backend: str, docker: str, gpu: str, chat_url: str = "Chat UI available when running") -> None:
         self._service_label = service
         self._backend_label = backend
         self._docker_label = docker
@@ -540,10 +544,13 @@ class ManagerTui(App[int]):
             elif "running" in service.lower():
                 details_button.variant = "primary"
         service_widget = self._dashboard_query_one("#service-value", Static)
+        chat_url_widget = self._dashboard_query_one("#chat-url", Static)
         backend_widget = self._dashboard_query_one("#backend-value", Static)
         docker_widget = self._dashboard_query_one("#docker-value", Static)
         gpu_widget = self._dashboard_query_one("#gpu-value", Static)
         service_widget.update(service)
+        chat_url_widget.update(f"[link={chat_url}]{chat_url}[/link]" if chat_url.startswith("http") else chat_url)
+        chat_url_widget.styles.color = "#58a6ff" if chat_url.startswith("http") else "#8b949e"
         service_lower = service.lower()
         if "failed" in service_lower or "health issue" in service_lower:
             service_widget.styles.color = "#e05c4f"
@@ -1052,9 +1059,7 @@ class ManagerTui(App[int]):
     def _run_flow(self, action: str, callback: Any) -> None:
         if action == "opencode":
             self._busy = True
-            helper = Path(__file__).resolve().parent.parent / "docker" / ("opencode-configure.ps1" if self.manager.windows else "opencode-configure.sh")
-            command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper)] if self.manager.windows else ["bash", str(helper)]
-            self.push_screen(InteractiveProcessScreen(self, "OpenCode setup", command), self._flow_screen_closed)
+            self.push_screen(OpenCodeSetupScreen(self), self._flow_screen_closed)
             return
         self._busy = True
         self.push_screen(TuiActionScreen(self, action, callback), self._flow_screen_closed)
@@ -1218,6 +1223,212 @@ class TuiActionScreen(Screen[bool]):
             self.dismiss(True)
         elif event.button.id == "task-cancel":
             self.action_cancel_operation()
+
+
+class OpenCodeSetupScreen(Screen[None]):
+    """Choose an OpenCode profile and discovery mode without a terminal wizard."""
+
+    BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back")]
+    CSS = """
+    #opencode-setup-page { height: 1fr; padding: 1 3; }
+    #opencode-setup-card { height: auto; border: round #30363d; background: #161b22; padding: 1 2; }
+    #opencode-setup-title { color: #f0f6fc; text-style: bold; }
+    #opencode-setup-note { height: auto; color: #a8b2c0; padding: 0 0 1 0; }
+    #opencode-profile, #opencode-discovery { width: 1fr; margin-bottom: 1; }
+    #opencode-setup-actions { height: auto; margin-top: 1; }
+    #opencode-setup-actions Button { width: auto; min-width: 16; height: 3; padding: 0 2; margin-right: 1; }
+    """
+
+    def __init__(self, manager_app: ManagerTui) -> None:
+        super().__init__()
+        self.manager_app = manager_app
+        self.profiles: list[dict[str, Any]] = []
+        self.loading = True
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=False)
+        with Vertical(id="opencode-setup-page"):
+            with Vertical(id="opencode-setup-card"):
+                yield Static("Connect llama.cpp models to OpenCode", id="opencode-setup-title")
+                yield Static("Checking Windows and WSL OpenCode profiles…", id="opencode-setup-note")
+                yield LoadingIndicator(id="opencode-profile-spinner")
+                yield Select([], prompt="Choose an OpenCode profile", id="opencode-profile", disabled=True)
+                yield Select([("Current model · simplest setup", "current"), ("All cached models · router mode", "router")], value="current", id="opencode-discovery", disabled=True)
+                with Horizontal(id="opencode-setup-actions"):
+                    yield Button("Configure or update", id="opencode-configure", variant="primary", disabled=True)
+                    yield Button("Undo setup", id="opencode-undo", disabled=True)
+                    yield Button("Back", id="opencode-back")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.load_profiles()
+
+    @work(thread=True, exclusive=True)
+    def load_profiles(self) -> None:
+        helper = Path(__file__).resolve().parent.parent / "docker" / ("opencode-configure.ps1" if self.manager_app.manager.windows else "opencode-configure.sh")
+        command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper), "-ListTargetsJson"] if self.manager_app.manager.windows else ["bash", str(helper), "--list-targets-json"]
+        try:
+            result = subprocess.run(command, cwd=helper.parent.parent, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False)
+            if result.returncode:
+                raise RuntimeError(result.stderr.strip() or result.stdout.strip() or f"Profile scan exited with code {result.returncode}.")
+            payload = json.loads(result.stdout)
+            profiles = payload.get("Profiles", [])
+            if isinstance(profiles, dict):
+                profiles = [profiles]
+            self.app.call_from_thread(self._apply_profiles, profiles)
+        except Exception as exc:
+            self.app.call_from_thread(self._show_profile_error, str(exc))
+
+    def _apply_profiles(self, profiles: list[dict[str, Any]]) -> None:
+        self.loading = False
+        self.profiles = profiles
+        spinner = self.query_one("#opencode-profile-spinner", LoadingIndicator)
+        spinner.display = False
+        select = self.query_one("#opencode-profile", Select)
+        choices = [(str(profile.get("Label", "OpenCode profile")), str(profile.get("Id", profile.get("Label", "")))) for profile in profiles]
+        select.set_options(choices)
+        select.disabled = not choices
+        if choices:
+            select.value = choices[0][1]
+            select.focus()
+            self.query_one("#opencode-discovery", Select).disabled = False
+            self.query_one("#opencode-setup-note", Static).update("Choose where OpenCode runs, then select the model discovery mode. If llama.cpp is not started yet, setup still saves the connection and checks again later.")
+        else:
+            self.query_one("#opencode-setup-note", Static).update("No OpenCode profile was detected. Install OpenCode in Windows or WSL, then return here.")
+        self._update_actions()
+
+    def _show_profile_error(self, message: str) -> None:
+        self.loading = False
+        self.query_one("#opencode-profile-spinner", LoadingIndicator).display = False
+        self.query_one("#opencode-setup-note", Static).update("Could not read OpenCode profiles: " + " ".join(message.split())[:300])
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id in ("opencode-profile", "opencode-discovery"):
+            self._update_actions()
+
+    def _update_actions(self) -> None:
+        target = str(self.query_one("#opencode-profile", Select).value)
+        profile = next((item for item in self.profiles if str(item.get("Id", item.get("Label", ""))) == target), None)
+        self.query_one("#opencode-configure", Button).disabled = self.loading or not profile or profile.get("OpenCode") != "CLI available"
+        self.query_one("#opencode-undo", Button).disabled = self.loading or not profile or not bool(profile.get("Configured"))
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        action = event.button.id
+        if action in ("opencode-back",):
+            self.app.pop_screen()
+            return
+        if action not in ("opencode-configure", "opencode-undo"):
+            return
+        target = str(self.query_one("#opencode-profile", Select).value)
+        mode = str(self.query_one("#opencode-discovery", Select).value)
+        task_action = "configure" if action == "opencode-configure" else "undo"
+        self.push_screen(OpenCodeSetupTaskScreen(self.manager_app, task_action, target, mode), self._task_closed)
+
+    def _task_closed(self, success: bool | None) -> None:
+        self.query_one("#opencode-setup-note", Static).update("Setup completed. Restart OpenCode to load the model discovery plugin." if success else "Setup needs attention. Review the activity output, then retry after fixing the reported issue." if success is False else "No changes made.")
+        self.load_profiles()
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
+class OpenCodeSetupTaskScreen(Screen[bool]):
+    BINDINGS = [Binding("escape", "back", "Back", show=False), Binding("q", "back", "Back", show=False)]
+    CSS = """
+    #opencode-task-page { height: 1fr; padding: 1 3; }
+    #opencode-task-card { height: 1fr; border: round #30363d; background: #161b22; padding: 1 2; }
+    #opencode-task-title { color: #f0f6fc; text-style: bold; }
+    #opencode-task-state { height: auto; color: #a8b2c0; padding: 0 0 1 0; }
+    #opencode-task-result { display: none; height: auto; border: round #238636; background: #0d1b11; color: #3fb950; padding: 1; margin: 0 0 1 0; }
+    #opencode-task-log { height: 1fr; min-height: 7; border: round #30363d; background: #0d1117; }
+    #opencode-task-actions { height: auto; margin-top: 1; }
+    #opencode-task-actions Button { width: auto; min-width: 18; height: 3; padding: 0 2; }
+    """
+
+    def __init__(self, manager_app: ManagerTui, action: str, target: str, mode: str) -> None:
+        super().__init__()
+        self.manager_app = manager_app
+        self.action_name = action
+        self.target = target
+        self.mode = mode
+        self.finished = False
+        self.exit_code = 1
+        self.output_lines: list[str] = []
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=False)
+        with Vertical(id="opencode-task-page"):
+            with Vertical(id="opencode-task-card"):
+                yield Static("Configuring llama.cpp model discovery", id="opencode-task-title")
+                yield Static("Checking the service, WSL connection, and OpenCode profile…", id="opencode-task-state")
+                yield LoadingIndicator(id="opencode-task-spinner")
+                yield Static("", id="opencode-task-result")
+                yield RichLog(id="opencode-task-log", markup=False, wrap=True, highlight=False)
+                with Horizontal(id="opencode-task-actions"):
+                    yield Button("Back to OpenCode setup", id="opencode-task-back", disabled=True)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.run_worker(self._execute, thread=True, exclusive=True)
+
+    def _write(self, line: str) -> None:
+        if self.is_mounted and line:
+            self.output_lines.append(line)
+            self.query_one("#opencode-task-log", RichLog).write(line)
+
+    def _execute(self) -> None:
+        helper = Path(__file__).resolve().parent.parent / "docker" / ("opencode-configure.ps1" if self.manager_app.manager.windows else "opencode-configure.sh")
+        if self.manager_app.manager.windows:
+            command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper), "-Action", self.action_name, "-Target", self.target]
+            if self.action_name == "configure":
+                command += ["-DiscoveryMode", self.mode]
+        else:
+            command = ["bash", str(helper), "--action", self.action_name]
+            if self.action_name == "configure":
+                command += ["--mode", self.mode]
+        try:
+            process = subprocess.Popen(command, cwd=helper.parent.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
+            assert process.stdout is not None
+            for line in process.stdout:
+                self.app.call_from_thread(self._write, line.rstrip())
+            self.exit_code = process.wait()
+        except OSError as exc:
+            self.exit_code = 127
+            self.app.call_from_thread(self._write, f"Could not start OpenCode setup: {exc}")
+        self.app.call_from_thread(self._finish)
+
+    def _finish(self) -> None:
+        self.finished = True
+        self.query_one("#opencode-task-spinner", LoadingIndicator).display = False
+        state = self.query_one("#opencode-task-state", Static)
+        result = self.query_one("#opencode-task-result", Static)
+        result.styles.display = "block"
+        if self.exit_code == 0:
+            state.update("✓  FINISHED SUCCESSFULLY")
+            state.styles.color = "#3fb950"
+            detail = "Model discovery is installed. Restart OpenCode, then run /models to choose a llama.cpp model."
+            if self.action_name == "undo":
+                detail = "The app-managed model discovery files were removed. Restart OpenCode to apply the change."
+            elif self.mode == "router":
+                detail = "Model discovery is installed. Restart llama.cpp if the setup changed router mode, then restart OpenCode and run /models."
+            result.update("✓  " + detail)
+        else:
+            state.update("✕  SETUP NEEDS ATTENTION")
+            state.styles.color = "#f85149"
+            result.styles.border = ("round", "#da3633")
+            result.styles.background = "#211516"
+            result.styles.color = "#ff7b72"
+            result.update(f"Model discovery setup did not finish (exit code {self.exit_code}). Review the streamed output above and retry after correcting the reported issue.")
+        self.query_one("#opencode-task-back", Button).disabled = False
+        self.query_one("#opencode-task-back", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "opencode-task-back" and self.finished:
+            self.dismiss(self.exit_code == 0)
+
+    def action_back(self) -> None:
+        if self.finished:
+            self.dismiss(self.exit_code == 0)
 
 
 class InteractiveProcessScreen(Screen[bool]):
@@ -1568,10 +1779,22 @@ class _RagUiReporter:
         return default
 
     def run(self, args: list[str], *, capture: bool = False, quiet: bool = False, timeout: int | None = None):
-        result = self.screen.manager_app.manager.run(args, capture=True, quiet=quiet, timeout=timeout)
-        if result.stdout and not quiet:
-            self.say(result.stdout.rstrip())
-        return result
+        manager = self.screen.manager_app.manager
+        if capture or quiet or timeout is not None:
+            result = manager.run(args, capture=True, quiet=quiet, timeout=timeout)
+            if result.stdout and not quiet and not capture:
+                self.say(result.stdout.rstrip())
+            return result
+        try:
+            process = subprocess.Popen(args, cwd=Path(__file__).resolve().parent.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
+            output: list[str] = []
+            assert process.stdout is not None
+            for line in process.stdout:
+                output.append(line)
+                self.say(line.rstrip())
+            return subprocess.CompletedProcess(args, process.wait(), "".join(output), "")
+        except OSError as exc:
+            return subprocess.CompletedProcess(args, 127, str(exc), "")
 
 
 class RagScreen(Screen[None]):
@@ -1587,7 +1810,7 @@ class RagScreen(Screen[None]):
     .rag-card Button { height: 2; padding: 0 2; margin: 0 1 1 0; }
     .rag-actions { height: auto; }
     .rag-actions Button { width: auto; min-width: 13; margin: 0 1 0 0; }
-    #rag-log { height: 4; min-height: 3; border: round #30363d; background: #0d1117; margin: 0; }
+    #rag-log { height: 1fr; min-height: 5; border: round #30363d; background: #0d1117; margin: 0; }
     #rag-actions { grid-size: 3; grid-gutter: 0 1; height: auto; margin: 0 0 1 0; }
     #rag-actions Button { width: 1fr; height: 2; margin: 0 1 0 0; padding: 0 2; }
     .rag-actions Button { height: 2; padding: 0 2; margin: 0 1 1 0; }
@@ -1707,6 +1930,7 @@ class RagScreen(Screen[None]):
         if self.busy:
             return
         self.busy = True
+        self.query_one("#rag-tabs", TabbedContent).display = False
         self._refresh_state()
         self._append_log(f"\n{label}…")
         self.run_worker(lambda: self._execute_task(label, operation), thread=True, exclusive=True)
@@ -1724,6 +1948,7 @@ class RagScreen(Screen[None]):
 
     def _task_finished(self, label: str, message: str) -> None:
         self.busy = False
+        self.query_one("#rag-tabs", TabbedContent).display = True
         self._append_log(f"{label}: {message}")
         self._refresh_state()
         self._refresh_backups()
@@ -2239,10 +2464,8 @@ class ConnectionDetailsScreen(Screen[None]):
                 status = status.replace("RUNNING and healthy", "Running and healthy").replace("RUNNING (health check failed)", "Running with a health issue").replace("RUNNING", "Running").replace("STOPPED", "Stopped").replace("NOT STARTED", "Not started").replace("FAILED", "Failed")
                 color = "#3fb950" if state.get("Running") and (state.get("Health") or {}).get("Status") in ("healthy", "not available") else "#d29922"
                 port = manager.container_port(container)
-                image = (container.get("Config") or {}).get("Image", "unknown")
-                lines.append(f"Container image: {image}")
                 if state.get("Running") and port:
-                    lines.extend((f"Service address: http://localhost:{port}", f"OpenAI-compatible API: http://localhost:{port}/v1", f"Available models: http://localhost:{port}/v1/models", "Windows clients can use localhost. WSL clients using NAT may need the Windows host IP; mirrored networking can use localhost."))
+                    lines.extend((f"Chat interface: http://localhost:{port}/", f"Service address: http://localhost:{port}", f"OpenAI-compatible API: http://localhost:{port}/v1", f"Available models: http://localhost:{port}/v1/models", "Windows clients can use localhost. WSL clients using NAT may need the Windows host IP; mirrored networking can use localhost."))
                 elif state.get("Running"):
                     lines.extend(("No host port is published for container port 8080.", "Restart the service from the dashboard to publish an address."))
                 else:
@@ -2250,7 +2473,6 @@ class ConnectionDetailsScreen(Screen[None]):
                     lines.extend((f"Address when started: http://localhost:{port}", f"API when started: http://localhost:{port}/v1", "Choose Start service on the dashboard to launch it."))
                     if state.get("ExitCode") not in (None, 0) or (state.get("Status") or "").lower() == "dead":
                         logs = manager.docker("logs", "--tail=30", "llama-cpp", quiet=True).stdout.strip()
-                lines.append(f"Installed image: {image}")
         info = "\n".join(escape(line) for line in lines)
         try:
             self.app.call_from_thread(self._apply_details, status, color, info, logs)
@@ -2869,51 +3091,120 @@ class WebSearchScreen(Screen[None]):
         if confirmed:
             self.run_action("remove", "")
 
-    @work(thread=True, exclusive=True)
     def run_action(self, action: str, target: str) -> None:
+        if self._busy:
+            return
         self._busy = True
-        self._post(self._set_busy, True)
-        self._post(self._log, f"{action.title()} started")
-        if self.manager.windows:
-            command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(self.manager_root / "docker" / "web-search.ps1"), "-Action", action]
-            if target:
-                command += ["-Target", target]
+        self.push_screen(WebSearchActionScreen(self, action, target), self._action_screen_closed)
+
+    def _action_screen_closed(self, _result: bool | None) -> None:
+        self._busy = False
+        self.refresh_data()
+
+
+class WebSearchActionScreen(Screen[bool]):
+    """Show installation output and the final result in a readable task view."""
+
+    BINDINGS = [Binding("escape", "back", "Back", show=False), Binding("q", "back", "Back", show=False)]
+    CSS = """
+    #web-task-page { height: 1fr; padding: 1 3; }
+    #web-task-card { height: 1fr; border: round #30363d; background: #161b22; padding: 1 2; }
+    #web-task-title { height: auto; color: #f0f6fc; text-style: bold; }
+    #web-task-note { height: auto; color: #a8b2c0; padding: 0 0 1 0; }
+    #web-task-state { height: auto; color: #a8b2c0; text-style: bold; padding: 0 0 1 0; }
+    #web-task-result { display: none; height: auto; border: round #238636; background: #0d1b11; color: #3fb950; padding: 1; margin: 0 0 1 0; }
+    #web-task-log { height: 1fr; min-height: 6; border: round #30363d; background: #0d1117; }
+    #web-task-actions { height: auto; margin-top: 1; }
+    #web-task-actions Button { width: auto; min-width: 18; height: 3; padding: 0 2; }
+    """
+
+    def __init__(self, parent: WebSearchScreen, action: str, target: str) -> None:
+        super().__init__()
+        self.parent_screen = parent
+        self.action_name = action
+        self.target = target
+        self.finished = False
+        self.exit_code = 1
+        self.output_lines: list[str] = []
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=False)
+        with Vertical(id="web-task-page"):
+            with Vertical(id="web-task-card"):
+                yield Static("Preparing Web Search setup", id="web-task-title")
+                yield Static("Docker, SearXNG, and OpenCode setup output will appear here as it happens.", id="web-task-note")
+                yield Static("Starting…", id="web-task-state")
+                yield LoadingIndicator(id="web-task-spinner")
+                yield Static("", id="web-task-result")
+                yield RichLog(id="web-task-log", markup=False, wrap=True, highlight=False)
+                with Horizontal(id="web-task-actions"):
+                    yield Button("Back to Web Search", id="web-task-back", disabled=True)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        action_labels = {"configure": "Installing and configuring Web Search", "start": "Starting SearXNG", "stop": "Stopping SearXNG", "remove": "Removing SearXNG", "undo": "Removing OpenCode Web Search setup"}
+        self.query_one("#web-task-title", Static).update(action_labels.get(self.action_name, self.action_name.title()))
+        self.run_worker(self._execute, thread=True, exclusive=True)
+
+    def _write(self, line: str) -> None:
+        if not self.is_mounted or not line:
+            return
+        self.output_lines.append(line)
+        self.query_one("#web-task-log", RichLog).write(line)
+
+    def _execute(self) -> None:
+        if self.parent_screen.manager.windows:
+            command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(self.parent_screen.manager_root / "docker" / "web-search.ps1"), "-Action", self.action_name]
+            if self.target:
+                command += ["-Target", self.target]
         else:
-            command = ["bash", str(self.manager_root / "docker" / "web-search.sh"), "--action", action]
+            command = ["bash", str(self.parent_screen.manager_root / "docker" / "web-search.sh"), "--action", self.action_name]
         try:
-            process = subprocess.Popen(command, cwd=self.manager_root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
+            process = subprocess.Popen(command, cwd=self.parent_screen.manager_root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
             assert process.stdout is not None
             for line in process.stdout:
-                self._post(self._log, line.rstrip())
+                self.app.call_from_thread(self._write, line.rstrip())
             code = process.wait()
-            self._post(self._action_complete, action, code)
+            self.exit_code = code
         except OSError as exc:
-            self._post(self._log, f"Could not start setup: {exc}")
-            self._post(self._set_busy, False)
-        finally:
-            self._busy = False
+            self.exit_code = 127
+            self.app.call_from_thread(self._write, f"Could not start setup: {exc}")
+        self.app.call_from_thread(self._finish)
 
-    def _set_busy(self, busy: bool) -> None:
-        for button in self.query(Button):
-            button.disabled = busy
-        self.query_one("#profile-select", Select).disabled = busy or not self.profiles
-        if not busy:
-            self._set_profile_actions(self.profiles.get(str(self.query_one("#profile-select", Select).value)))
-            self._set_service_actions()
-
-    def _log(self, line: str) -> None:
-        if line:
-            log = self.query_one("#web-log", RichLog)
-            log.styles.display = "block"
-            log.write(line)
-
-    def _action_complete(self, action: str, code: int) -> None:
-        self._set_busy(False)
-        if code == 0:
-            self.notify("Finished", title=action.replace("-", " ").title(), severity="information")
+    def _finish(self) -> None:
+        self.finished = True
+        self.query_one("#web-task-spinner", LoadingIndicator).display = False
+        state = self.query_one("#web-task-state", Static)
+        result = self.query_one("#web-task-result", Static)
+        result.styles.display = "block"
+        if self.exit_code == 0:
+            state.update("✓  FINISHED SUCCESSFULLY")
+            state.styles.color = "#3fb950"
+            result.styles.border = ("round", "#238636")
+            result.styles.background = "#0d1b11"
+            result.styles.color = "#3fb950"
+            heading = {"configure": "Web Search is installed and configured.", "start": "SearXNG is running and ready.", "stop": "SearXNG stopped. Its data is preserved.", "remove": "The SearXNG container was removed. Its data is preserved.", "undo": "Web Search was removed from the selected OpenCode profile."}.get(self.action_name, "The action completed successfully.")
+            url_match = next((re.search(r"SearXNG is ready at (https?://\S+)", line) for line in reversed(self.output_lines) if "SearXNG is ready at " in line), None)
+            url = url_match.group(1).rstrip(".,") if url_match else ""
+            next_step = "Restart OpenCode to load its updated settings." if self.action_name == "configure" else "Choose Configure or repair to connect an OpenCode profile." if self.action_name == "start" else ""
+            result.update("✓  " + heading + (f"\nSearch page: {url}" if url else "") + (f"\n{next_step}" if next_step else ""))
         else:
-            self.notify("Review the activity panel for details.", title="Action needs attention", severity="error", timeout=8)
-        self.refresh_data()
+            state.update("✕  SETUP NEEDS ATTENTION")
+            state.styles.color = "#f85149"
+            result.styles.border = ("round", "#da3633")
+            result.styles.background = "#211516"
+            result.styles.color = "#ff7b72"
+            result.update(f"Web Search did not finish successfully (exit code {self.exit_code}). Review the streamed output above, correct the reported issue, then retry.")
+        self.query_one("#web-task-back", Button).disabled = False
+        self.query_one("#web-task-back", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "web-task-back" and self.finished:
+            self.dismiss(self.exit_code == 0)
+
+    def action_back(self) -> None:
+        if self.finished:
+            self.dismiss(self.exit_code == 0)
 
     def action_back(self) -> None:
         if not self._busy:

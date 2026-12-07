@@ -56,9 +56,9 @@ function Invoke-WslTarget([string]$Action, [string]$Distro) {
     $patcher = [System.IO.File]::ReadAllText((Join-Path $root 'docker/set-opencode-mcp-protocol.py'))
     $patcher64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($patcher))
     $command = "printf %s $script64 | base64 -d | bash -s -- $Action $patcher64"
-    $result = Invoke-Wsl $command $Distro
-    if ($result.ExitCode -ne 0) { throw "Web search setup failed in WSL '$Distro'. $($result.Output)" }
-    Write-Host $result.Output
+    Write-Host "Updating web search in WSL profile '$Distro'..." -ForegroundColor Cyan
+    Invoke-WslStream $command $Distro
+    if ($script:wslStreamExitCode -ne 0) { throw "Web search setup failed in WSL '$Distro' with exit code $($script:wslStreamExitCode). Review the streamed output above." }
 }
 function Get-Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 function Invoke-NativeCapture([string]$Executable, [string[]]$Arguments) {
@@ -67,6 +67,20 @@ function Invoke-NativeCapture([string]$Executable, [string[]]$Arguments) {
     catch { $output = @($_.Exception.Message); $code = 1 }
     finally { $ErrorActionPreference = $previous }
     return [pscustomobject]@{ Output = ($output -join [Environment]::NewLine); ExitCode = $code }
+}
+function Invoke-NativeStream([string]$Executable, [string[]]$Arguments) {
+    $previous = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { & $Executable @Arguments; $script:nativeStreamExitCode = $LASTEXITCODE }
+    catch { Write-Host $_.Exception.Message -ForegroundColor Red; $script:nativeStreamExitCode = 1 }
+    finally { $ErrorActionPreference = $previous }
+}
+function Invoke-WslStream([string]$Command, [string]$Distro) {
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Command))
+    $wrapper = "printf %s $encoded | base64 -d | sh"
+    $previous = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { & $script:wslCommand.Source --distribution $Distro --exec bash -lc $wrapper 2>&1; $script:wslStreamExitCode = $LASTEXITCODE }
+    catch { Write-Host $_.Exception.Message -ForegroundColor Red; $script:wslStreamExitCode = 1 }
+    finally { $ErrorActionPreference = $previous }
 }
 function Ensure-SearxngConfig {
     $settingsDir = Join-Path $root '.data/searxng/config'; $dataDir = Join-Path $root '.data/searxng/data'
@@ -94,9 +108,8 @@ function Start-Searxng {
         if ($created.ExitCode -ne 0) { Write-Host $created.Output -ForegroundColor Red; return $false }
     }
     Write-Host 'Starting the private SearXNG container...' -ForegroundColor Cyan
-    $result = Invoke-NativeCapture 'docker' @('compose','--project-name','llama-cpp-websearch','--env-file','.env','-f','docker/docker-compose.searxng.yml','up','-d')
-    if ($result.ExitCode -ne 0) { Write-Host $result.Output -ForegroundColor Red; return $false }
-    Write-Host $result.Output
+    Invoke-NativeStream 'docker' @('compose','--project-name','llama-cpp-websearch','--env-file','.env','-f','docker/docker-compose.searxng.yml','up','-d')
+    if ($script:nativeStreamExitCode -ne 0) { Write-Host 'Docker could not start the SearXNG container.' -ForegroundColor Red; return $false }
     $port = Get-EnvValue 'SEARXNG_PORT' '8888'
     for ($attempt=0; $attempt -lt 45; $attempt++) {
         try {
@@ -199,6 +212,7 @@ function Undo-WindowsTarget {
 }
 
 if (-not (Test-Path -LiteralPath $envPath)) { Copy-Item (Join-Path $root '.env.example') $envPath }
+if ($Action) { Write-Host 'Checking Docker and OpenCode profiles before setup...' -ForegroundColor Cyan }
 $targets = @(Get-ProfileTargets)
 $serviceProbe = Invoke-NativeCapture 'docker' @('inspect','--format={{.State.Status}}','llama-cpp-searxng')
 $serviceState = $serviceProbe.Output.Trim()
@@ -220,9 +234,9 @@ if ($Action) {
                 if ($selectedTarget.OpenCode -ne 'CLI available') { throw "OpenCode CLI is unavailable in $($selectedTarget.Label)." }
                 if ($selectedTarget.Docker -ne 'Available') { throw "Docker is unavailable in $($selectedTarget.Label). Enable Docker Desktop WSL Integration for this distro, then verify 'docker info'." }
                 if (-not (Start-Searxng)) { throw 'SearXNG did not become ready. Review the service output above.' }
-                $pull = Invoke-NativeCapture 'docker' @('pull',$mcpImage)
-                if ($pull.ExitCode -ne 0) { throw $pull.Output }
-                Write-Host $pull.Output
+                Write-Host "Downloading the OpenCode search connector image ($mcpImage)..." -ForegroundColor Cyan
+                Invoke-NativeStream 'docker' @('pull',$mcpImage)
+                if ($script:nativeStreamExitCode -ne 0) { throw 'Docker could not download the OpenCode search connector image.' }
                 if ($selectedTarget.Distro) { Invoke-WslTarget 'configure' $selectedTarget.Distro } else { Configure-WindowsTarget }
             } elseif ($selectedTarget.Distro) { Invoke-WslTarget 'undo' $selectedTarget.Distro }
             else { Undo-WindowsTarget }
