@@ -277,7 +277,7 @@ class ManagerTui(App[int]):
         self._download_state_lock = threading.Lock()
         self.download_jobs: list[dict[str, Any]] = self._load_download_jobs()
         self._router_prepare_lock = threading.Lock()
-        self._pending_start = False
+        self._pending_start_model: str | None = None
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
@@ -498,9 +498,14 @@ class ManagerTui(App[int]):
                 service += f" · port {port}"
         images = self.manager.installed_images()
         if container or images:
-            profile, mode = self.manager.backend(container)
+            profile, mode = self.manager.selected_backend(container)
             image_mode = "Prebuilt" if mode == "prebuilt" else "Source build"
             backend = f"{profile.upper()} · {image_mode}"
+            running_image = ((container or {}).get("Config") or {}).get("Image", "")
+            selected_image = self.manager.image_for(profile, mode)
+            if container and running_image and running_image != selected_image:
+                running_profile, _ = self.manager.backend(container)
+                backend += f" · running {running_profile.upper()} until next start"
         else:
             backend = "Not installed"
         docker = "Ready · Compose v2"
@@ -617,24 +622,38 @@ class ManagerTui(App[int]):
         _, remove_models = choice
         self.push_screen(CleanupScreen(self, remove_models=remove_models))
 
-    def begin_model_download(self, model: str, *, replace_cache: bool = False, queued: bool = False) -> None:
+    def begin_model_download(self, model: str, *, replace_cache: bool = False, queued: bool = False, start_when_ready: bool = False) -> None:
         model = model.strip()
         if not re.fullmatch(r"[^/\s]+/[^/\s]+(?::[^/\s]+)?", model):
             self.notify("Enter a Hugging Face model as owner/repository or owner/repository:quantization.", title="Check the model name", severity="warning")
             return
         active = next((job for job in self.download_jobs if job["model"].lower() == model.lower() and job["state"] in ("Queued", "Preparing", "Downloading", "Pausing")), None)
         if active:
+            if start_when_ready:
+                self._pending_start_model = model
+                self.push_screen(ModelDownloadsScreen(self))
+                return
             self.notify(f"{model} is already {active['state'].lower()}. Open View downloads to follow it.", title="Download already exists", timeout=6)
             return
         info = self.manager.model_cache_info(model)
         if info["cached"]:
+            if start_when_ready:
+                self._pending_start_model = None
+                self.manager.set_env({"LLAMA_MODEL": model, "LLAMA_ROUTER_MODE": "false", "LLAMA_ARG_HF_FILE": ""})
+                self.push_screen(ModelDownloadsScreen(self))
+                self.call_after_refresh(lambda: self._run_flow("start", lambda: self.manager.start_service(force=True)))
+                return
             self.push_screen(CachedModelScreen(model, info), lambda choice: self._cached_model_decision(model, choice))
             return
         if info["repo_cached"]:
             self.notify(f"Another variant from this repository is cached ({self.manager.format_size(info['repo_size'])}). Those files will be kept.", title="Different variant found", timeout=8)
         if info.get("partial"):
             self.notify(f"Found partial model files ({self.manager.format_size(info['partial_size'])}). llama.cpp will try to resume them.", title="Partial download found", timeout=8)
-        self.push_screen(DownloadModeScreen(model), lambda mode: self._download_mode_decision(model, mode, replace_cache=replace_cache))
+        if start_when_ready:
+            self._pending_start_model = model
+            self._download_mode_decision(model, "queue" if self._active_downloads() else "parallel", replace_cache=replace_cache)
+        else:
+            self.push_screen(DownloadModeScreen(model), lambda mode: self._download_mode_decision(model, mode, replace_cache=replace_cache))
 
     def _cached_model_decision(self, model: str, choice: str | None) -> None:
         if choice == "use":
@@ -878,14 +897,20 @@ class ManagerTui(App[int]):
         total = int(job.get("total") or 0)
         self._set_job(job_id, state="Complete", done=max(total, int(job.get("done") or 0)), total=total, percent=100, message=f"Ready in models/downloaded ({size})")
 
-    def _after_model_download(self, _job_id: str) -> None:
+    def _after_model_download(self, job_id: str) -> None:
         self.refresh_status()
         self._advance_download_queue()
-        # If the user chose a model from the "Choose a model to start" screen,
-        # start the service once its download completes.
-        if self._pending_start:
-            self._pending_start = False
+        job = next((item for item in self.download_jobs if item.get("id") == job_id), None)
+        pending_model = self._pending_start_model
+        if not pending_model or not job or str(job.get("model", "")).lower() != pending_model.lower():
+            return
+        if job.get("state") == "Complete":
+            self._pending_start_model = None
+            self.manager.set_env({"LLAMA_MODEL": pending_model, "LLAMA_ROUTER_MODE": "false", "LLAMA_ARG_HF_FILE": ""})
             self._run_flow("start", lambda: self.manager.start_service(force=True))
+        elif job.get("state") in ("Failed", "Cancelled"):
+            self._pending_start_model = None
+            self.notify(f"The model download {str(job.get('state')).lower()}. Review its message and retry from Downloads.", title="Service was not started", severity="warning", timeout=8)
 
     def _ensure_router(self) -> bool:
         env = self.manager.env()
@@ -907,7 +932,7 @@ class ManagerTui(App[int]):
         # Router mode must not inherit a stale --hf-file override from a prior
         # single-model selection; it makes every download "succeed" with no bytes.
         self.manager.set_env({"LLAMA_ROUTER_MODE": "true", "LLAMA_MODELS_MAX": env.get("LLAMA_MODELS_MAX") or "1", "LLAMA_ARG_HF_FILE": ""})
-        profile, mode = self.manager.backend(container)
+        profile, mode = self.manager.selected_backend(container)
         if not self.manager.start_compose(profile, mode, build=False, quiet=True):
             return False
         deadline = time.monotonic() + 180
@@ -1092,10 +1117,30 @@ class TuiActionScreen(Screen[bool]):
                 self.app.call_from_thread(self._write, value)
 
         def run(args: list[str], *, capture: bool = False, quiet: bool = False, timeout: int | None = None):
-            result = original_run(args, capture=True, quiet=quiet, timeout=timeout)
-            if not capture and not quiet and result.stdout:
-                self.app.call_from_thread(self._write, result.stdout)
-            return result
+            if capture or quiet or timeout is not None:
+                result = original_run(args, capture=True, quiet=quiet, timeout=timeout)
+                if not capture and not quiet and result.stdout:
+                    self.app.call_from_thread(self._write, result.stdout)
+                return result
+            try:
+                process = subprocess.Popen(
+                    args,
+                    cwd=Path(__file__).resolve().parent.parent,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                )
+                output: list[str] = []
+                assert process.stdout is not None
+                for line in process.stdout:
+                    output.append(line)
+                    self.app.call_from_thread(self._write, line)
+                return subprocess.CompletedProcess(args, process.wait(), "".join(output), "")
+            except OSError as exc:
+                return subprocess.CompletedProcess(args, 127, str(exc), "")
 
         def ask(_prompt: str, default: str = "") -> str:
             # Interactive choices are handled by TUI pages before execution.
@@ -1476,6 +1521,7 @@ class InstallScreen(Screen[None]):
                     yield Static("Windows setup: NVIDIA driver on Windows + Docker Desktop WSL 2 engine. Kali/OpenCode needs no CUDA install; CUDA runtime is in the Docker image.", classes="settings-note")
                 else:
                     yield Static("Linux setup: NVIDIA driver on this host + NVIDIA Container Toolkit for Docker.", classes="settings-note")
+                yield Static("CPU and CUDA images can both stay installed. The latest choice is used on the next service start; you do not need to remove the other image.", classes="settings-note")
                 yield Static("IMAGE TYPE", classes="card-label")
                 yield Select([("Official prebuilt image · fastest setup", "prebuilt"), ("Build from source · customizable", "source")], value="prebuilt", id="install-mode")
                 with Horizontal(classes="settings-actions"):
@@ -1790,17 +1836,19 @@ class ModelDownloadScreen(Screen[None]):
     BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back")]
     CSS = """
     #model-page { height: 1fr; width: 100%; padding: 0 2; }
-    .model-card { height: 1fr; border: round #30363d; background: #161b22; padding: 0 1; }
+    .model-card { height: 1fr; border: round #30363d; background: #161b22; padding: 0 2; }
     .model-title { color: #ffffff; text-style: bold; }
-    .model-note { color: #8b949e; height: 1; }
+    .model-note { color: #8b949e; height: 1; margin-bottom: 1; }
     #model-input { width: 1fr; margin: 0; }
-    #model-list { width: 1fr; height: 5; margin: 0; border: tall #30363d; background: #0d1117; color: #e6edf3; }
+    #model-list { width: 1fr; height: 4; margin: 1 0; border: tall #30363d; background: #0d1117; color: #e6edf3; }
     #model-list:focus { border: tall #7aa2f7; }
-    #model-selection-note { color: #c9d1d9; height: 1; }
+    #model-selection-note { color: #c9d1d9; height: 1; margin-top: 1; }
     #opencode-model-tip { color: #d29922; height: 1; }
     .model-actions { height: auto; }
-    .model-actions Button { width: auto; min-width: 12; height: 1; padding: 0 1; margin: 0 1 0 0; }
-    #model-page-nav { height: 1; }
+    .model-actions { margin-top: 1; }
+    .model-actions Button { width: auto; min-width: 12; height: 2; padding: 0 2; margin: 0 1 0 0; }
+    #model-page-nav { height: 2; }
+    #model-page-nav Button { height: 2; padding: 0 1; }
     #model-page-state { width: 1fr; text-align: center; }
     """
 
@@ -1909,10 +1957,9 @@ class ModelDownloadScreen(Screen[None]):
                     self.app.pop_screen()
                     self.manager_app.call_after_refresh(lambda: self.manager_app._run_flow("start", lambda: self.manager_app.manager.start_service(force=True)))
                     return
-                # Not on disk: download first, then start the service when done.
-                self.manager_app._pending_start = True
-                self.manager_app.begin_model_download(choice)
                 self.app.pop_screen()
+                # Not on disk: close the chooser, then show the live download screen.
+                self.manager_app.begin_model_download(choice, start_when_ready=True)
                 return
             self.manager_app.begin_model_download(choice)
 
@@ -1930,7 +1977,8 @@ class ModelDownloadsScreen(Screen[None]):
     .download-title { color: #ffffff; text-style: bold; }
     .download-note { color: #a8b2c0; height: auto; }
     .download-label { color: #d3dae5; text-style: bold; height: auto; padding: 1 0 0 0; }
-    #download-list { height: 3; color: #e6edf3; }
+    #download-list { height: 1; color: #e6edf3; margin-bottom: 1; }
+    #download-progress { height: 2; color: #58a6ff; margin-bottom: 1; }
     #job-list { height: 5; margin: 0; }
     #job-page-nav { height: 1; }
     #job-page-state { width: 1fr; text-align: center; }
@@ -1956,6 +2004,7 @@ class ModelDownloadsScreen(Screen[None]):
             with TabbedContent(initial="download-list-tab", id="download-tabs"):
                 with TabPane("Manage", id="download-list-tab"):
                     yield Static("Loading download status…", id="download-list")
+                    yield Static("", id="download-progress")
                     yield SelectionList(*self._job_options(), id="job-list")
                     with Horizontal(id="job-page-nav"):
                         yield Button("Previous", id="job-previous", disabled=True)
@@ -2004,17 +2053,43 @@ class ModelDownloadsScreen(Screen[None]):
 
     def refresh_jobs(self) -> None:
         jobs = self.manager_app.download_jobs
-        recent: list[str] = []
-        for job in reversed(jobs[-2:]):
-            state = str(job.get("state", "Unknown"))
+        active_jobs = self.manager_app._active_downloads()
+        active = len(active_jobs)
+        self.query_one("#download-list", Static).update(f"{active} active  ·  {len(jobs)} total download(s)")
+        progress = self.query_one("#download-progress", Static)
+        if active_jobs:
+            job = active_jobs[0]
+            name = escape(str(job.get("model", "Model")))
+            state = str(job.get("state", "Preparing"))
+            done = int(job.get("done") or 0)
+            total = int(job.get("total") or 0)
             percent_value = job.get("percent")
+            if total:
+                percent = max(0, min(100, int(percent_value if percent_value is not None else done * 100 / total)))
+                filled = round(percent / 10)
+                bar = "█" * filled + "░" * (10 - filled)
+                size = f"{self.manager_app.manager.format_size(done)} / {self.manager_app.manager.format_size(total)}"
+                speed = job.get("speed_bps")
+                speed_text = f" · {self.manager_app.manager.format_size(int(speed))}/s" if speed else ""
+                detail = f"{bar} {percent}% · {size}{speed_text}"
+            else:
+                detail = str(job.get("message") or "Preparing download")
+            progress.update(f"{escape(state)} · {name}\n{escape(detail)}")
+        elif jobs:
+            latest = jobs[-1]
+            state = str(latest.get("state", "Unknown"))
+            message = str(latest.get("message") or "")
             if state == "Complete":
-                percent_value = 100
-            percent = f" · {max(0, min(100, int(percent_value)))}%" if percent_value is not None else ""
-            recent.append(f"{escape(state)} · {escape(str(job.get('model', 'Unknown model')))}{percent}")
-        active = len(self.manager_app._active_downloads())
-        summary = f"{active} active  ·  {len(jobs)} total"
-        self.query_one("#download-list", Static).update(summary + ("\n" + "\n".join(recent) if recent else "\nNo downloads yet"))
+                detail = "Download complete. Model is ready."
+            elif state in ("Failed", "Cancelled"):
+                detail = message or "Open the selected download below for details."
+            elif state == "Queued":
+                detail = "Waiting for the active download to finish."
+            else:
+                detail = message or "No active download."
+            progress.update(f"Latest: {escape(state)} · {escape(str(latest.get('model', 'Unknown model')))}\n{escape(detail)}")
+        else:
+            progress.update("No active downloads. Choose a model to begin.")
         select = self.query_one("#job-list", SelectionList)
         select.clear_options()
         self._job_options()

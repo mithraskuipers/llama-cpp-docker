@@ -235,6 +235,15 @@ class Manager:
                     return profile, fallback_mode
         return "cpu", mode
 
+    def selected_backend(self, container: dict[str, Any] | None = None) -> tuple[str, str]:
+        """Return the installed image choice, even while an older image is running."""
+        saved = (ROOT / ".backend").read_text(encoding="utf-8", errors="ignore").strip() if (ROOT / ".backend").exists() else ""
+        if saved in IMAGE_TAGS:
+            return tuple(saved.split("-", 1))  # type: ignore[return-value]
+        if saved in ("cpu", "cuda"):
+            return saved, "source"
+        return self.backend(container)
+
     def container_port(self, container: dict[str, Any] | None = None) -> str:
         ports = (((container or self.inspect() or {}).get("NetworkSettings") or {}).get("Ports") or {}).get("8080/tcp") or []
         return str(ports[0].get("HostPort", "")) if ports else ""
@@ -861,11 +870,13 @@ class Manager:
         self.ensure_env()
         container = self.inspect()
         state = (container or {}).get("State", {})
-        if container and state.get("Status") == "running" and self.container_port(container) and not force and not restart:
+        profile, mode = self.selected_backend(container)
+        expected = self.image_for(profile, mode)
+        actual = ((container or {}).get("Config") or {}).get("Image", "")
+        selected_image_matches = actual == expected
+        if container and state.get("Status") == "running" and self.container_port(container) and selected_image_matches and not force and not restart:
             self.show_status()
             return True
-        profile, mode = self.backend(container)
-        expected = self.image_for(profile, mode)
         if self.docker("image", "inspect", expected, quiet=True).returncode:
             if self.installed_images():
                 self.say(f"The selected image {expected} is not installed. Choose option 5 to install it.", "yellow")
@@ -882,12 +893,14 @@ class Manager:
         configured_model = self.env().get("LLAMA_MODEL", "")
         if not router and not self.check_model_access(configured_model):
             return False
-        if restart and container and self.container_port(container) and not force:
+        if not selected_image_matches and container:
+            self.say(f"Switching the llama.cpp container to the selected {profile.upper()} image. The other image stays installed.", "cyan")
+        if restart and container and self.container_port(container) and not force and selected_image_matches:
             self.say("Restarting the existing container; model files remain in ./models/downloaded.")
             result = self.docker("restart", "--time", "10", "llama-cpp")
             if result.returncode == 0:
                 return self.wait_ready()
-        elif container and state.get("Status") in ("exited", "created") and self.container_port(container) and not force:
+        elif container and state.get("Status") in ("exited", "created") and self.container_port(container) and not force and selected_image_matches:
             result = self.docker("start", "llama-cpp")
             if result.returncode == 0:
                 return self.wait_ready()
