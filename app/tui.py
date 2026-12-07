@@ -243,8 +243,9 @@ class ManagerTui(App[int]):
     #overview-actions Button { width: 1fr; height: 1; padding: 0 1; }
     .home-actions { height: auto; }
     .home-actions Button { width: 1fr; height: 1; margin: 0 1 0 0; padding: 0 1; }
-    #maintenance-actions { grid-size: 2; grid-gutter: 0 1; height: auto; }
-    #maintenance-actions Button { width: 1fr; height: 1; padding: 0 1; }
+    #maintenance-actions { height: auto; }
+    .maintenance-row { height: 1; }
+    #maintenance-actions Button { width: 1fr; height: 1; padding: 0 1; margin: 0 1 0 0; }
     """
     BINDINGS = [
         Binding("q", "quit", "Quit", show=True),
@@ -316,12 +317,15 @@ class ManagerTui(App[int]):
                 with TabPane("Settings", id="settings-tab"):
                     with Vertical(classes="action-group"):
                         yield Static("SETUP & PREFERENCES", classes="section-title")
-                        with Grid(id="maintenance-actions"):
-                            yield Button("Install server image", id="install")
-                            yield Button("Remove server image", id="uninstall")
-                            yield Button("Context window", id="context")
-                            yield Button("Hugging Face token", id="token")
-                            yield Button("Full reset…", id="deleteall", variant="error")
+                        with Vertical(id="maintenance-actions"):
+                            with Horizontal(classes="maintenance-row"):
+                                yield Button("Install server image", id="install")
+                                yield Button("Remove server image", id="uninstall")
+                            with Horizontal(classes="maintenance-row"):
+                                yield Button("Context window", id="context")
+                                yield Button("Hugging Face token", id="token")
+                            with Horizontal(classes="maintenance-row"):
+                                yield Button("Full reset…", id="deleteall", variant="error")
                         yield Static("Checking token status...", id="hf-token-state", classes="action-description")
             yield Static("Ctrl + ← / → switch sections · Tab moves between controls · Enter selects · R refreshes · Q quits", id="footer-note")
         yield Footer()
@@ -442,7 +446,7 @@ class ManagerTui(App[int]):
         try:
             saved = bool(self.manager.env().get("HF_TOKEN", "").strip())
             widget = self._dashboard_query_one("#hf-token-state", Static)
-            widget.update("Token saved locally · value hidden" if saved else "Not set · gated model downloads may need one")
+            widget.update("Hugging Face token: saved locally · value hidden" if saved else "Hugging Face token: not set · only needed for gated model downloads")
             widget.styles.color = "#3fb950" if saved else "#d29922"
         except (AttributeError, RuntimeError):
             pass  # The dashboard screen may not be mounted yet.
