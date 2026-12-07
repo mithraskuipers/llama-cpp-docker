@@ -13,16 +13,39 @@ save_env_value() {
   local key="$1" value="$2" tmp=".env.websearch-$$.tmp"
   awk -v key="$key" -v value="$value" 'BEGIN { pattern="^[[:space:]]*" key "[[:space:]]*="; written=0 } $0 ~ pattern { if (!written) { print key "=" value; written=1 } next } { print } END { if (!written) print key "=" value }' .env > "$tmp" && mv -- "$tmp" .env
 }
-service_port() { env_value SEARXNG_PORT 8888; }
 service_running() { [[ "$(docker inspect --format='{{.State.Status}}' llama-cpp-searxng 2>/dev/null || true)" == running ]]; }
+service_port() {
+  local actual
+  if service_running; then
+    actual="$(docker inspect --format='{{(index (index .NetworkSettings.Ports "8080/tcp") 0).HostPort}}' llama-cpp-searxng 2>/dev/null || true)"
+    [[ "$actual" =~ ^[0-9]+$ ]] && { printf '%s' "$actual"; return; }
+  fi
+  env_value SEARXNG_PORT 8888
+}
 port_in_use() {
   local port="$1"
+  [[ "$port" == "$(env_value LLAMA_PORT 8080)" ]] && return 0
   if docker ps --filter "publish=$port" --format '{{.Names}}' 2>/dev/null | grep -qv '^llama-cpp-searxng$'; then return 0; fi
-  if command -v ss >/dev/null 2>&1; then ss -H -ltn "sport = :$port" 2>/dev/null | grep -q . && return 0; fi
+  if command -v ss >/dev/null 2>&1; then
+    ss -H -ltn "sport = :$port" 2>/dev/null | grep -q . && return 0
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import socket,sys; s=socket.socket(); s.bind(("0.0.0.0",int(sys.argv[1]))); s.close()' "$port" >/dev/null 2>&1 || return 0
+  fi
+  return 1
+}
+select_available_port() {
+  local port="$1" checked=0
+  [[ "$port" =~ ^[0-9]+$ ]] || port=8888
+  while (( checked < 65535 )); do
+    port=$(( (port - 1) % 65535 + 1 ))
+    if ! port_in_use "$port"; then printf '%s' "$port"; return 0; fi
+    ((checked+=1)); ((port+=1))
+  done
+  echo 'No free SearXNG port was found in the TCP port range.' >&2
   return 1
 }
 ensure_service_config() {
-  local port hex secret
+  local port requested_port hex secret
   mkdir -p .data/searxng/config .data/searxng/data
   if [[ ! -f .data/searxng/config/settings.yml ]]; then
     hex="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
@@ -39,12 +62,23 @@ search:
 EOF
     chmod 600 .data/searxng/config/settings.yml
   fi
-  port="$(service_port)"
-  [[ "$port" =~ ^[0-9]+$ ]] || port=8888
-  if ! service_running; then
-    while port_in_use "$port"; do (( port < 65535 )) || { echo 'No free SearXNG port was found.' >&2; return 1; }; ((port+=1)); done
+  port="$(env_value SEARXNG_PORT 8888)"
+  if [[ "$port" =~ ^[0-9]+$ ]]; then
+    port=$((10#$port))
+    (( port >= 1 && port <= 65535 )) || port=8888
+  else
+    port=8888
   fi
-  [[ "$port" == "$(service_port)" ]] || save_env_value SEARXNG_PORT "$port"
+  requested_port="$port"
+  if service_running; then
+    port="$(service_port)"
+  else
+    port="$(select_available_port "$port")" || return 1
+  fi
+  if ! grep -Eq '^[[:space:]]*SEARXNG_PORT[[:space:]]*=' .env || [[ "$port" != "$(env_value SEARXNG_PORT 8888)" ]]; then
+    save_env_value SEARXNG_PORT "$port"
+  fi
+  [[ "$port" == "$requested_port" ]] || printf 'Port %s is unavailable. SearXNG will use port %s; the selection is saved in .env.\n' "$requested_port" "$port"
 }
 compose() { docker compose --project-name llama-cpp-websearch --env-file .env -f docker/docker-compose.searxng.yml "$@"; }
 start_service() {
@@ -52,8 +86,27 @@ start_service() {
   ensure_service_config || return 1
   docker network inspect llama-cpp-docker-websearch >/dev/null 2>&1 || docker network create llama-cpp-docker-websearch >/dev/null || return 1
   echo 'Starting the private SearXNG container...'
-  compose up -d || return 1
-  local port attempt payload
+  local output status attempt port payload
+  port="$(env_value SEARXNG_PORT 8888)"
+  for ((attempt=0; attempt<65535; attempt++)); do
+    if output="$(compose up -d 2>&1)"; then
+      [[ -z "$output" ]] || printf '%s\n' "$output"
+      break
+    else
+      status=$?
+      [[ -z "$output" ]] || printf '%s\n' "$output" >&2
+      if [[ "$output" =~ [Pp]ort.*(already\ allocated|in\ use)|address\ already\ in\ use|failed\ to\ bind|[Pp]orts\ are\ not\ available|cannot\ assign\ requested\ address ]]; then
+        port="$((port + 1))"
+        (( port <= 65535 )) || port=1
+        port="$(select_available_port "$port")" || return 1
+        save_env_value SEARXNG_PORT "$port"
+        echo "SearXNG port was claimed during startup. Trying and saving port $port instead."
+        continue
+      fi
+      return "$status"
+    fi
+  done
+  (( attempt < 65535 )) || { echo 'Could not find an available SearXNG port.' >&2; return 1; }
   port="$(service_port)"
   for ((attempt=1; attempt<=45; attempt++)); do
     payload="$(curl -fsS --max-time 3 "http://127.0.0.1:$port/search?q=llama.cpp&format=json" 2>/dev/null || true)"

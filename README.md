@@ -69,7 +69,8 @@ The source-built images use the `LLAMA_CPP_REF` setting. Prebuilt mode uses the 
 ## Use the running server
 
 - Start with `start.bat` on Windows or `./start.sh` on Linux. The main menu shows whether the service is running or stopped. Choose **1. Start service / show its address** to start a stopped container without rebuilding, **3. Restart service** to gracefully restart it, or **4. Show status and connection instructions** to display connection details.
-- The default published port is `8080`. If it is occupied, the launcher tries nearby ports and saves the first available port in `.env`. You can still set `LLAMA_PORT` in `.env` to choose a preferred port. The startup panel reports the actual host-to-container mapping.
+- The default published port is `8080`. If it is occupied, the launcher checks the next ports, retries Docker bind conflicts, and saves the first available port in `.env` as `LLAMA_PORT`. You can still set `LLAMA_PORT` to choose a preferred port. The startup panel reports the actual host-to-container mapping.
+- SearXNG uses `8888` by default. Its setup applies the same fallback and saves the selected port as `SEARXNG_PORT` in `.env`. These saved assignments are coordinated so the services do not claim each other's ports. OpenCode and the dashboard use the ports actually published by Docker.
 - Open the address shown in the startup panel in a browser on the machine running Docker. The `/health` endpoint reports readiness, and `/v1/models` lists the loaded model. The OpenAI-compatible chat endpoint is `/v1/chat/completions`; the API base URL is the shown address plus `/v1`.
 - When Docker runs on Windows and a client runs inside WSL 2, mirrored networking supports `localhost`. With default NAT networking, get the Windows host IP from WSL with `ip route show | awk '/default/ {print $3; exit}'`, then use `http://<Windows-host-IP>:<port>` as the server address, replacing `<port>` with the port shown by the launcher. The launcher prints a copyable health-check command and API base URL for this case. See Microsoft's [WSL networking guidance](https://learn.microsoft.com/en-us/windows/wsl/networking).
 - The server port is published through Docker's host networking. Windows Firewall or VPN rules can affect WSL access. Docker documents port forwarding in its [networking guide](https://docs.docker.com/desktop/features/networking).
@@ -78,7 +79,8 @@ The source-built images use the `LLAMA_CPP_REF` setting. Prebuilt mode uses the 
 Example request from WSL or Linux after choosing the correct base address and port:
 
 ```bash
-curl http://localhost:8080/v1/chat/completions \
+PORT=8080 # Replace with the port shown by the launcher.
+curl "http://localhost:${PORT}/v1/chat/completions" \
   -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"Hello"}],"max_tokens":64}'
 ```

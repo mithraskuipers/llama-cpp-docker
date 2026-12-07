@@ -172,16 +172,18 @@ class Manager:
     def set_env(self, updates: dict[str, str]) -> None:
         self.ensure_env()
         lines = ENV_FILE.read_text(encoding="utf-8-sig", errors="replace").splitlines()
-        pending = dict(updates)
+        written: set[str] = set()
         output: list[str] = []
         for line in lines:
             match = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=", line)
-            if match and match.group(1) in pending:
+            if match and match.group(1) in updates:
                 name = match.group(1)
-                output.append(f"{name}={pending.pop(name)}")
+                if name not in written:
+                    output.append(f"{name}={updates[name]}")
+                    written.add(name)
             else:
                 output.append(line)
-        output.extend(f"{name}={value}" for name, value in pending.items())
+        output.extend(f"{name}={value}" for name, value in updates.items() if name not in written)
         ENV_FILE.write_text("\n".join(output) + "\n", encoding="utf-8")
 
     def ensure_env(self) -> None:
@@ -360,16 +362,50 @@ class Manager:
             args.extend(("-f", file))
         return args
 
-    def port_in_use(self, port: int) -> bool:
-        for container in self.docker("ps", "--filter", f"publish={port}", "--format", "{{.Names}}").stdout.splitlines():
-            if container.strip() and container.strip() != "llama-cpp":
-                return True
+    def published_host_ports(self) -> set[int] | None:
+        """Return host ports published by other running containers."""
+        result = self.docker("ps", "--format", "{{.Names}}\t{{.Ports}}")
+        if result.returncode:
+            return None
+        ports: set[int] = set()
+        for line in result.stdout.splitlines():
+            name, separator, mappings = line.partition("\t")
+            if not separator or name.strip() == "llama-cpp":
+                continue
+            for mapping in mappings.split(","):
+                host, arrow, _ = mapping.strip().partition("->")
+                if arrow and host.rsplit(":", 1)[-1].isdigit():
+                    ports.add(int(host.rsplit(":", 1)[-1]))
+        return ports
+
+    def port_in_use(
+        self,
+        port: int,
+        *,
+        published: set[int] | None = None,
+        own_port: int | None = None,
+        reserved: set[int] | None = None,
+    ) -> bool:
+        if reserved and port in reserved:
+            return True
+        if published is None:
+            for container in self.docker("ps", "--filter", f"publish={port}", "--format", "{{.Names}}").stdout.splitlines():
+                if container.strip() and container.strip() != "llama-cpp":
+                    return True
+        elif port in published:
+            return True
+        # Compose replaces the llama-cpp container during a model/backend
+        # change. Its own existing mapping is reusable once Compose removes it.
+        if own_port == port:
+            return False
         try:
             with socket.socket() as sock:
-                sock.settimeout(0.25)
-                return sock.connect_ex(("127.0.0.1", port)) == 0
+                if self.windows and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                sock.bind(("0.0.0.0", port))
+                return False
         except OSError:
-            return False
+            return True
 
     def prepare_legacy_cache(self, *, quiet: bool = False) -> None:
         self.ensure_model_dirs()
@@ -413,13 +449,29 @@ class Manager:
                 self.say("LLAMA_PORT must be a number from 1 to 65535.", "red")
             return False
         command = self.compose(profile, mode)
-        port_overridden = bool(os.environ.get("LLAMA_PORT"))
+        existing = self.inspect()
+        existing_state = (existing or {}).get("State") or {}
+        own_port = int(self.container_port(existing)) if self.container_port(existing).isdigit() and existing_state.get("Running") else None
+        published_ports = self.published_host_ports()
+        reserved_ports: set[int] = set()
+        search_is_registered = (
+            "SEARXNG_PORT" in env
+            or (ROOT / ".data" / "searxng").exists()
+            or self.docker("inspect", "llama-cpp-searxng", quiet=True).returncode == 0
+        )
+        if search_is_registered:
+            try:
+                other_service_port = int(env.get("SEARXNG_PORT", "8888"))
+                if 1 <= other_service_port <= 65535:
+                    reserved_ports.add(other_service_port)
+            except ValueError:
+                pass
         router = self.env().get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on")
-        for offset in range(25):
+        for offset in range(65535):
             port = (preferred - 1 + offset) % 65535 + 1
-            if self.port_in_use(port):
+            if self.port_in_use(port, published=published_ports, own_port=own_port, reserved=reserved_ports):
                 if not quiet:
-                    self.say(f"Port {port} is already in use. Trying {port + 1 if port < 65535 else 1}...", "yellow")
+                    self.say(f"Port {port} is occupied or reserved for another service. Trying {port + 1 if port < 65535 else 1}...", "yellow")
                 continue
             os.environ["LLAMA_PORT"] = str(port)
             if router:
@@ -445,20 +497,20 @@ class Manager:
                         self.say("Docker started the container but did not publish container port 8080 to the host.", "red")
                         self.say("The service cannot be reached from Windows, Linux, or WSL. Review the resolved Compose port mapping.", "yellow")
                     return False
-                if port != preferred:
-                    if port_overridden:
-                        if not quiet:
-                            self.say(f"Using host port {port} for this start.", "yellow")
-                    else:
-                        self.set_env({"LLAMA_PORT": str(port)})
-                        if not quiet:
-                            self.say(f"Port {port} saved in .env for future starts.", "green")
+                # .env is the shared port registry consumed by Compose and
+                # helper integrations. Always persist Docker's actual mapping,
+                # including when an environment override was taken at launch.
+                os.environ["LLAMA_PORT"] = actual
+                if self.env().get("LLAMA_PORT") != actual:
+                    self.set_env({"LLAMA_PORT": actual})
+                    if not quiet:
+                        self.say(f"Port {actual} saved in .env for future starts and integrations.", "green")
                 profile_mode = f"{profile}-{mode}"
                 (ROOT / ".backend").write_text(profile_mode + "\n", encoding="utf-8")
                 (ROOT / ".image-mode").write_text(mode + "\n", encoding="utf-8")
                 return True
             output = result.stdout or ""
-            if re.search(r"port is already allocated|address already in use|ports are not available|failed to bind host port|only one usage of each socket address", output, re.I):
+            if re.search(r"port is already allocated|address already in use|ports are not available|failed to bind host port|only one usage of each socket address|cannot assign requested address", output, re.I):
                 if not quiet:
                     self.say(f"Docker could not bind port {port}. Trying another port...", "yellow")
                 continue
@@ -466,7 +518,7 @@ class Manager:
                 self.say(f"Docker Compose could not start llama.cpp on port {port} (exit code {result.returncode}).", "red")
             return False
         if not quiet:
-            self.say(f"Could not find an available host port after 25 attempts starting at {preferred}.", "red")
+            self.say(f"Could not find an available host port after checking the full TCP port range starting at {preferred}.", "red")
         return False
 
     def model_cache_info(self, model: str) -> dict[str, Any]:

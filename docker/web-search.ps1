@@ -82,6 +82,34 @@ function Invoke-WslStream([string]$Command, [string]$Distro) {
     catch { Write-Host $_.Exception.Message -ForegroundColor Red; $script:wslStreamExitCode = 1 }
     finally { $ErrorActionPreference = $previous }
 }
+function Get-RunningSearxngPort {
+    $result = Invoke-NativeCapture 'docker' @('inspect','llama-cpp-searxng')
+    if ($result.ExitCode -ne 0) { return $null }
+    try {
+        $data = $result.Output | ConvertFrom-Json
+        $container = @($data)[0]
+        if (-not $container.State.Running) { return $null }
+        $binding = $container.NetworkSettings.Ports.'8080/tcp'
+        if ($binding -and ([string]$binding[0].HostPort -match '^\d+$')) { return [int]$binding[0].HostPort }
+    } catch { }
+    return $null
+}
+function Test-HostPortAvailable([int]$Port) {
+    $llamaPort = 8080; [void][int]::TryParse((Get-EnvValue 'LLAMA_PORT' '8080'),[ref]$llamaPort)
+    if ($Port -eq $llamaPort) { return $false }
+    $containers = Invoke-NativeCapture 'docker' @('ps','--filter',"publish=$Port",'--format','{{.Names}}')
+    if ($containers.ExitCode -eq 0 -and @($containers.Output -split '\r?\n' | Where-Object { $_.Trim() -and $_.Trim() -ne 'llama-cpp-searxng' }).Count -gt 0) { return $false }
+    $listener = $null
+    try {
+        $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Any, $Port)
+        $listener.Start()
+        return $true
+    } catch [System.Net.Sockets.SocketException] {
+        return $false
+    } finally {
+        if ($listener) { $listener.Stop() }
+    }
+}
 function Ensure-SearxngConfig {
     $settingsDir = Join-Path $root '.data/searxng/config'; $dataDir = Join-Path $root '.data/searxng/data'
     $null = New-Item -ItemType Directory -Force -Path $settingsDir,$dataDir
@@ -92,12 +120,24 @@ function Ensure-SearxngConfig {
         $settings = "use_default_settings: true`n`nserver:`n  secret_key: '$secret'`n`nsearch:`n  formats:`n    - html`n    - json`n"
         [System.IO.File]::WriteAllText($settingsPath,$settings,[System.Text.UTF8Encoding]::new($false))
     }
-    $port = 8888; [void][int]::TryParse((Get-EnvValue 'SEARXNG_PORT' '8888'),[ref]$port)
     $containerRunning = (Invoke-NativeCapture 'docker' @('inspect','--format={{.State.Status}}','llama-cpp-searxng')).Output.Trim() -eq 'running'
-    if (-not $containerRunning) {
-        while (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { $port++; if ($port -gt 65535) { throw 'No free port was found for SearXNG.' } }
+    $port = 8888; [void][int]::TryParse((Get-EnvValue 'SEARXNG_PORT' '8888'),[ref]$port)
+    if ($port -lt 1 -or $port -gt 65535) { $port = 8888 }
+    $requestedPort = $port
+    if ($containerRunning) {
+        $actualPort = Get-RunningSearxngPort
+        if ($actualPort) { $port = $actualPort }
+    } else {
+        $checked = 0
+        while (-not (Test-HostPortAvailable $port)) {
+            $port = if ($port -ge 65535) { 1 } else { $port + 1 }
+            $checked++
+            if ($checked -ge 65535) { throw 'No free port was found for SearXNG.' }
+        }
     }
-    if ($port -ne [int](Get-EnvValue 'SEARXNG_PORT' '8888')) { Set-EnvValue 'SEARXNG_PORT' ([string]$port) }
+    $portSettingExists = [bool](Get-Content -LiteralPath $envPath | Where-Object { $_ -match '^\s*SEARXNG_PORT\s*=' } | Select-Object -First 1)
+    if (-not $portSettingExists -or $port -ne [int](Get-EnvValue 'SEARXNG_PORT' '8888')) { Set-EnvValue 'SEARXNG_PORT' ([string]$port) }
+    if ($port -ne $requestedPort) { Write-Host "Port $requestedPort is unavailable. SearXNG will use port $port; the selection is saved in .env." -ForegroundColor Yellow }
 }
 function Start-Searxng {
     if (-not (Test-Path -LiteralPath $envPath)) { Copy-Item (Join-Path $root '.env.example') $envPath }
@@ -108,8 +148,28 @@ function Start-Searxng {
         if ($created.ExitCode -ne 0) { Write-Host $created.Output -ForegroundColor Red; return $false }
     }
     Write-Host 'Starting the private SearXNG container...' -ForegroundColor Cyan
-    Invoke-NativeStream 'docker' @('compose','--project-name','llama-cpp-websearch','--env-file','.env','-f','docker/docker-compose.searxng.yml','up','-d')
-    if ($script:nativeStreamExitCode -ne 0) { Write-Host 'Docker could not start the SearXNG container.' -ForegroundColor Red; return $false }
+    $port = [int](Get-EnvValue 'SEARXNG_PORT' '8888')
+    $started = $false
+    for ($attempt=0; $attempt -lt 65535; $attempt++) {
+        $result = Invoke-NativeCapture 'docker' @('compose','--project-name','llama-cpp-websearch','--env-file','.env','-f','docker/docker-compose.searxng.yml','up','-d')
+        if ($result.Output) { Write-Host $result.Output }
+        if ($result.ExitCode -eq 0) { $started = $true; break }
+        if ($result.Output -match '(?i)port.*(already allocated|in use)|address already in use|failed to bind|ports are not available|cannot assign requested address') {
+            $port = if ($port -ge 65535) { 1 } else { $port + 1 }
+            $checked = 0
+            while (-not (Test-HostPortAvailable $port)) {
+                $port = if ($port -ge 65535) { 1 } else { $port + 1 }
+                $checked++
+                if ($checked -ge 65535) { throw 'No free port was found for SearXNG.' }
+            }
+            Set-EnvValue 'SEARXNG_PORT' ([string]$port)
+            Write-Host "SearXNG's port was claimed during startup. Trying and saving port $port instead." -ForegroundColor Yellow
+            continue
+        }
+        Write-Host 'Docker could not start the SearXNG container.' -ForegroundColor Red
+        return $false
+    }
+    if (-not $started) { Write-Host 'Could not find an available SearXNG port.' -ForegroundColor Red; return $false }
     $port = Get-EnvValue 'SEARXNG_PORT' '8888'
     for ($attempt=0; $attempt -lt 45; $attempt++) {
         try {
@@ -222,7 +282,9 @@ elseif (-not $serviceState) { $serviceState = 'not installed' }
 
 if ($StatusJson) {
     $profiles = @($targets | ForEach-Object { [ordered]@{ Label=$_.Label; Distro=$_.Distro; OpenCode=$_.OpenCode; Docker=$_.Docker; Configured=[bool]$_.Configured } })
-    [ordered]@{ Service=$serviceState; Port=(Get-EnvValue 'SEARXNG_PORT' '8888'); Profiles=$profiles } | ConvertTo-Json -Compress -Depth 5
+    $reportedPort = Get-RunningSearxngPort
+    if (-not $reportedPort) { $reportedPort = Get-EnvValue 'SEARXNG_PORT' '8888' }
+    [ordered]@{ Service=$serviceState; Port=$reportedPort; Profiles=$profiles } | ConvertTo-Json -Compress -Depth 5
     exit 0
 }
 if ($Action) {
@@ -295,8 +357,10 @@ Write-Host ''
 Write-Host 'WEB SEARCH' -ForegroundColor Cyan
 $serviceLabel = if ($serviceState -eq 'running') { 'Running' } elseif ($serviceState -eq 'not installed') { 'Not installed' } elseif ($serviceState -eq 'unavailable') { 'Status unavailable' } else { 'Stopped' }
 $serviceColor = if ($serviceState -eq 'running') { 'Green' } elseif ($serviceState -eq 'unavailable') { 'Red' } else { 'Gray' }
+$addressPort = Get-RunningSearxngPort
+if (-not $addressPort) { $addressPort = Get-EnvValue 'SEARXNG_PORT' '8888' }
 Write-Host ('  SearXNG  {0}' -f $serviceLabel) -ForegroundColor $serviceColor
-Write-Host "  Address  http://localhost:$(Get-EnvValue 'SEARXNG_PORT' '8888')" -ForegroundColor Gray
+Write-Host "  Address  http://localhost:$addressPort" -ForegroundColor Gray
 Write-Host '  Profile setup needs OpenCode CLI and Docker in that same environment.' -ForegroundColor Gray
 Write-Host '  WSL profiles also need Docker Desktop integration enabled for that distro.' -ForegroundColor Gray
 Write-Host ''
