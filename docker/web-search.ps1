@@ -55,9 +55,13 @@ function Invoke-WslTarget([string]$Action, [string]$Distro) {
     $script64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($source))
     $patcher = [System.IO.File]::ReadAllText((Join-Path $root 'docker/set-opencode-mcp-protocol.py'))
     $patcher64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($patcher))
-    $command = "printf %s $script64 | base64 -d | bash -s -- $Action $patcher64"
+    # Keep the WSL command line short. Passing both complete files as base64
+    # arguments exceeds Windows' process command-line limit and makes wsl.exe
+    # fail before the distro is started. The payload is streamed over stdin.
+    $command = 'printf "%s" "$script64" | base64 -d | bash -s -- ' + $Action + ' "$patcher64"'
+    $payload = "script64='$script64'`npatcher64='$patcher64'`n$command`n"
     Write-Host "Updating web search in WSL profile '$Distro'..." -ForegroundColor Cyan
-    Invoke-WslStream $command $Distro
+    Invoke-WslStream $command $Distro $payload
     if ($script:wslStreamExitCode -ne 0) { throw "Web search setup failed in WSL '$Distro' with exit code $($script:wslStreamExitCode). Review the streamed output above." }
 }
 function Get-Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
@@ -74,13 +78,33 @@ function Invoke-NativeStream([string]$Executable, [string[]]$Arguments) {
     catch { Write-Host $_.Exception.Message -ForegroundColor Red; $script:nativeStreamExitCode = 1 }
     finally { $ErrorActionPreference = $previous }
 }
-function Invoke-WslStream([string]$Command, [string]$Distro) {
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Command))
-    $wrapper = "printf %s $encoded | base64 -d | sh"
+function Invoke-WslStream([string]$Command, [string]$Distro, [string]$InputText = '') {
     $previous = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    try { & $script:wslCommand.Source --distribution $Distro --exec bash -lc $wrapper 2>&1; $script:wslStreamExitCode = $LASTEXITCODE }
-    catch { Write-Host $_.Exception.Message -ForegroundColor Red; $script:wslStreamExitCode = 1 }
-    finally { $ErrorActionPreference = $previous }
+    $process = $null
+    try {
+        $start = [System.Diagnostics.ProcessStartInfo]::new()
+        $start.FileName = $script:wslCommand.Source
+        $safeDistro = $Distro.Replace('"', '\"')
+        $start.Arguments = "--distribution `"$safeDistro`" --exec bash -lc `"base64 -d | bash 2>&1`""
+        $start.UseShellExecute = $false
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $process = [System.Diagnostics.Process]::new()
+        $process.StartInfo = $start
+        [void]$process.Start()
+        $encodedInput = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($(if ($InputText) { $InputText } else { $Command })))
+        $process.StandardInput.Write($encodedInput)
+        $process.StandardInput.Close()
+        while (($line = $process.StandardOutput.ReadLine()) -ne $null) { Write-Host $line }
+        while (($line = $process.StandardError.ReadLine()) -ne $null) { Write-Host $line }
+        $process.WaitForExit()
+        $script:wslStreamExitCode = $process.ExitCode
+    } catch { Write-Host $_.Exception.Message -ForegroundColor Red; $script:wslStreamExitCode = 1 }
+    finally {
+        if ($process) { $process.Dispose() }
+        $ErrorActionPreference = $previous
+    }
 }
 function Get-RunningSearxngPort {
     $result = Invoke-NativeCapture 'docker' @('inspect','llama-cpp-searxng')
