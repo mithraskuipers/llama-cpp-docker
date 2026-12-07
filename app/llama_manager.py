@@ -1217,9 +1217,9 @@ class Manager:
             return round(pages * page_size / 1024**3)
         return 0
 
-    def uninstall(self) -> None:
+    def uninstall(self, *, confirmed: bool = False) -> None:
         self.say("This removes the llama.cpp container and project images. .env and models/ are kept.", "yellow")
-        if self.ask("Uninstall llama.cpp? [y/N] ").lower() not in ("y", "yes"):
+        if not confirmed and self.ask("Uninstall llama.cpp? [y/N] ").lower() not in ("y", "yes"):
             self.say("Uninstall cancelled.")
             return
         self.docker("rm", "-f", "llama-cpp", quiet=True)

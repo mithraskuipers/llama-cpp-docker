@@ -301,7 +301,7 @@ class RagManager:
         return result.returncode
 
     # ---- OpenCode MCP connection -------------------------------------------
-    def connect_opencode(self, *, target: str = "wsl") -> bool:
+    def connect_opencode(self, *, target: str = "wsl", distro: str | None = None) -> bool:
         config = self.load_config()
         source = str(config.get("source_dir", "")).strip()
         if not source:
@@ -316,9 +316,9 @@ class RagManager:
             self.parent.say("RAG environment not set up yet.", "yellow")
             return False
         settings_path = self.ensure_settings(paths)
-        if target == "windows":
+        if target in ("windows", "linux"):
             return self._register_windows(source, paths, python, settings_path)
-        return self._register_wsl(source, paths, python, settings_path)
+        return self._register_wsl(source, paths, python, settings_path, distro=distro)
 
     def _server_command(self, source: str, paths: dict[str, Path], python: Path, settings_path: Path, *, wsl: bool) -> list[str]:
         if wsl:
@@ -357,14 +357,15 @@ class RagManager:
             "environment": {},
         }
         config_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-        self.parent.say("Registered 'localrag' MCP server in Windows OpenCode.", "green")
+        profile = "Windows" if self.windows else "Linux"
+        self.parent.say(f"Registered or updated 'localrag' MCP server in {profile} OpenCode.", "green")
         self.parent.say("Restart OpenCode, then run /mcps to confirm it is connected.", "cyan")
         return True
 
-    def _register_wsl(self, source: str, paths: dict[str, Path], python: Path, settings_path: Path) -> bool:
+    def _register_wsl(self, source: str, paths: dict[str, Path], python: Path, settings_path: Path, *, distro: str | None = None) -> bool:
         # Ask which WSL distro to target, then write the MCP server into that
         # distro's OpenCode config (the same pattern as the web-search setup).
-        distro = self._choose_wsl_distro()
+        distro = distro or self._choose_wsl_distro()
         if not distro:
             return False
         server = self._server_command(source, paths, python, settings_path, wsl=True)
@@ -423,8 +424,8 @@ class RagManager:
         wrapper = f"printf %s {encoded} | base64 -d | sh"
         return self.parent.run(["wsl.exe", "-d", distro, "--", "sh", "-c", wrapper], capture=True)
 
-    def disconnect_opencode(self, *, target: str = "wsl") -> bool:
-        if target == "windows":
+    def disconnect_opencode(self, *, target: str = "wsl", distro: str | None = None) -> bool:
+        if target in ("windows", "linux"):
             config_file = Path(os.path.expanduser("~/.config/opencode/opencode.json"))
             if config_file.exists():
                 try:
@@ -433,13 +434,15 @@ class RagManager:
                     if "localrag" in servers:
                         del servers["localrag"]
                         config_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
-                        self.parent.say("Removed 'localrag' from Windows OpenCode config.", "green")
+                        profile = "Windows" if self.windows else "Linux"
+                        self.parent.say(f"Removed 'localrag' from {profile} OpenCode config.", "green")
                         return True
                 except Exception:
                     pass
-            self.parent.say("No 'localrag' entry found in Windows OpenCode config.", "yellow")
+            profile = "Windows" if self.windows else "Linux"
+            self.parent.say(f"No 'localrag' entry found in {profile} OpenCode config.", "yellow")
             return False
-        distro = self._choose_wsl_distro()
+        distro = distro or self._choose_wsl_distro()
         if not distro:
             return False
         script = (

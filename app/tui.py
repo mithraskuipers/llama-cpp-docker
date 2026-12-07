@@ -262,8 +262,8 @@ class ManagerTui(App[int]):
         yield Header(show_clock=False)
         with VerticalScroll(id="page"):
             with Vertical(id="welcome"):
-                yield Static("Local AI workspace", id="welcome-title")
-                yield Static("Manage your model server, library, and OpenCode tools from one place.")
+                yield Static("Local AI manager", id="welcome-title")
+                yield Static("A clear home for your server, models, and OpenCode tools.")
             with Grid(id="status-grid"):
                 with Vertical(classes="status-card"):
                     yield Static("SERVICE", classes="card-label")
@@ -280,34 +280,32 @@ class ManagerTui(App[int]):
             with Grid(id="section-grid"):
                 with Vertical(classes="action-group"):
                     yield Static("SERVICE", classes="section-title")
+                    yield Static("Start the API or check how clients connect.", classes="action-description")
                     yield Button("Start service", id="start")
                     yield Button("Stop service", id="stop")
                     yield Button("Restart service", id="restart")
                     yield Button("Connection details", id="details")
                 with Vertical(classes="action-group"):
                     yield Static("MODELS", classes="section-title")
+                    yield Static("Choose, download, and manage model files.", classes="action-description")
                     yield Button("Add a model", id="models")
                     yield Button("Browse / delete models", id="cache")
                     yield Button("View downloads & history", id="downloads")
                     yield Static("No model downloads running", id="download-summary", classes="action-description")
                 with Vertical(classes="action-group"):
-                    yield Static("SETUP & PREFERENCES", classes="section-title")
+                    yield Static("OPEN CODE", classes="section-title")
+                    yield Static("Connect models, web search, and local notes.", classes="action-description")
+                    yield Button("Configure OpenCode", id="opencode")
+                    yield Button("Manage web search", id="websearch")
+                    yield Button("Manage local knowledge", id="rag")
+                with Vertical(classes="action-group"):
+                    yield Static("SETTINGS & MAINTENANCE", classes="section-title")
+                    yield Static("Installation, preferences, and cleanup.", classes="action-description")
                     yield Button("Install or reinstall", id="install")
                     yield Button("Uninstall", id="uninstall")
                     yield Button("Context window", id="context")
-                    yield Static("Hugging Face", classes="card-label")
                     yield Static("Checking token status...", id="hf-token-state", classes="action-description")
                     yield Button("Manage access token", id="token")
-                with Vertical(classes="action-group"):
-                    yield Static("OPENCODE INTEGRATIONS", classes="section-title")
-                    yield Button("Configure OpenCode", id="opencode")
-                    yield Button("Manage web search", id="websearch")
-                with Vertical(classes="action-group"):
-                    yield Static("LOCAL KNOWLEDGE", classes="section-title")
-                    yield Static("Index a folder of notes and search it from OpenCode.", classes="action-description")
-                    yield Button("Manage local RAG", id="rag")
-                with Vertical(classes="action-group"):
-                    yield Static("MAINTENANCE", classes="section-title")
                     yield Button("Delete all project resources", id="deleteall", variant="error")
             yield Static("Tab to move · Enter to open · R to refresh · Q to quit", id="footer-note")
         yield Footer()
@@ -527,14 +525,18 @@ class ManagerTui(App[int]):
             "start": self.manager.start_service,
             "stop": self.manager.stop_service,
             "restart": lambda: self.manager.start_service(restart=True),
-            "token": self.manager.configure_token,
-            "install": self.manager.install,
-            "uninstall": self.manager.uninstall,
-            "context": self.manager.configure_context,
             "opencode": lambda: self.manager.host_integration("opencode-configure"),
         }
         callback = callbacks.get(action)
-        if action == "models":
+        if action == "token":
+            self.push_screen(HuggingFaceScreen(self))
+        elif action == "context":
+            self.push_screen(ContextSettingsScreen(self))
+        elif action == "install":
+            self.push_screen(InstallScreen(self))
+        elif action == "uninstall":
+            self.push_screen(ConfirmActionScreen("Remove the llama.cpp container and project images? Your .env file and model files will stay."), self._uninstall_confirmed)
+        elif action == "models":
             self.push_screen(ModelDownloadScreen(self))
         elif action in ("start", "restart"):
             env = self.manager.env()
@@ -556,7 +558,11 @@ class ManagerTui(App[int]):
         elif action == "deleteall":
             self.push_screen(ConfirmDeleteAllScreen(), self._delete_all_confirmed)
         elif action == "rag":
-            self._run_flow("rag", lambda: self.manager.rag_menu())
+            self.push_screen(RagScreen(self))
+
+    def _uninstall_confirmed(self, confirmed: bool | None) -> None:
+        if confirmed:
+            self._run_flow("uninstall", lambda: self.manager.uninstall(confirmed=True))
 
     def _delete_all_confirmed(self, confirmed: bool | None) -> None:
         if not confirmed:
@@ -986,23 +992,736 @@ class ManagerTui(App[int]):
         self.push_screen(ModelDownloadsScreen(self))
 
     def _run_flow(self, action: str, callback: Any) -> None:
+        if action == "opencode":
+            self._busy = True
+            helper = Path(__file__).resolve().parent.parent / "docker" / ("opencode-configure.ps1" if self.manager.windows else "opencode-configure.sh")
+            command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper)] if self.manager.windows else ["bash", str(helper)]
+            self.push_screen(InteractiveProcessScreen(self, "OpenCode setup", command), self._flow_screen_closed)
+            return
         self._busy = True
-        for button in self.screen_stack[0].query(Button):
-            button.disabled = True
-        self.notify("Opening setup", title=action.replace("_", " ").title(), timeout=2)
+        self.push_screen(TuiActionScreen(self, action, callback), self._flow_screen_closed)
+
+    def _flow_screen_closed(self, _result: bool | None) -> None:
+        self._busy = False
+        self.refresh_status()
+        self._update_hf_token_status()
+
+
+class TuiActionScreen(Screen[bool]):
+    """Keep long manager actions inside the TUI and show their output."""
+
+    CSS = """
+    #task-page { height: 1fr; padding: 1 3; }
+    .task-card { height: 1fr; border: round #30363d; background: #161b22; padding: 1 2; }
+    .task-title { color: #f0f6fc; text-style: bold; }
+    .task-note { height: auto; color: #8b949e; padding: 0 0 1 0; }
+    #task-log { height: 1fr; min-height: 7; border: round #30363d; background: #0d1117; }
+    #task-actions { height: auto; margin-top: 1; }
+    #task-actions Button { width: auto; min-width: 14; margin-right: 1; }
+    """
+    BINDINGS = [Binding("x", "cancel_operation", "Cancel operation"), Binding("q", "cancel_operation", "Cancel operation", show=False), Binding("escape", "back", "Back", show=False)]
+
+    def __init__(self, manager_app: ManagerTui, action: str, callback: Any) -> None:
+        super().__init__()
+        self.manager_app = manager_app
+        self.action_name = action.replace("_", " ").title()
+        self.callback = callback
+        self.finished = False
+        self.cancel_requested = False
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=False)
+        with Vertical(id="task-page"):
+            with Vertical(classes="task-card"):
+                yield Static(self.action_name, classes="task-title")
+                yield Static("Working… You can keep this screen open while the operation runs.", id="task-state", classes="task-note")
+                yield LoadingIndicator(id="task-spinner")
+                yield RichLog(id="task-log", markup=False, wrap=True, highlight=False)
+                with Horizontal(id="task-actions"):
+                    yield Button("Cancel operation", id="task-cancel", variant="error")
+                    yield Button("Back to dashboard", id="task-back", disabled=True)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#task-cancel", Button).focus()
+        self._write("Starting…")
+        self.run_worker(self._execute, thread=True, exclusive=True)
+
+    def _write(self, message: str) -> None:
+        if self.is_mounted and message:
+            self.query_one("#task-log", RichLog).write(str(message).rstrip())
+
+    def _execute(self) -> None:
+        manager = self.manager_app.manager
+        original_say, original_run = manager.say, manager.run
+        original_ask, original_read_key = manager.ask, manager.read_key
+
+        def say(value: str = "", color: str | None = None) -> None:
+            if value:
+                self.app.call_from_thread(self._write, value)
+
+        def run(args: list[str], *, capture: bool = False, quiet: bool = False, timeout: int | None = None):
+            result = original_run(args, capture=True, quiet=quiet, timeout=timeout)
+            if not capture and not quiet and result.stdout:
+                self.app.call_from_thread(self._write, result.stdout)
+            return result
+
+        def ask(_prompt: str, default: str = "") -> str:
+            # Interactive choices are handled by TUI pages before execution.
+            # Remaining confirmations use the manager's documented default.
+            return default
+
+        def read_key() -> str:
+            return "x" if self.cancel_requested else ""
+
+        manager.say, manager.run, manager.ask, manager.read_key = say, run, ask, read_key
+        error = ""
         try:
-            with self.suspend():
-                callback()
-        except (OSError, RuntimeError) as exc:
-            self.notify(str(exc), title="Action could not finish", severity="error", timeout=8)
+            self.callback()
         except Exception as exc:
-            self.notify(f"{type(exc).__name__}: {exc}", title="Action failed", severity="error", timeout=8)
+            error = f"{type(exc).__name__}: {exc}"
         finally:
-            self._busy = False
-            for button in self.screen_stack[0].query(Button):
-                button.disabled = False
-            self.refresh_status()
-            self._update_hf_token_status()
+            manager.say, manager.run, manager.ask, manager.read_key = original_say, original_run, original_ask, original_read_key
+        self.app.call_from_thread(self._finish, error)
+
+    def _finish(self, error: str) -> None:
+        self.finished = True
+        self.query_one("#task-spinner", LoadingIndicator).remove()
+        self.query_one("#task-cancel", Button).disabled = True
+        self.query_one("#task-back", Button).disabled = False
+        state = self.query_one("#task-state", Static)
+        if error:
+            state.update("The operation stopped with an error. Review the output below.")
+            self._write(error)
+        elif self.cancel_requested:
+            state.update("Cancellation requested. Review the output below.")
+        else:
+            state.update("Finished. Review the output below.")
+        self.query_one("#task-back", Button).focus()
+
+    def action_cancel_operation(self) -> None:
+        if self.finished:
+            return
+        self.cancel_requested = True
+        self.query_one("#task-state", Static).update("Cancellation requested. The current Docker command will finish first.")
+
+    def action_back(self) -> None:
+        if self.finished:
+            self.dismiss(True)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "task-back" and self.finished:
+            self.dismiss(True)
+        elif event.button.id == "task-cancel":
+            self.action_cancel_operation()
+
+
+class InteractiveProcessScreen(Screen[bool]):
+    """Show a legacy helper inside the TUI while keeping its prompts usable."""
+
+    CSS = """
+    #interactive-page { height: 1fr; padding: 1 3; }
+    .interactive-card { height: 1fr; border: round #30363d; background: #161b22; padding: 1 2; }
+    .interactive-title { color: #f0f6fc; text-style: bold; }
+    .interactive-note { height: auto; color: #8b949e; padding: 0 0 1 0; }
+    #interactive-log { height: 1fr; min-height: 7; border: round #30363d; background: #0d1117; }
+    #interactive-input { width: 1fr; }
+    #interactive-actions { height: auto; margin-top: 1; }
+    #interactive-actions Button { width: auto; min-width: 13; margin-left: 1; }
+    """
+    BINDINGS = [Binding("escape", "cancel_process", "Cancel"), Binding("x", "cancel_process", "Cancel"), Binding("q", "cancel_process", "Cancel", show=False)]
+
+    def __init__(self, manager_app: ManagerTui, title: str, command: list[str]) -> None:
+        super().__init__()
+        self.manager_app = manager_app
+        self.title_text = title
+        self.command = command
+        self.process: subprocess.Popen[str] | None = None
+        self.finished = False
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=False)
+        with Vertical(id="interactive-page"):
+            with Vertical(classes="interactive-card"):
+                yield Static(self.title_text, classes="interactive-title")
+                yield Static("Helper output and prompts stay here. Type a response below and press Enter.", classes="interactive-note")
+                yield RichLog(id="interactive-log", markup=False, wrap=True, highlight=False)
+                with Horizontal(id="interactive-actions"):
+                    yield Input(placeholder="Response to helper", id="interactive-input", disabled=True)
+                    yield Button("Send", id="interactive-send", disabled=True)
+                    yield Button("Cancel", id="interactive-cancel", variant="error")
+                    yield Button("Back", id="interactive-back", disabled=True)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.run_worker(self._run_process, thread=True, exclusive=True)
+
+    def _append(self, text: str) -> None:
+        if self.is_mounted and text:
+            self.query_one("#interactive-log", RichLog).write(text.rstrip())
+
+    def _run_process(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        try:
+            process = subprocess.Popen(self.command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
+            self.process = process
+            self.app.call_from_thread(self._process_started)
+            assert process.stdout is not None
+            for line in process.stdout:
+                self.app.call_from_thread(self._append, line)
+            code = process.wait()
+            error = "" if code == 0 else f"The helper exited with code {code}."
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+        self.app.call_from_thread(self._process_finished, error)
+
+    def _process_started(self) -> None:
+        self.query_one("#interactive-input", Input).disabled = False
+        self.query_one("#interactive-send", Button).disabled = False
+        self.query_one("#interactive-input", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "interactive-input":
+            self._send_response()
+
+    def _send_response(self) -> None:
+        if not self.process or self.process.poll() is not None or not self.process.stdin:
+            return
+        value = self.query_one("#interactive-input", Input).value
+        try:
+            self.process.stdin.write(value + "\n")
+            self.process.stdin.flush()
+            self.query_one("#interactive-input", Input).value = ""
+        except (BrokenPipeError, OSError):
+            self._append("The helper is no longer waiting for input.")
+
+    def _process_finished(self, error: str) -> None:
+        self.finished = True
+        self.query_one("#interactive-input", Input).disabled = True
+        self.query_one("#interactive-send", Button).disabled = True
+        self.query_one("#interactive-cancel", Button).disabled = True
+        self.query_one("#interactive-back", Button).disabled = False
+        self._append(error or "Helper finished.")
+        self.query_one("#interactive-back", Button).focus()
+
+    def action_cancel_process(self) -> None:
+        if self.finished:
+            self.dismiss(True)
+        elif self.process and self.process.poll() is None:
+            self.process.terminate()
+            self._append("Cancellation requested.")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "interactive-send":
+            self._send_response()
+        elif event.button.id == "interactive-cancel":
+            self.action_cancel_process()
+        elif event.button.id == "interactive-back" and self.finished:
+            self.dismiss(True)
+
+
+class ConfirmActionScreen(ModalScreen[bool]):
+    CSS = """
+    ConfirmActionScreen { align: center middle; background: #000000 70%; }
+    #action-confirm-box { width: 68; max-width: 90%; height: auto; padding: 1 2; border: round #30363d; background: #161b22; }
+    #action-confirm-box Static { height: auto; padding: 0 0 1 0; }
+    .confirm-title { color: #f0f6fc; text-style: bold; }
+    #action-confirm-buttons { height: auto; align-horizontal: right; }
+    #action-confirm-buttons Button { width: auto; min-width: 12; margin-left: 1; }
+    """
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+
+    def __init__(self, message: str, *, confirm_label: str = "Continue") -> None:
+        super().__init__()
+        self.message = message
+        self.confirm_label = confirm_label
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="action-confirm-box"):
+            yield Static("Please confirm", classes="confirm-title")
+            yield Static(self.message)
+            with Horizontal(id="action-confirm-buttons"):
+                yield Button("Cancel", id="cancel")
+                yield Button(self.confirm_label, id="confirm", variant="error")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "confirm")
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
+
+
+class ContextSettingsScreen(Screen[None]):
+    CSS = """
+    #settings-page { height: 1fr; overflow-y: auto; padding: 1 3; }
+    .settings-card { height: auto; border: round #30363d; background: #161b22; padding: 1 2; margin-bottom: 1; }
+    .settings-title { color: #f0f6fc; text-style: bold; }
+    .settings-note { height: auto; color: #8b949e; padding: 0 0 1 0; }
+    .settings-actions { height: auto; }
+    .settings-actions Button { width: auto; min-width: 14; margin-right: 1; }
+    #context-choice, #context-custom, #context-shift { width: 1fr; margin-bottom: 1; }
+    """
+    BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back")]
+
+    def __init__(self, manager_app: ManagerTui) -> None:
+        super().__init__()
+        self.manager_app = manager_app
+        self.suggested = 8192
+        self.current = "8192"
+        self.shift = "false"
+        self.running = False
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=False)
+        with VerticalScroll(id="settings-page"):
+            with Vertical(classes="settings-card"):
+                yield Static("Context window", classes="settings-title")
+                yield Static("Larger windows use more memory. The recommendation is a cautious starting point based on available system memory.", classes="settings-note")
+                yield Static("Current: checking…", id="context-current", classes="settings-title")
+                yield Select([(f"{v:,} tokens" + (" · suggested" if v == self.suggested else ""), str(v)) for v in (4096, 8192, 16384, 32768, 65536)] + [("Custom size", "custom")], prompt="Choose a context size", id="context-choice")
+                yield Input(placeholder="Custom tokens (512–1,048,576)", id="context-custom", type="integer", disabled=True)
+                yield Select([("Context shifting off", "false"), ("Context shifting on", "true")], id="context-shift")
+                yield Static("Context shifting can discard older tokens; it does not increase the context size.", classes="settings-note")
+                with Horizontal(classes="settings-actions"):
+                    yield Button("Save settings", id="save", variant="primary")
+                    yield Button("Save and restart", id="restart")
+                    yield Button("Back", id="back")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        manager = self.manager_app.manager
+        env = manager.env()
+        self.current = env.get("LLAMA_CTX", "8192")
+        self.shift = env.get("LLAMA_CONTEXT_SHIFT", "false").lower()
+        try:
+            ram = manager.system_ram_gib()
+        except Exception:
+            ram = 0
+        gpus, _ = manager.nvidia(check_docker=False)
+        free_gpu = max((int(g["free"]) for g in gpus if str(g.get("free", "")).isdigit()), default=0)
+        backend, _ = manager.backend(manager.inspect())
+        if backend == "cuda" and free_gpu:
+            self.suggested = 32768 if free_gpu >= 24576 else 16384 if free_gpu >= 12288 else 8192 if free_gpu >= 8192 else 4096
+            basis = f"{free_gpu / 1024:.1f} GiB free GPU memory"
+        else:
+            self.suggested = 32768 if ram >= 96 else 16384 if ram >= 48 else 8192 if ram >= 24 else 4096
+            basis = f"{ram} GiB system memory"
+        choice = self.query_one("#context-choice", Select)
+        choice.set_options([(f"{v:,} tokens" + (" · suggested" if v == self.suggested else ""), str(v)) for v in (4096, 8192, 16384, 32768, 65536)] + [("Custom size", "custom")])
+        choice.value = self.current if self.current in {"4096", "8192", "16384", "32768", "65536"} else "custom"
+        self.query_one("#context-custom", Input).value = self.current if choice.value == "custom" else ""
+        self.query_one("#context-custom", Input).disabled = choice.value != "custom"
+        self.query_one("#context-shift", Select).value = "true" if self.shift in ("true", "yes", "1", "on") else "false"
+        try:
+            current_label = f"{int(self.current):,} tokens"
+        except ValueError:
+            current_label = f"{self.current} tokens (custom value)"
+        self.query_one("#context-current", Static).update(f"Current setting: {current_label} · Suggested: {self.suggested:,} ({basis})")
+        self.running = bool((manager.inspect() or {}).get("State", {}).get("Running"))
+        self.query_one("#restart", Button).disabled = not self.running
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id == "context-choice":
+            self.query_one("#context-custom", Input).disabled = event.value != "custom"
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "back":
+            self.app.pop_screen()
+        elif event.button.id in ("save", "restart"):
+            value = self.query_one("#context-choice", Select).value
+            if value == "custom":
+                value = self.query_one("#context-custom", Input).value.strip()
+            if not str(value).isdigit() or not 512 <= int(value) <= 1_048_576:
+                self.notify("Enter a context size from 512 to 1,048,576 tokens.", title="Invalid size", severity="warning")
+                return
+            shift = str(self.query_one("#context-shift", Select).value)
+            self.manager_app.manager.set_env({"LLAMA_CTX": str(value), "LLAMA_CONTEXT_SHIFT": shift})
+            restart = event.button.id == "restart"
+            self.app.pop_screen()
+            if restart:
+                self.manager_app._run_flow("restart", lambda: self.manager_app.manager.start_service(restart=True, force=True))
+            else:
+                self.notify("Settings saved. Restart the service to apply them.", title="Configuration saved", timeout=6)
+                self.manager_app.refresh_status()
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
+class HuggingFaceScreen(Screen[None]):
+    CSS = ContextSettingsScreen.CSS
+    BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back")]
+
+    def __init__(self, manager_app: ManagerTui) -> None:
+        super().__init__()
+        self.manager_app = manager_app
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=False)
+        with VerticalScroll(id="settings-page"):
+            with Vertical(classes="settings-card"):
+                yield Static("Hugging Face access", classes="settings-title")
+                yield Static("Save a token for gated model downloads. It is stored in .env, excluded from Git, and never shown after saving.", classes="settings-note")
+                yield Static("Checking token status…", id="token-state", classes="settings-title")
+                yield Input(placeholder="Paste a Hugging Face access token", password=True, id="token-input")
+                with Horizontal(classes="settings-actions"):
+                    yield Button("Save token", id="save-token", variant="primary")
+                    yield Button("Remove token", id="remove-token", variant="error")
+                    yield Button("Back", id="back")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        saved = bool(self.manager_app.manager.env().get("HF_TOKEN", "").strip())
+        self.query_one("#token-state", Static).update("A token is saved (hidden)." if saved else "No token is saved.")
+        self.query_one("#remove-token", Button).disabled = not saved
+        self.query_one("#token-input", Input).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        manager = self.manager_app.manager
+        if event.button.id == "back":
+            self.app.pop_screen()
+        elif event.button.id == "save-token":
+            token = self.query_one("#token-input", Input).value.strip()
+            if not token or not re.fullmatch(r"[A-Za-z0-9._-]+", token):
+                self.notify("Enter a valid token using letters, numbers, dots, underscores, or hyphens.", title="Check the token", severity="warning")
+                return
+            manager.set_env({"HF_TOKEN": token})
+            self.query_one("#token-input", Input).value = ""
+            self.query_one("#token-state", Static).update("Token saved (hidden).")
+            self.query_one("#remove-token", Button).disabled = False
+            self.manager_app._update_hf_token_status()
+            self.notify("Token saved locally.", title="Hugging Face")
+        elif event.button.id == "remove-token":
+            manager.set_env({"HF_TOKEN": ""})
+            self.query_one("#token-state", Static).update("No token is saved.")
+            self.query_one("#remove-token", Button).disabled = True
+            self.manager_app._update_hf_token_status()
+            self.notify("Token removed.", title="Hugging Face")
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
+class InstallScreen(Screen[None]):
+    CSS = ContextSettingsScreen.CSS
+    BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back")]
+
+    def __init__(self, manager_app: ManagerTui) -> None:
+        super().__init__()
+        self.manager_app = manager_app
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=False)
+        with VerticalScroll(id="settings-page"):
+            with Vertical(classes="settings-card"):
+                yield Static("Install llama.cpp", classes="settings-title")
+                yield Static("Choose the compute backend and image type. Installation builds or downloads the server image only; it does not download a model or start the service.", classes="settings-note")
+                yield Static("COMPUTE BACKEND", classes="card-label")
+                yield Select([("CPU · works on all systems", "cpu"), ("NVIDIA CUDA · requires Docker GPU support", "cuda")], value="cpu", id="install-profile")
+                yield Static("IMAGE TYPE", classes="card-label")
+                yield Select([("Official prebuilt image · fastest setup", "prebuilt"), ("Build from source · customizable", "source")], value="prebuilt", id="install-mode")
+                with Horizontal(classes="settings-actions"):
+                    yield Button("Install image", id="install-image", variant="primary")
+                    yield Button("Back", id="back")
+        yield Footer()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "back":
+            self.app.pop_screen()
+            return
+        if event.button.id == "install-image":
+            profile = str(self.query_one("#install-profile", Select).value)
+            mode = str(self.query_one("#install-mode", Select).value)
+            self.manager_app._run_flow("install", lambda: self.manager_app.manager.install(profile, mode))
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
+class _RagUiReporter:
+    """Route RAG worker messages and subprocess output into its TUI log."""
+
+    def __init__(self, screen: RagScreen) -> None:
+        self.screen = screen
+
+    def say(self, value: str = "", color: str | None = None) -> None:
+        self.screen._thread_log(value)
+
+    def ask(self, prompt: str, default: str = "") -> str:
+        # RAG setup's only prompt is whether to install its required Python.
+        # The user has already started setup from the explicit setup action.
+        self.say(prompt)
+        return default
+
+    def run(self, args: list[str], *, capture: bool = False, quiet: bool = False, timeout: int | None = None):
+        result = self.screen.manager_app.manager.run(args, capture=True, quiet=quiet, timeout=timeout)
+        if result.stdout and not quiet:
+            self.say(result.stdout.rstrip())
+        return result
+
+
+class RagScreen(Screen[None]):
+    """Manage local notes indexing without leaving the Textual interface."""
+
+    CSS = """
+    #rag-page { height: 1fr; overflow-y: auto; padding: 1 3; }
+    .rag-card { height: auto; border: round #30363d; background: #161b22; padding: 1 2; margin-bottom: 1; }
+    .rag-title { color: #f0f6fc; text-style: bold; }
+    .rag-note { height: auto; color: #8b949e; padding: 0 0 1 0; }
+    .rag-row { height: auto; }
+    .rag-row Input, .rag-row Select { width: 1fr; margin-right: 1; }
+    .rag-actions { height: auto; }
+    .rag-actions Button { width: auto; min-width: 13; margin: 0 1 0 0; }
+    #rag-log { height: 12; min-height: 7; border: round #30363d; background: #0d1117; margin: 0 0 1 0; }
+    #rag-actions { grid-size: 3; grid-gutter: 0 1; height: auto; margin: 0 0 1 0; }
+    #rag-actions Button { width: 1fr; }
+    #rag-backups { width: 1fr; margin-bottom: 1; }
+    """
+    BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back")]
+
+    def __init__(self, manager_app: ManagerTui) -> None:
+        super().__init__()
+        self.manager_app = manager_app
+        from rag import RagManager
+        self.rag = RagManager(_RagUiReporter(self))
+        self.config = self.rag.load_config()
+        self.busy = False
+        self.distros: list[str] = []
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=False)
+        with VerticalScroll(id="rag-page"):
+            with Vertical(classes="rag-card"):
+                yield Static("Local knowledge", classes="rag-title")
+                yield Static("Choose a folder, build a private search index, and connect it to OpenCode. All indexing stays on this computer.", classes="rag-note")
+                yield Static("SOURCE FOLDER", classes="card-label")
+                with Horizontal(classes="rag-row"):
+                    yield Input(placeholder="Folder path, for example C:\\Users\\you\\Documents", id="rag-source")
+                    yield Button("Use this folder", id="rag-set-source", variant="primary")
+                yield Static("No source folder selected", id="rag-status", classes="rag-note")
+            with Vertical(classes="rag-card"):
+                yield Static("INDEX", classes="rag-title")
+                yield Static("Set up the environment once. This may install Python 3.12 if required. Scan and preview before building; later builds update the existing index.", classes="rag-note")
+                with Horizontal(classes="rag-row"):
+                    yield Select([("CPU · recommended", "cpu"), ("CUDA 12.8", "cuda"), ("Default PyPI", "default")], value="cpu", id="rag-torch")
+                    yield Button("Set up environment", id="rag-setup")
+                    yield Button("Check dependencies", id="rag-deps")
+                with Grid(id="rag-actions"):
+                    yield Button("Scan files", id="rag-scan")
+                    yield Button("Preview chunks", id="rag-preview")
+                    yield Button("Build or update index", id="rag-ingest", variant="primary")
+                    yield Button("Rebuild from scratch", id="rag-rebuild")
+                    yield Button("Search index", id="rag-search")
+                    yield Button("Index statistics", id="rag-stats")
+                with Horizontal(classes="rag-row"):
+                    yield Input(placeholder="Search terms", id="rag-query")
+                    yield Input(placeholder="Top results", value="8", id="rag-top-k", type="integer")
+            with Vertical(classes="rag-card"):
+                yield Static("OPENCODE", classes="rag-title")
+                yield Static("Choose the profile where OpenCode runs. Reconnecting updates an older localrag command.", classes="rag-note")
+                with Horizontal(classes="rag-row"):
+                    yield Select([], prompt="Choose profile", id="rag-target")
+                    yield Button("Connect or update", id="rag-connect", variant="primary")
+                    yield Button("Disconnect", id="rag-disconnect")
+            with Vertical(classes="rag-card"):
+                yield Static("BACKUP & RESTORE", classes="rag-title")
+                yield Static("Backups include the index and its ingestion settings.", classes="rag-note")
+                yield Select([], prompt="Choose a saved backup", id="rag-backups")
+                with Horizontal(classes="rag-actions"):
+                    yield Button("Create backup", id="rag-backup")
+                    yield Button("Restore selected", id="rag-restore")
+                    yield Button("Delete index", id="rag-delete", variant="error")
+            yield RichLog(id="rag-log", markup=False, wrap=True, highlight=False)
+            with Horizontal(classes="rag-actions"):
+                yield Button("Refresh status", id="rag-refresh")
+                yield Button("Back to dashboard", id="rag-back")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#rag-source", Input).value = str(self.config.get("source_dir", ""))
+        if self.manager_app.manager.windows:
+            result = self.manager_app.manager.run(["wsl.exe", "--list", "--quiet"], capture=True, quiet=True)
+            self.distros = [line.replace("\x00", "").strip().lstrip("*").strip() for line in result.stdout.splitlines()]
+            self.distros = [name for name in self.distros if name and not name.lower().startswith("docker-desktop")]
+            choices = [("This computer · Windows OpenCode", "windows")] + [(f"WSL · {name}", f"wsl:{name}") for name in self.distros]
+        else:
+            choices = [("This Linux profile", "linux")]
+        target = self.query_one("#rag-target", Select)
+        target.set_options(choices)
+        if choices:
+            target.value = choices[0][1]
+        self._refresh_state()
+        self._refresh_backups()
+        self.query_one("#rag-source", Input).focus()
+
+    def _thread_log(self, text: str) -> None:
+        try:
+            self.app.call_from_thread(self._append_log, str(text))
+        except RuntimeError:
+            pass
+
+    def _append_log(self, text: str) -> None:
+        if self.is_mounted and text.strip():
+            self.query_one("#rag-log", RichLog).write(text)
+
+    def _refresh_state(self) -> None:
+        source = str(self.config.get("source_dir", "")).strip()
+        paths = self.rag.refresh_paths(self.config)
+        ready = self.rag.venv_python() is not None
+        indexed = (paths["index"] / "manifest.json").is_file()
+        self.query_one("#rag-status", Static).update(
+            f"Environment: {'ready' if ready else 'needs setup'}   ·   Index: {'ready' if indexed else 'not built'}\n"
+            f"Source: {source or 'not selected'}"
+        )
+        for action in ("scan", "preview", "ingest", "rebuild", "search", "stats", "backup", "restore", "delete"):
+            button = self.query_one(f"#rag-{action}", Button)
+            button.disabled = not bool(source) or self.busy
+        for action in ("connect", "disconnect"):
+            self.query_one(f"#rag-{action}", Button).disabled = not indexed or self.busy
+        self.query_one("#rag-setup", Button).disabled = self.busy
+        self.query_one("#rag-deps", Button).disabled = self.busy
+        self.query_one("#rag-set-source", Button).disabled = self.busy
+
+    def _refresh_backups(self) -> list[Path]:
+        paths = self.rag.refresh_paths(self.config)
+        files = sorted(paths["reports"].glob("index-backup-*.tar.gz"), reverse=True) if paths["reports"].exists() else []
+        select = self.query_one("#rag-backups", Select)
+        select.set_options([(file.name, str(file)) for file in files])
+        select.disabled = not files or self.busy
+        self.query_one("#rag-restore", Button).disabled = not files or self.busy
+        return files
+
+    def _start_task(self, label: str, operation: Any) -> None:
+        if self.busy:
+            return
+        self.busy = True
+        self._refresh_state()
+        self._append_log(f"\n{label}…")
+        self.run_worker(lambda: self._execute_task(label, operation), thread=True, exclusive=True)
+
+    def _execute_task(self, label: str, operation: Any) -> None:
+        try:
+            result = operation()
+            if isinstance(result, str):
+                self._thread_log(result)
+            success = result is not False and (result is None or result is True or (isinstance(result, int) and result == 0) or (hasattr(result, "returncode") and result.returncode == 0) or isinstance(result, str))
+            message = "Completed." if success else "Finished with an error. Review the output above."
+        except Exception as exc:
+            message = f"{type(exc).__name__}: {exc}"
+        self.app.call_from_thread(self._task_finished, label, message)
+
+    def _task_finished(self, label: str, message: str) -> None:
+        self.busy = False
+        self._append_log(f"{label}: {message}")
+        self._refresh_state()
+        self._refresh_backups()
+
+    def _paths(self) -> tuple[str, dict[str, Path]] | None:
+        source = str(self.config.get("source_dir", "")).strip()
+        if not source:
+            self.notify("Choose a source folder first.", title="Source required", severity="warning")
+            return None
+        return source, self.rag.refresh_paths(self.config)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        button = event.button.id
+        if button in ("rag-back",):
+            self.app.pop_screen()
+        elif button == "rag-refresh":
+            self._refresh_state(); self._refresh_backups()
+        elif button == "rag-set-source":
+            raw = self.query_one("#rag-source", Input).value.strip()
+            path = Path(raw).expanduser() if raw else None
+            if not path or not path.is_dir():
+                self.notify("Enter an existing folder path.", title="Folder not found", severity="warning")
+                return
+            self.config["source_dir"] = str(path.resolve())
+            self.rag.save_config(self.config)
+            self._refresh_state(); self._refresh_backups()
+        elif button == "rag-setup":
+            mode = str(self.query_one("#rag-torch", Select).value)
+            self._start_task("RAG environment setup", lambda: self.rag.setup(torch_mode=mode))
+        elif button == "rag-deps":
+            self._start_task("Dependency check", self.rag.check_dependencies)
+        elif button in ("rag-scan", "rag-preview", "rag-ingest", "rag-rebuild", "rag-search", "rag-stats"):
+            selected = self._paths()
+            if not selected:
+                return
+            source, paths = selected
+            actions = {
+                "rag-scan": lambda: self.rag.pipeline("scan", source=source, paths=paths),
+                "rag-preview": lambda: self.rag.pipeline("preview", "--limit", "5", source=source, paths=paths),
+                "rag-ingest": lambda: self.rag.pipeline("ingest", source=source, paths=paths),
+                "rag-rebuild": lambda: self.app.push_screen(ConfirmActionScreen("Rebuilding replaces the current index. Continue?", confirm_label="Rebuild"), lambda ok: self._start_task("Rebuild index", lambda: self.rag.pipeline("ingest", "--rebuild", source=source, paths=paths)) if ok else None),
+                "rag-stats": lambda: self.rag.pipeline("stats", source=source, paths=paths),
+            }
+            if button == "rag-search":
+                query = self.query_one("#rag-query", Input).value.strip()
+                top_k = self.query_one("#rag-top-k", Input).value.strip() or "8"
+                if not query:
+                    self.notify("Enter a search phrase first.", title="Search", severity="warning")
+                    return
+                if not top_k.isdigit() or not 1 <= int(top_k) <= 50:
+                    self.notify("Top results must be between 1 and 50.", title="Search", severity="warning")
+                    return
+                self._start_task("Search index", lambda: self.rag.pipeline("search", "--query", query, "--top-k", top_k, source=source, paths=paths))
+            elif button == "rag-rebuild":
+                actions[button]()
+            else:
+                action_names = {"rag-scan": "Scan files", "rag-preview": "Preview chunks", "rag-ingest": "Build or update index", "rag-stats": "Index statistics"}
+                self._start_task(action_names[button], actions[button])
+        elif button in ("rag-connect", "rag-disconnect"):
+            target_value = str(self.query_one("#rag-target", Select).value)
+            target = "wsl" if target_value.startswith("wsl:") else target_value
+            distro = target_value.removeprefix("wsl:") if target == "wsl" else None
+            action = self.rag.connect_opencode if button == "rag-connect" else self.rag.disconnect_opencode
+            name = "Connect OpenCode" if button == "rag-connect" else "Disconnect OpenCode"
+            self._start_task(name, lambda: action(target=target, distro=distro))
+        elif button == "rag-backup":
+            selected = self._paths()
+            if selected:
+                _, paths = selected
+                self._start_task("Create index backup", lambda: self._create_backup(paths))
+        elif button == "rag-restore":
+            selected = str(self.query_one("#rag-backups", Select).value)
+            if not selected:
+                return
+            paths = self.rag.refresh_paths(self.config)
+            self.app.push_screen(ConfirmActionScreen("Restoring replaces the current index and ingestion settings. Continue?", confirm_label="Restore"), lambda ok: self._start_task("Restore index", lambda: self._restore_backup(Path(selected), paths)) if ok else None)
+        elif button == "rag-delete":
+            selected = self._paths()
+            if selected:
+                _, paths = selected
+                self.app.push_screen(ConfirmActionScreen("Permanently delete this source's built index? Your source files will stay untouched.", confirm_label="Delete index"), lambda ok: self._start_task("Delete index", lambda: shutil.rmtree(paths["index"], ignore_errors=True)) if ok else None)
+
+    @staticmethod
+    def _create_backup(paths: dict[str, Path]) -> str:
+        import tarfile
+        from datetime import datetime
+        paths["reports"].mkdir(parents=True, exist_ok=True)
+        archive = paths["reports"] / f"index-backup-{datetime.now():%Y%m%d-%H%M%S}.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            if paths["index"].exists(): tar.add(paths["index"], arcname="index")
+            if paths["config"].exists(): tar.add(paths["config"], arcname="config")
+        return f"Backup created: {archive}"
+
+    @staticmethod
+    def _restore_backup(archive: Path, paths: dict[str, Path]) -> str:
+        import tarfile
+        import tempfile
+        with tarfile.open(archive, "r:gz") as tar:
+            with tempfile.TemporaryDirectory() as temp_dir:
+                tar.extractall(temp_dir, filter="data")
+                temp = Path(temp_dir)
+                for name in ("index", "config"):
+                    candidate = temp / name
+                    if candidate.exists():
+                        shutil.rmtree(paths[name], ignore_errors=True)
+                        shutil.copytree(candidate, paths[name])
+        return "Restore completed."
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
 
 
 class ModelDownloadScreen(Screen[None]):
