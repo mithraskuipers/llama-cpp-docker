@@ -127,58 +127,61 @@ class ManagerTui(App[int]):
     SUB_TITLE = "Local AI, made simple"
     CSS = """
     Screen {
-        background: #0d1117;
-        color: #e6edf3;
-        overflow-x: auto;
+        background: #0b0d12;
+        color: #f5f7fb;
+        overflow-x: hidden;
         overflow-y: auto;
     }
     Header {
-        background: #0d1117;
-        color: #e6edf3;
-        height: 1;
+        background: #0b0d12;
+        color: #f5f7fb;
+        height: 2;
+        padding: 0 2;
     }
     Footer {
-        background: #161b22;
-        color: #c9d1d9;
+        background: #151922;
+        color: #aeb8c8;
+        height: 2;
     }
     #page {
         width: 100%;
         height: 1fr;
-        padding: 0 1;
-        overflow-x: auto;
+        padding: 1 2;
+        min-width: 0;
+        overflow-x: hidden;
         overflow-y: auto;
     }
     #welcome {
         height: auto;
-        padding: 0 0 1 0;
-        color: #8b949e;
+        padding: 0 1 2 1;
+        color: #9da8ba;
     }
     #welcome-title {
-        color: #f0f6fc;
+        color: #ffffff;
         text-style: bold;
     }
     #status-grid {
         grid-size: 4;
-        grid-gutter: 0 1;
+        grid-gutter: 1 1;
         height: auto;
-        margin: 0 0 1 0;
+        margin: 0 0 2 0;
     }
     .status-card {
         height: auto;
-        min-height: 3;
-        border: round #30363d;
-        background: #161b22;
-        padding: 0 1;
+        min-height: 5;
+        border: round #2b3445;
+        background: #151922;
+        padding: 1 2;
     }
     .card-label {
-        color: #8b949e;
+        color: #8995aa;
         text-style: bold;
     }
     .card-value {
-        color: #e6edf3;
+        color: #f5f7fb;
         text-style: bold;
     }
-    .chat-url { height: auto; color: #58a6ff; }
+    .chat-url { height: auto; color: #72a7ff; padding-top: 1; }
     #section-grid {
         grid-size: 2;
         grid-rows: auto;
@@ -187,62 +190,63 @@ class ManagerTui(App[int]):
     }
     .action-group {
         height: auto;
-        border: round #30363d;
-        background: #161b22;
-        padding: 0 1 1 1;
+        border: round #2b3445;
+        background: #151922;
+        padding: 1 2 2 2;
+        margin-bottom: 2;
     }
     .section-title {
-        height: 1;
+        height: 2;
         padding: 0 1;
-        background: #21262d;
-        color: #f0f6fc;
+        background: #202737;
+        color: #ffffff;
         text-style: bold;
         content-align: left middle;
     }
     .action-description {
         height: auto;
-        padding: 0 1 1 1;
-        color: #8b949e;
+        padding: 1 1 2 1;
+        color: #9da8ba;
     }
     Button {
-        width: auto;
-        min-width: 10;
+        width: 1fr;
+        min-width: 18;
         height: 3;
         padding: 0 2;
         margin: 0 1 1 0;
         border: none;
-        background: #21262d;
-        color: #c9d1d9;
+        background: #252d3b;
+        color: #eef2f8;
         content-align: center middle;
     }
     Button:hover {
-        background: #30363d;
+        background: #36445b;
         color: #ffffff;
     }
     Button:focus {
-        background: #30363d;
+        background: #36445b;
         color: #ffffff;
         text-style: bold;
     }
     Button:disabled {
-        background: #161b22;
+        background: #1b202b;
         color: #6e7681;
         text-style: none;
     }
     Button.-primary {
-        background: #1f6feb;
+        background: #3478e5;
         color: #ffffff;
     }
     Button.-primary:hover, Button.-primary:focus {
-        background: #388bfd;
+        background: #5594f2;
         color: #ffffff;
     }
     Button.-error {
-        background: #da3633;
+        background: #b94a52;
         color: #ffffff;
     }
     Button.-error:hover, Button.-error:focus {
-        background: #f85149;
+        background: #d96870;
         color: #ffffff;
     }
     .action-group Button {
@@ -250,16 +254,21 @@ class ManagerTui(App[int]):
         margin: 0 0 1 0;
     }
     Input {
-        border: tall #414d63;
-        background: #151923;
+        border: tall #39455c;
+        background: #151922;
         color: #eef1f6;
+        min-height: 3;
+        margin-bottom: 1;
     }
     Input:focus {
         border: tall #7aa2f7;
     }
     Select {
-        background: #1d2230;
+        background: #1b2230;
         color: #eef1f6;
+        min-height: 3;
+        margin-bottom: 1;
+        width: 1fr;
     }
     Select SelectCurrent {
         border: tall #414d63;
@@ -284,9 +293,9 @@ class ManagerTui(App[int]):
         padding: 1 0 0 0;
         color: #8b949e;
     }
-    #home-tabs { height: 1fr; overflow-y: auto; }
-    #home-tabs > TabPane { padding: 1 1 0 1; overflow-x: auto; overflow-y: auto; }
-    #overview-actions { grid-size: 2; grid-gutter: 1 1; height: auto; }
+    #home-tabs { height: 1fr; min-width: 0; overflow-y: auto; }
+    #home-tabs > TabPane { padding: 1 1 0 1; min-width: 0; overflow-x: hidden; overflow-y: auto; }
+    #overview-actions { grid-size: 2; grid-gutter: 1 1; height: auto; margin-top: 1; }
     #overview-actions Button { width: 1fr; height: 3; padding: 0 2; }
     .home-actions { height: auto; }
     .home-actions Button { width: 1fr; height: 3; margin: 0 1 1 0; padding: 0 2; }
@@ -297,13 +306,13 @@ class ManagerTui(App[int]):
     #maintenance-actions { height: auto; }
     #maintenance-actions { width: 100%; padding: 0 1; }
     #settings-primary { height: auto; }
-    .dashboard-settings-card { width: 1fr; height: auto; border: round #30363d; background: #161b22; padding: 0 1; margin: 0 1 1 0; }
-    .dashboard-settings-title { height: 1; color: #f0f6fc; text-style: bold; }
-    .dashboard-settings-note { height: 2; color: #8b949e; }
+    .dashboard-settings-card { width: 1fr; height: auto; border: round #2b3445; background: #151922; padding: 1 2; margin: 0 1 2 0; }
+    .dashboard-settings-title { height: 2; color: #ffffff; text-style: bold; }
+    .dashboard-settings-note { height: auto; color: #9da8ba; padding-bottom: 1; }
     .dashboard-settings-actions { height: auto; }
     .dashboard-settings-actions Button { width: 1fr; height: 3; padding: 0 2; margin: 0 0 1 0; }
     #hf-token-state { height: 1; padding: 0; color: #d29922; }
-    #settings-danger { height: auto; border: round #5b3035; background: #1b171a; padding: 0 1; margin: 0 1; }
+    #settings-danger { height: auto; border: round #6b3940; background: #21191d; padding: 1 2; margin: 1 1 2 0; }
     #settings-danger-copy { width: 1fr; height: auto; }
     #settings-danger-title { height: 1; color: #f85149; text-style: bold; }
     #settings-danger-note { height: 1; color: #a8b2c0; }
@@ -312,8 +321,33 @@ class ManagerTui(App[int]):
     #settings-page, #rag-page, #model-page, #downloads-page, #connection-page,
     #library-page, #web-search-page, #web-task-page, #cleanup-confirm-page,
     #cleanup-page {
-        overflow-x: auto;
+        overflow-x: hidden;
         overflow-y: auto;
+        min-width: 0;
+    }
+    .settings-actions, .rag-actions, .model-actions, .download-actions, #task-actions,
+    #opencode-setup-actions, #opencode-task-actions, #interactive-actions,
+    #action-confirm-buttons { height: auto; margin-top: 1; }
+    .settings-actions Button, .rag-actions Button, .model-actions Button,
+    .download-actions Button, #task-actions Button, #opencode-setup-actions Button,
+    #opencode-task-actions Button, #interactive-actions Button, #action-confirm-buttons Button {
+        min-width: 18;
+        height: 3;
+        margin: 0 1 1 0;
+    }
+    @media (max-width: 100) {
+        #page { padding: 1 1; }
+        #status-grid, #overview-actions { grid-size: 1; }
+        #settings-primary, .home-actions, #settings-danger, .rag-row,
+        .settings-actions, .model-actions, .download-actions, #task-actions,
+        #opencode-setup-actions, #opencode-task-actions, #interactive-actions,
+        #action-confirm-buttons { layout: vertical; }
+        #settings-primary > *, .home-actions > *, .rag-row > *,
+        .settings-actions > *, .model-actions > *, .download-actions > *,
+        #task-actions > *, #opencode-setup-actions > *, #opencode-task-actions > *,
+        #interactive-actions > *, #action-confirm-buttons > * { width: 100%; margin-right: 0; }
+        #models-secondary-actions { layout: vertical; }
+        #models-secondary-actions Button { width: 100%; }
     }
     """
     BINDINGS = [
@@ -1138,13 +1172,13 @@ class TuiActionScreen(Screen[bool]):
     """Keep long manager actions inside the TUI and show their output."""
 
     CSS = """
-    #task-page { height: 1fr; padding: 1 3; }
-    .task-card { height: 1fr; border: round #30363d; background: #161b22; padding: 1 2; }
+    #task-page { height: 1fr; padding: 2 3; min-width: 0; }
+    .task-card { height: 1fr; border: round #2b3445; background: #151922; padding: 2 3; min-width: 0; }
     .task-title { color: #f0f6fc; text-style: bold; }
     .task-note { height: auto; color: #8b949e; padding: 0 0 1 0; }
     #task-state { height: auto; text-style: bold; }
     #task-next-step { display: none; height: auto; border: round #238636; background: #0d1b11; color: #3fb950; padding: 1; margin: 0 0 1 0; }
-    #task-log { height: 1fr; min-height: 4; border: round #30363d; background: #0d1117; }
+    #task-log { height: 1fr; min-height: 8; border: round #2b3445; background: #0d1016; }
     #task-actions { height: auto; margin-top: 1; }
     #task-actions Button { width: auto; min-width: 14; margin-right: 1; }
     """
@@ -1726,12 +1760,12 @@ class ConfirmActionScreen(ModalScreen[bool]):
 
 class ContextSettingsScreen(Screen[None]):
     CSS = """
-    #settings-page { height: 1fr; padding: 1 3; }
-    .settings-card { height: auto; border: round #30363d; background: #161b22; padding: 1 2; margin-bottom: 1; }
+    #settings-page { height: 1fr; padding: 2 3; min-width: 0; }
+    .settings-card { height: auto; border: round #2b3445; background: #151922; padding: 2 3; margin-bottom: 2; min-width: 0; }
     .settings-title { color: #f0f6fc; text-style: bold; }
     .settings-note { height: auto; color: #8b949e; padding: 0 0 1 0; }
     .settings-actions { height: auto; }
-    .settings-actions Button { width: auto; min-width: 14; margin-right: 1; }
+    .settings-actions Button { width: 1fr; min-width: 18; margin: 0 1 1 0; }
     #context-choice, #context-custom, #context-shift { width: 1fr; margin-bottom: 1; }
     """
     BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back")]
@@ -1959,8 +1993,8 @@ class RagScreen(Screen[None]):
     """Manage local notes indexing without leaving the Textual interface."""
 
     CSS = """
-    #rag-page { height: 1fr; padding: 0 2; }
-    .rag-card { height: auto; border: round #30363d; background: #161b22; padding: 1 2; margin-bottom: 1; }
+    #rag-page { height: 1fr; padding: 2 3; min-width: 0; }
+    .rag-card { height: auto; border: round #2b3445; background: #151922; padding: 2 3; margin-bottom: 2; min-width: 0; }
     .rag-title { color: #f0f6fc; text-style: bold; }
     .rag-note { height: auto; color: #8b949e; padding: 0 0 1 0; }
     .rag-row { height: auto; }
@@ -1968,7 +2002,7 @@ class RagScreen(Screen[None]):
     .rag-card Button { height: 2; padding: 0 2; margin: 0 1 1 0; }
     .rag-actions { height: auto; }
     .rag-actions Button { width: auto; min-width: 13; margin: 0 1 0 0; }
-    #rag-log { height: 1fr; min-height: 5; border: round #30363d; background: #0d1117; margin: 0; }
+    #rag-log { height: 1fr; min-height: 8; border: round #2b3445; background: #0d1016; margin: 1 0; }
     #rag-actions { grid-size: 3; grid-gutter: 0 1; height: auto; margin: 0 0 1 0; }
     #rag-actions Button { width: 1fr; height: 2; margin: 0 1 0 0; padding: 0 2; }
     .rag-actions Button { height: 2; padding: 0 2; margin: 0 1 1 0; }
@@ -2229,12 +2263,12 @@ class ModelDownloadScreen(Screen[None]):
 
     BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back")]
     CSS = """
-    #model-page { height: 1fr; width: 100%; padding: 0 2; }
-    .model-card { height: 1fr; border: round #30363d; background: #161b22; padding: 0 2; }
+    #model-page { height: 1fr; width: 100%; padding: 2 3; min-width: 0; }
+    .model-card { height: 1fr; border: round #2b3445; background: #151922; padding: 2 3; min-width: 0; }
     .model-title { color: #ffffff; text-style: bold; }
     .model-note { color: #8b949e; height: 1; margin-bottom: 1; }
     #model-input { width: 1fr; margin: 0; }
-    #model-list { width: 1fr; height: 4; margin: 1 0; border: tall #30363d; background: #0d1117; color: #e6edf3; }
+    #model-list { width: 1fr; height: 8; margin: 1 0 2 0; border: tall #2b3445; background: #0d1016; color: #e6edf3; }
     #model-list:focus { border: tall #7aa2f7; }
     #model-selection-note { color: #c9d1d9; height: 1; margin-top: 1; }
     #opencode-model-tip { color: #d29922; height: 1; }
@@ -2366,14 +2400,14 @@ class ModelDownloadsScreen(Screen[None]):
 
     BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back"), Binding("r", "refresh_jobs", "Refresh")]
     CSS = """
-    #downloads-page { height: 1fr; width: 100%; padding: 0 2; }
+    #downloads-page { height: 1fr; width: 100%; padding: 2 3; min-width: 0; }
     .download-card { height: 1fr; padding: 0 1; }
     .download-title { color: #ffffff; text-style: bold; }
     .download-note { color: #a8b2c0; height: auto; }
     .download-label { color: #d3dae5; text-style: bold; height: auto; padding: 1 0 0 0; }
     #download-list { height: 1; color: #e6edf3; margin-bottom: 1; }
     #download-progress { height: 2; color: #58a6ff; margin-bottom: 1; }
-    #job-list { height: 5; margin: 0; }
+    #job-list { height: 8; margin: 1 0; }
     #job-page-nav { height: 2; }
     #job-page-nav Button { height: 2; min-width: 12; padding: 0 2; margin: 0 1 0 0; }
     #job-page-state { width: 1fr; text-align: center; }
@@ -2568,13 +2602,13 @@ class ConnectionDetailsScreen(Screen[None]):
 
     BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back"), Binding("r", "refresh", "Refresh")]
     CSS = """
-    #connection-page { height: 1fr; width: 100%; padding: 0 1; }
-    .connection-card { height: auto; border: round #2b3039; background: #14161c; padding: 0 1; margin: 0; }
+    #connection-page { height: 1fr; width: 100%; padding: 2 3; min-width: 0; }
+    .connection-card { height: auto; border: round #2b3445; background: #151922; padding: 2 3; margin: 0 0 2 0; }
     .connection-title { color: #ffffff; text-style: bold; }
     .connection-note { color: #a8b2c0; height: 1; }
     #connection-status { height: 1; text-style: bold; }
-    #connection-info { height: 7; color: #eef1f6; padding: 0 1; border: round #2b3039; background: #151923; }
-    #connection-logs { height: 5; color: #c6cdd9; padding: 0 1; border: round #2b3039; background: #151923; }
+    #connection-info { height: 8; color: #eef1f6; padding: 1 2; border: round #2b3445; background: #151922; }
+    #connection-logs { height: 8; color: #c6cdd9; padding: 1 2; border: round #2b3445; background: #151922; }
     .connection-actions { height: auto; }
     .connection-actions Button { width: auto; min-width: 10; height: 2; padding: 0 2; margin: 0 1 1 0; }
     """
@@ -2671,15 +2705,15 @@ class ModelLibraryScreen(Screen[None]):
 
     BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back"), Binding("r", "refresh", "Refresh")]
     CSS = """
-    #library-page { height: 1fr; width: 100%; padding: 0 2; }
-    .library-card { height: 1fr; border: round #2b3039; background: #14161c; padding: 0 1; }
+    #library-page { height: 1fr; width: 100%; padding: 2 3; min-width: 0; }
+    .library-card { height: 1fr; border: round #2b3445; background: #151922; padding: 2 3; min-width: 0; }
     .library-title { color: #ffffff; text-style: bold; }
     .library-note { color: #a8b2c0; height: 1; }
     .library-section { color: #d3dae5; text-style: bold; height: 1; }
     #library-list { height: 2; color: #eef1f6; padding: 0 1; border: round #2b3039; background: #151923; }
     #library-selected { height: 3; color: #eef1f6; padding: 0 1; border: round #2b3039; background: #151923; }
     #library-state { height: 1; color: #d29922; }
-    #library-model-select { width: 1fr; height: 4; margin: 0; }
+    #library-model-select { width: 1fr; height: 8; margin: 1 0; }
     #library-page-nav { height: 2; }
     #library-page-nav Button { height: 2; min-width: 12; margin: 0 1 0 0; padding: 0 2; }
     #library-page-state { width: 1fr; text-align: center; }
@@ -3046,8 +3080,8 @@ class WebSearchScreen(Screen[None]):
 
     BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back"), Binding("r", "refresh_status", "Refresh")]
     CSS = """
-    #web-search-page { height: 1fr; width: 100%; padding: 0 1; }
-    .web-card { height: auto; border: round #2b3039; background: #14161c; padding: 0 1; margin: 0 0 0 0; }
+    #web-search-page { height: 1fr; width: 100%; padding: 2 3; min-width: 0; }
+    .web-card { height: auto; border: round #2b3445; background: #151922; padding: 2 3; margin: 0 0 2 0; min-width: 0; }
     .web-title { color: #ffffff; text-style: bold; }
     .web-muted { color: #a8b2c0; }
     .web-select-hint { height: 1; color: #d3dae5; text-style: bold; }
@@ -3056,7 +3090,7 @@ class WebSearchScreen(Screen[None]):
     .web-actions { height: auto; }
     .web-actions Button { width: auto; min-width: 10; height: 2; padding: 0 2; margin: 0 1 1 0; }
     #back { margin: 1 0; height: 2; min-width: 18; padding: 0 2; }
-    #web-log { height: 3; min-height: 3; border: round #30363d; background: #0d1117; margin: 0; }
+    #web-log { height: 8; min-height: 8; border: round #2b3445; background: #0d1016; margin: 1 0 2 0; }
     ModalScreen { align: center middle; background: #000000 70%; }
     #confirm-box { width: 64; max-width: 90%; height: auto; border: round #6c86ad; background: #1d222b; padding: 1 1; }
     #confirm-box Static { height: auto; padding: 0 0 1 0; }
@@ -3270,13 +3304,13 @@ class WebSearchActionScreen(Screen[bool]):
 
     BINDINGS = [Binding("escape", "back", "Back", show=False), Binding("q", "back", "Back", show=False)]
     CSS = """
-    #web-task-page { height: 1fr; padding: 1 3; }
-    #web-task-card { height: 1fr; border: round #30363d; background: #161b22; padding: 1 2; }
+    #web-task-page { height: 1fr; padding: 2 3; min-width: 0; }
+    #web-task-card { height: 1fr; border: round #2b3445; background: #151922; padding: 2 3; min-width: 0; }
     #web-task-title { height: auto; color: #f0f6fc; text-style: bold; }
     #web-task-note { height: auto; color: #a8b2c0; padding: 0 0 1 0; }
     #web-task-state { height: auto; color: #a8b2c0; text-style: bold; padding: 0 0 1 0; }
     #web-task-result { display: none; height: auto; border: round #238636; background: #0d1b11; color: #3fb950; padding: 1; margin: 0 0 1 0; }
-    #web-task-log { height: 1fr; min-height: 6; border: round #30363d; background: #0d1117; }
+    #web-task-log { height: 1fr; min-height: 8; border: round #2b3445; background: #0d1016; }
     #web-task-actions { height: auto; margin-top: 1; }
     #web-task-actions Button { width: auto; min-width: 18; height: 3; padding: 0 2; }
     """
@@ -3482,9 +3516,9 @@ class ConfirmDeleteAllScreen(Screen[tuple[bool, bool] | None]):
 
 class CleanupScreen(Screen[None]):
     CSS = """
-    #cleanup-page { height: 1fr; padding: 1 3; }
-    #cleanup-card { height: 1fr; border: round #30363d; background: #161b22; padding: 1 2; }
-    #cleanup-log { height: 1fr; min-height: 8; border: round #30363d; background: #0d1117; }
+    #cleanup-page { height: 1fr; padding: 2 3; min-width: 0; }
+    #cleanup-card { height: 1fr; border: round #2b3445; background: #151922; padding: 2 3; min-width: 0; }
+    #cleanup-log { height: 1fr; min-height: 8; border: round #2b3445; background: #0d1016; }
     #cleanup-status { height: auto; color: #8b949e; padding: 0 0 1 0; }
     #cleanup-actions { height: auto; margin-top: 1; }
     """
