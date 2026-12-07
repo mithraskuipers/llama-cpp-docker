@@ -837,7 +837,7 @@ class Manager:
         (ROOT / ".image-mode").write_text(mode + "\n", encoding="utf-8")
         self.say(f"Image installed: {image}", "green")
         self.say("No model was downloaded and the service was not started.", "green")
-        self.say("Choose option 7 when you want to select a model, download it if needed, and start llama.cpp.", "cyan")
+        self.say("Next, choose a model from the dashboard. It will download if needed, then llama.cpp will start.", "cyan")
         return True
 
     def start_service(self, *, restart: bool = False, force: bool = False) -> bool:

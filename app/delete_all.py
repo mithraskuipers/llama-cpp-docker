@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -212,7 +213,20 @@ class Cleanup:
 
     def remove_local_settings(self, *, remove_models: bool) -> None:
         self.emit("\nRemoving project settings and generated data...")
-        paths = [".env", ".backend", ".image-mode", "cache", ".data/searxng", "app/__pycache__", "__pycache__"]
+        self._remove_configured_rag_data()
+        paths = [
+            ".env",
+            ".backend",
+            ".image-mode",
+            "cache",
+            ".data/searxng",
+            ".rag",
+            ".rag-venv",
+            "rag-workspace",
+            "models/.download-state.json",
+            "app/__pycache__",
+            "__pycache__",
+        ]
         if remove_models:
             paths.append("models")
         else:
@@ -238,6 +252,34 @@ class Cleanup:
             # so Windows cannot delete it from inside. Defer removal to a
             # detached helper that runs after this process exits.
             self._schedule_venv_removal(venv_path)
+
+    def _remove_configured_rag_data(self) -> None:
+        """Remove generated RAG data in a custom workspace without touching sources."""
+        config_path = ROOT / ".rag" / "config.json"
+        try:
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, json.JSONDecodeError):
+            return
+        if not isinstance(config, dict):
+            return
+        source = str(config.get("source_dir", "")).strip()
+        name = Path(source).name or "default"
+        name = "".join(char if char.isalnum() or char in "._-" else "_" for char in name) or "default"
+        workspace = Path(str(config.get("workspace_root", ROOT / "rag-workspace"))).expanduser()
+        project = workspace / "projects" / name
+        if project.is_symlink() or not project.is_dir():
+            return
+        resolved_project = project.resolve()
+        for folder in ("index", "reports", "config"):
+            target = project / folder
+            if target.is_symlink() or not target.exists():
+                continue
+            try:
+                target.resolve().relative_to(resolved_project)
+                self._force_remove(target)
+                self.emit(f"  Removed RAG {folder} from configured workspace")
+            except (OSError, ValueError) as exc:
+                self.problems.append(f"Could not safely remove RAG {folder} from its configured workspace: {exc}")
 
     def _schedule_venv_removal(self, venv_path: Path) -> None:
         script = (

@@ -289,7 +289,8 @@ class ManagerTui(App[int]):
                             yield Static("GPU", classes="card-label")
                             yield Static("Checking NVIDIA hardware...", id="gpu-value", classes="card-value")
                     with Vertical(classes="action-group"):
-                        yield Static("SERVICE CONTROLS", classes="section-title")
+                        yield Static("GETTING STARTED", classes="section-title")
+                        yield Static("1. Settings → Install server image.  2. Models → Choose model & start. The model downloads if needed, then the service starts.", classes="action-description")
                         with Grid(id="overview-actions"):
                             yield Button("Start service", id="start", variant="primary")
                             yield Button("Stop service", id="stop")
@@ -300,7 +301,7 @@ class ManagerTui(App[int]):
                         yield Static("MODEL LIBRARY", classes="section-title")
                         yield Static("Choose, download, and manage models.", classes="action-description")
                         with Horizontal(classes="home-actions"):
-                            yield Button("Add a model", id="models", variant="primary")
+                            yield Button("Choose model & start", id="models", variant="primary")
                             yield Button("Browse model files", id="cache")
                             yield Button("Downloads", id="downloads")
                         yield Static("No model downloads running", id="download-summary", classes="action-description")
@@ -316,11 +317,11 @@ class ManagerTui(App[int]):
                     with Vertical(classes="action-group"):
                         yield Static("SETUP & PREFERENCES", classes="section-title")
                         with Grid(id="maintenance-actions"):
-                            yield Button("Install server", id="install")
-                            yield Button("Uninstall server", id="uninstall")
+                            yield Button("Install server image", id="install")
+                            yield Button("Remove server image", id="uninstall")
                             yield Button("Context window", id="context")
                             yield Button("Hugging Face token", id="token")
-                            yield Button("Delete all project data", id="deleteall", variant="error")
+                            yield Button("Full reset…", id="deleteall", variant="error")
                         yield Static("Checking token status...", id="hf-token-state", classes="action-description")
             yield Static("Ctrl + ← / → switch sections · Tab moves between controls · Enter selects · R refreshes · Q quits", id="footer-note")
         yield Footer()
@@ -538,7 +539,7 @@ class ManagerTui(App[int]):
             self.notify("Install the llama.cpp image first, then return here to start the service.", title="Installation required", severity="warning", timeout=8)
             return
         if action == "models" and self._backend_label == "Not installed":
-            self.notify("Install the llama.cpp image first, then add a model.", title="Installation required", severity="warning", timeout=8)
+            self.notify("First install the server image in Settings. Then choose a model here; it will download if needed and start the service.", title="Installation required", severity="warning", timeout=8)
             return
         needs_docker = {"start", "stop", "restart", "install", "uninstall", "models"}
         if action in needs_docker and not self._docker_label.startswith("Ready"):
@@ -560,7 +561,7 @@ class ManagerTui(App[int]):
         elif action == "uninstall":
             self.push_screen(ConfirmActionScreen("Remove the llama.cpp container and project images? Your .env file and model files will stay."), self._uninstall_confirmed)
         elif action == "models":
-            self.push_screen(ModelDownloadScreen(self))
+            self.push_screen(ModelDownloadScreen(self, purpose="start"))
         elif action in ("start", "restart"):
             env = self.manager.env()
             router = env.get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on")
@@ -1418,14 +1419,14 @@ class InstallScreen(Screen[None]):
         yield Header(show_clock=False)
         with Vertical(id="settings-page"):
             with Vertical(classes="settings-card"):
-                yield Static("Install llama.cpp", classes="settings-title")
-                yield Static("Choose the compute backend and image type. Installation builds or downloads the server image only; it does not download a model or start the service.", classes="settings-note")
+                yield Static("Step 1 of 2 · Install server image", classes="settings-title")
+                yield Static("Choose CPU or NVIDIA and an image type. This installs the server image only. Next, open Models → Choose model & start to download a model if needed and start the service.", classes="settings-note")
                 yield Static("COMPUTE BACKEND", classes="card-label")
                 yield Select([("CPU · works on all systems", "cpu"), ("NVIDIA CUDA · requires Docker GPU support", "cuda")], value="cpu", id="install-profile")
                 yield Static("IMAGE TYPE", classes="card-label")
                 yield Select([("Official prebuilt image · fastest setup", "prebuilt"), ("Build from source · customizable", "source")], value="prebuilt", id="install-mode")
                 with Horizontal(classes="settings-actions"):
-                    yield Button("Install image", id="install-image", variant="primary")
+                    yield Button("Install server image", id="install-image", variant="primary")
                     yield Button("Back", id="back")
         yield Footer()
 
@@ -1770,11 +1771,11 @@ class ModelDownloadScreen(Screen[None]):
         yield Header(show_clock=False)
         with Vertical(id="model-page"):
             with Vertical(classes="model-card"):
-                yield Static("Choose a model to start" if self.purpose == "start" else "Add a model", classes="model-title")
+                yield Static("Step 2 of 2 · Choose model & start" if self.purpose == "start" else "Add a model", classes="model-title")
                 yield Static(
                     "Choose a suggestion or enter a Hugging Face repository. Downloads run in the background."
                     if self.purpose != "start" else
-                    "Choose a model. Downloads run in the background.",
+                    "Choose a model. It downloads if needed, then the service starts.",
                     classes="model-note",
                 )
                 yield Static("SUGGESTED MODELS", classes="model-title")
@@ -2848,11 +2849,11 @@ class ConfirmDeleteAllScreen(Screen[tuple[bool, bool] | None]):
         yield Header(show_clock=False)
         with Vertical(id="cleanup-confirm-page"):
             with Vertical(id="cleanup-confirm-card"):
-                yield Static("Delete all project resources", id="cleanup-confirm-title")
-                yield Static("This removes project containers and images, generated search data, .env, the Python environment, and app-managed OpenCode setup. Source files and Git history stay in place.")
-                yield Static("Model files are kept unless you choose the separate option below.")
-                yield Checkbox("Also delete every model file, including manually added GGUFs", id="cleanup-remove-models")
-                yield Static("To continue, type DELETE exactly.")
+                yield Static("Full reset · remove app data and Docker resources", id="cleanup-confirm-title")
+                yield Static("Will remove: llama.cpp and SearXNG containers, their project images and network, saved settings and tokens, RAG and search data, the Python environment, app-managed OpenCode setup, and download history.")
+                yield Static("Downloaded and manually added model files are kept by default. Choose below to remove them too. Project source files and Git history stay.")
+                yield Checkbox("Also delete all model files (downloads, partial downloads, and manual GGUFs)", id="cleanup-remove-models")
+                yield Static("This cannot be undone. Type DELETE to confirm.")
                 yield Input(placeholder="Type DELETE", id="cleanup-confirm-input")
                 with Horizontal(id="cleanup-confirm-actions"):
                     yield Button("Cancel", id="cancel")
