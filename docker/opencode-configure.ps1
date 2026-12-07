@@ -186,12 +186,15 @@ function Invoke-WslStream([string]$Command, [string]$Distro) {
 
 function Install-WslPlugin([string]$BaseURL, [int]$Context, [bool]$RouterMode, [string]$Distro) {
     $pluginText = [System.IO.File]::ReadAllText((Join-Path $root 'docker/opencode-plugin/index.ts'))
-    $settingsText = @{ baseURL = $BaseURL; context = $Context; routerMode = $RouterMode; managedBy = 'llama-cpp-docker' } | ConvertTo-Json -Compress
+    $networkMode = Invoke-Wsl 'wslinfo --networking-mode 2>/dev/null || true' $Distro
+    $mode = $networkMode.Output.Trim().ToLowerInvariant()
+    if ($mode -notin @('nat','mirrored')) { $mode = 'nat' }
+    $settingsText = @{ baseURL = $BaseURL; context = $Context; routerMode = $RouterMode; wslHost = $true; networkMode = $mode; managedBy = 'llama-cpp-docker' } | ConvertTo-Json -Compress
     $plugin64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pluginText))
     $settings64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($settingsText))
     $sourceHash = Get-FileHashHex (Join-Path $root 'docker/opencode-plugin/index.ts')
     $legacyCheck = 'if [ -e "$target/llama-cpp-discovery.ts" ] || [ -e "$target/llama-cpp-discovery.settings.json" ]; then [ -f "$target/llama-cpp-discovery.ts" ] && [ "$(sha256sum "$target/llama-cpp-discovery.ts" | cut -d" " -f1)" = "' + $sourceHash + '" ] || exit 4; if [ -f "$target/llama-cpp-discovery.settings.json" ]; then grep -q "\\\"baseURL\\\"" "$target/llama-cpp-discovery.settings.json" && grep -q "\\\"context\\\"" "$target/llama-cpp-discovery.settings.json" && grep -q "\\\"routerMode\\\"" "$target/llama-cpp-discovery.settings.json" && ! grep -q "\\\"managedBy\\\"" "$target/llama-cpp-discovery.settings.json" || exit 4; fi; fi; '
-    $command = 'set -eu; config="${XDG_CONFIG_HOME:-$HOME/.config}"; target="$config/opencode/plugins"; mkdir -p "$target"; if [ -f "$target/llama-cpp-docker.manifest" ]; then grep -qx "APP_ID=llama-cpp-docker" "$target/llama-cpp-docker.manifest" || exit 4; [ "$(sha256sum "$target/llama-cpp-discovery.ts" | cut -d" " -f1)" = "$(sed -n "s/^PLUGIN_SHA256=//p" "$target/llama-cpp-docker.manifest")" ] || exit 5; [ "$(sha256sum "$target/llama-cpp-discovery.settings.json" | cut -d" " -f1)" = "$(sed -n "s/^SETTINGS_SHA256=//p" "$target/llama-cpp-docker.manifest")" ] || exit 5; else ' + $legacyCheck + 'fi; printf %s ' + $plugin64 + ' | base64 -d > "$target/llama-cpp-discovery.ts"; printf %s ' + $settings64 + ' | base64 -d > "$target/llama-cpp-discovery.settings.json"; chmod 600 "$target/llama-cpp-discovery.settings.json"; printf "APP_ID=llama-cpp-docker\nPLUGIN_SHA256=%s\nSETTINGS_SHA256=%s\n" "$(sha256sum "$target/llama-cpp-discovery.ts" | cut -d" " -f1)" "$(sha256sum "$target/llama-cpp-discovery.settings.json" | cut -d" " -f1)" > "$target/llama-cpp-docker.manifest"; chmod 600 "$target/llama-cpp-docker.manifest"; printf "Installed dynamic model discovery in %s\n" "$target"'
+    $command = 'set -eu; config="${XDG_CONFIG_HOME:-$HOME/.config}"; target="$config/opencode/plugins"; mkdir -p "$target"; if [ -f "$target/llama-cpp-docker.manifest" ]; then grep -qx "APP_ID=llama-cpp-docker" "$target/llama-cpp-docker.manifest" || exit 4; [ "$(sha256sum "$target/llama-cpp-discovery.ts" | cut -d" " -f1)" = "$(sed -n "s/^PLUGIN_SHA256=//p" "$target/llama-cpp-docker.manifest")" ] || exit 5; [ "$(sha256sum "$target/llama-cpp-discovery.settings.json" | cut -d" " -f1)" = "$(sed -n "s/^SETTINGS_SHA256=//p" "$target/llama-cpp-docker.manifest")" ] || exit 5; else ' + $legacyCheck + 'fi; printf %s ' + $plugin64 + ' | base64 -d > "$target/llama-cpp-discovery.ts"; printf %s ' + $settings64 + ' | base64 -d > "$target/llama-cpp-discovery.settings.json"; chmod 600 "$target/llama-cpp-discovery.settings.json"; printf "APP_ID=llama-cpp-docker\nPLUGIN_SHA256=%s\nSETTINGS_SHA256=%s\n" "$(sha256sum "$target/llama-cpp-discovery.ts" | cut -d" " -f1)" "$(sha256sum "$target/llama-cpp-discovery.settings.json" | cut -d" " -f1)" > "$target/llama-cpp-docker.manifest"; chmod 600 "$target/llama-cpp-docker.manifest"; printf "Installed model discovery in %s; WSL host address will be refreshed whenever OpenCode starts.\n" "$target"'
     Write-Host "Installing model discovery in WSL profile '$Distro'..." -ForegroundColor Cyan
     Invoke-WslStream $command $Distro
     if ($script:wslStreamExitCode -ne 0) { throw "Could not install the OpenCode plugin in WSL distribution '$Distro'. Exit code: $($script:wslStreamExitCode)." }
@@ -444,7 +447,7 @@ foreach ($profile in $installWslProfiles) {
 }
 Write-Host ''
 Write-Host 'Next steps' -ForegroundColor Cyan
-Write-Host '  1. Restart llama.cpp with main menu option 3 if router mode changed.'
-Write-Host '  2. Restart OpenCode so it loads the plugin.'
-Write-Host '  3. In OpenCode, run /models and select a llama-cpp model.'
+if ($enableRouter -ne $routerMode) { Write-Host 'If you changed the model discovery mode, return to the dashboard Overview and choose Restart service to apply it.' }
+Write-Host 'If llama.cpp is not running, use Overview > Start service and choose a model first.'
+Write-Host 'Then restart OpenCode and run /models to choose a llama-cpp model.'
 if (-not $routerMode -and $enableRouter) { Write-Host 'The first setup uses single-model mode. After restart, the plugin will list every model llama.cpp finds in its cache and models/manual folder.' -ForegroundColor Green }

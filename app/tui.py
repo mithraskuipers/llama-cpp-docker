@@ -338,7 +338,7 @@ class ManagerTui(App[int]):
                         with Vertical(classes="status-card"):
                             yield Static("SERVICE", classes="card-label")
                             yield Static("Checking status...", id="service-value", classes="card-value")
-                            yield Static("Chat UI available when running", id="chat-url", classes="chat-url")
+                            yield Static("Chat interface: http://localhost:8080/", id="chat-url", classes="chat-url")
                         with Vertical(classes="status-card"):
                             yield Static("BACKEND", classes="card-label")
                             yield Static("Checking installation...", id="backend-value", classes="card-value")
@@ -523,18 +523,21 @@ class ManagerTui(App[int]):
     def refresh_status(self) -> None:
         gpus, _ = self.manager.nvidia(check_docker=False)
         gpu = ", ".join(item["name"] for item in gpus) if gpus else "CPU only"
+        port = self.manager.env().get("LLAMA_PORT", "8080").strip()
+        if not port.isdecimal() or not 1 <= int(port) <= 65535:
+            port = "8080"
+        chat_url = f"http://localhost:{port}/"
         if not shutil.which("docker"):
-            self._publish_status("Docker CLI not installed", "Not available", "Install Docker Desktop" if self.manager.windows else "Install Docker Engine", gpu)
+            self._publish_status("Docker CLI not installed", "Not available", "Install Docker Desktop" if self.manager.windows else "Install Docker Engine", gpu, chat_url)
             return
         if self.manager.docker("info", quiet=True).returncode:
-            self._publish_status("Docker is not running", "Waiting for Docker", "Start Docker Desktop" if self.manager.windows else "Start Docker Engine", gpu)
+            self._publish_status("Docker is not running", "Waiting for Docker", "Start Docker Desktop" if self.manager.windows else "Start Docker Engine", gpu, chat_url)
             return
         if self.manager.docker("compose", "version", quiet=True).returncode:
-            self._publish_status("Docker Compose unavailable", "Waiting for Compose v2", "Update Docker or install Compose v2", gpu)
+            self._publish_status("Docker Compose unavailable", "Waiting for Compose v2", "Update Docker or install Compose v2", gpu, chat_url)
             return
         container = self.manager.inspect()
         state = (container or {}).get("State", {})
-        chat_url = "Chat UI available when running"
         if not container:
             service = "Not installed" if not self.manager.installed_images() else "Stopped"
         else:
@@ -562,13 +565,13 @@ class ManagerTui(App[int]):
         docker = "Ready · Compose v2"
         self._publish_status(service, backend, docker, gpu, chat_url)
 
-    def _publish_status(self, service: str, backend: str, docker: str, gpu: str, chat_url: str = "Chat UI available when running") -> None:
+    def _publish_status(self, service: str, backend: str, docker: str, gpu: str, chat_url: str) -> None:
         try:
             self.call_from_thread(self._set_status, service, backend, docker, gpu, chat_url)
         except RuntimeError:
             pass
 
-    def _set_status(self, service: str, backend: str, docker: str, gpu: str, chat_url: str = "Chat UI available when running") -> None:
+    def _set_status(self, service: str, backend: str, docker: str, gpu: str, chat_url: str) -> None:
         self._service_label = service
         self._backend_label = backend
         self._docker_label = docker
@@ -591,7 +594,7 @@ class ManagerTui(App[int]):
         docker_widget = self._dashboard_query_one("#docker-value", Static)
         gpu_widget = self._dashboard_query_one("#gpu-value", Static)
         service_widget.update(service)
-        chat_url_widget.update(f"[link={chat_url}]{chat_url}[/link]" if chat_url.startswith("http") else chat_url)
+        chat_url_widget.update(f"Chat interface: [link={chat_url}]{chat_url}[/link]" if chat_url.startswith("http") else chat_url)
         chat_url_widget.styles.color = "#58a6ff" if chat_url.startswith("http") else "#8b949e"
         service_lower = service.lower()
         if "failed" in service_lower or "health issue" in service_lower:
@@ -615,7 +618,7 @@ class ManagerTui(App[int]):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         action = event.button.id
-        if not action or self._busy:
+        if not action:
             return
         if action == "start" and self._service_label.lower() == "not installed":
             self.notify("Install the llama.cpp image first, then return here to start the service.", title="Installation required", severity="warning", timeout=8)
@@ -1458,8 +1461,8 @@ class OpenCodeSetupTaskScreen(Screen[bool]):
             detail = "Model discovery is installed. Restart OpenCode, then run /models to choose a llama.cpp model."
             if self.action_name == "undo":
                 detail = "The app-managed model discovery files were removed. Restart OpenCode to apply the change."
-            elif self.mode == "router":
-                detail = "Model discovery is installed. Restart llama.cpp if the setup changed router mode, then restart OpenCode and run /models."
+            else:
+                detail = "Model discovery is installed. If the discovery mode changed, use Overview > Restart service. If llama.cpp is stopped, use Overview > Start service and choose a model. Then restart OpenCode and run /models."
             result.update("✓  " + detail)
         else:
             state.update("✕  SETUP NEEDS ATTENTION")

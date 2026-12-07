@@ -3,15 +3,51 @@ import { readFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-type Settings = { baseURL: string; context: number; routerMode: boolean }
+type Settings = { baseURL: string; context: number; routerMode: boolean; wslHost?: boolean; networkMode?: string }
 type LlamaModel = { id?: string; name?: string; architecture?: { input_modalities?: string[] } }
+let lastDiscoveryError = ""
 
 async function readSettings(): Promise<Settings> {
   const file = join(dirname(fileURLToPath(import.meta.url)), "llama-cpp-discovery.settings.json")
   const parsed = JSON.parse(await readFile(file, "utf8")) as Partial<Settings>
   const baseURL = typeof parsed.baseURL === "string" ? parsed.baseURL.replace(/\/$/, "") : "http://127.0.0.1:8080"
   const context = Number.isFinite(parsed.context) && Number(parsed.context) >= 512 ? Number(parsed.context) : 8192
-  return { baseURL, context, routerMode: parsed.routerMode === true }
+  return {
+    baseURL,
+    context,
+    routerMode: parsed.routerMode === true,
+    wslHost: parsed.wslHost === true,
+    networkMode: typeof parsed.networkMode === "string" ? parsed.networkMode : "nat",
+  }
+}
+
+async function currentWslHost(settings: Settings): Promise<string> {
+  const parsed = new URL(settings.baseURL)
+  const port = parsed.port || "8080"
+  if (settings.networkMode === "mirrored") return `http://127.0.0.1:${port}`
+
+  try {
+    const routes = await readFile("/proc/net/route", "utf8")
+    for (const line of routes.split(/\r?\n/).slice(1)) {
+      const [, destination, gateway] = line.trim().split(/\s+/)
+      if (destination !== "00000000" || !gateway || gateway === "00000000" || !/^[0-9a-f]{8}$/i.test(gateway)) continue
+      const bytes = gateway.match(/../g)
+      if (!bytes) continue
+      const address = bytes.reverse().map((byte) => Number.parseInt(byte, 16)).join(".")
+      if (address !== "0.0.0.0") return `http://${address}:${port}`
+    }
+  } catch {
+    // Older WSL installations may not expose the route table in this format.
+  }
+
+  try {
+    const resolv = await readFile("/etc/resolv.conf", "utf8")
+    const nameserver = resolv.match(/^\s*nameserver\s+((?:\d{1,3}\.){3}\d{1,3})\s*$/m)?.[1]
+    if (nameserver) return `http://${nameserver}:${port}`
+  } catch {
+    // Fall back to the address saved by setup if WSL networking files are unavailable.
+  }
+  return settings.baseURL
 }
 
 async function requestModels(settings: Settings) {
@@ -47,8 +83,14 @@ async function requestModels(settings: Settings) {
         capabilities: { ...base.capabilities, tools: true, input, output: ["text"] },
       })
     }
+    lastDiscoveryError = ""
     return [...models.values()]
-  } catch {
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    if (message !== lastDiscoveryError) {
+      console.error(`[llama.cpp model discovery] Could not read models from ${baseURL}: ${message}`)
+      lastDiscoveryError = message
+    }
     return null
   } finally {
     clearTimeout(timeout)
@@ -59,6 +101,7 @@ export default Plugin.define({
   id: "llama-cpp.model-discovery",
   async setup(ctx) {
     const settings = await readSettings()
+    if (settings.wslHost) settings.baseURL = await currentWslHost(settings)
     const providerID = Provider.ID.make("llama-cpp")
     let models = await requestModels(settings) ?? []
     const providerRegistration = await ctx.provider.transform((editor) => {

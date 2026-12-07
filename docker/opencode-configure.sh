@@ -119,7 +119,7 @@ undo_linux_setup() {
   fi
   rmdir -- "$plugin_dir" 2>/dev/null || true
   printf 'OpenCode setup was undone for this Linux profile. Restart OpenCode to apply the change.\n'
-  printf 'If the router setting was restored, restart llama.cpp from the manager menu to apply it.\n'
+  printf 'If the router setting was restored, use Overview > Restart service in the manager to apply it.\n'
 }
 
 [[ -f .env ]] || cp .env.example .env
@@ -142,6 +142,13 @@ fi
 context="$(env_value LLAMA_CTX 8192)"
 router_mode="$(env_value LLAMA_ROUTER_MODE false)"
 router_mode="${router_mode,,}"
+wsl_host=false
+network_mode=nat
+if [[ "$target_profile" == wsl ]]; then
+  wsl_host=true
+  detected_network_mode="$(wslinfo --networking-mode 2>/dev/null || true)"
+  [[ "$detected_network_mode" == mirrored ]] && network_mode=mirrored
+fi
 opencode_bin="$(command -v opencode 2>/dev/null || true)"
 config_root="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
 printf '\nOPENCODE CONNECTION SETUP\n'
@@ -206,7 +213,7 @@ elif [[ -e "$plugin_dir/llama-cpp-discovery.ts" || -e "$plugin_dir/llama-cpp-dis
   fi
 fi
 cp docker/opencode-plugin/index.ts "$plugin_dir/llama-cpp-discovery.ts"
-printf '{"baseURL":"http://127.0.0.1:%s","context":%s,"routerMode":%s,"managedBy":"llama-cpp-docker"}\n' "$port" "$context" "$target_router" > "$plugin_dir/llama-cpp-discovery.settings.json"
+printf '{"baseURL":"http://127.0.0.1:%s","context":%s,"routerMode":%s,"wslHost":%s,"networkMode":"%s","managedBy":"llama-cpp-docker"}\n' "$port" "$context" "$target_router" "$wsl_host" "$network_mode" > "$plugin_dir/llama-cpp-discovery.settings.json"
 chmod 600 "$plugin_dir/llama-cpp-discovery.settings.json"
 printf 'APP_ID=llama-cpp-docker\nPLUGIN_SHA256=%s\nSETTINGS_SHA256=%s\n' "$(file_hash "$plugin_dir/llama-cpp-discovery.ts")" "$(file_hash "$plugin_dir/llama-cpp-discovery.settings.json")" > "$manifest"
 chmod 600 "$manifest"
@@ -218,9 +225,13 @@ if [[ "$target_router" != "$router_mode" ]]; then
   printf 'Saved llama.cpp discovery mode in .env.\n'
 fi
 if [[ "$target_router" == true && "$(env_value LLAMA_MODELS_MAX '')" != 1 ]]; then save_env_value LLAMA_MODELS_MAX 1; fi
-printf '\n%s\n' "Installed dynamic model discovery in $plugin_dir"
+if [[ "$wsl_host" == true ]]; then
+  printf '\nInstalled model discovery in %s; WSL host address will be refreshed whenever OpenCode starts.\n' "$plugin_dir"
+else
+  printf '\nInstalled model discovery in %s.\n' "$plugin_dir"
+fi
 printf '\nNEXT STEPS\n'
-printf '  1. Restart llama.cpp with main menu option 3 if router mode changed.\n'
-printf '  2. Restart OpenCode so it loads the plugin.\n'
-printf '  3. In OpenCode, run /models and select a llama-cpp model.\n'
+if [[ "$target_router" != "$router_mode" ]]; then printf 'If you changed the model discovery mode, return to the dashboard Overview and choose Restart service to apply it.\n'; fi
+printf 'If llama.cpp is not running, use Overview > Start service and choose a model first.\n'
+printf 'Then restart OpenCode and run /models to choose a llama-cpp model.\n'
 if [[ "$target_router" == true ]]; then printf 'The plugin refreshes the llama.cpp model inventory every 30 seconds.\n'; fi
