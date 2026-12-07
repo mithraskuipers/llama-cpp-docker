@@ -27,6 +27,48 @@ from rich.markup import escape
 import download
 
 
+def copy_activity_log(app: App, lines: list[str], *, title: str = "Activity log") -> None:
+    """Copy every captured activity line, using the native clipboard when available."""
+    text = "\n".join(lines).rstrip()
+    if not text:
+        app.notify("There is no log output to copy yet.", title=title, severity="information")
+        return
+
+    command: list[str] | None = None
+    proc_version = Path("/proc/version")
+    is_wsl = proc_version.exists() and "microsoft" in proc_version.read_text(encoding="utf-8", errors="ignore").lower()
+    if os.name == "nt" and shutil.which("powershell.exe"):
+        command = [
+            "powershell.exe", "-NoLogo", "-NoProfile", "-STA", "-Command",
+            "[Console]::InputEncoding=[Text.UTF8Encoding]::new(); $text=[Console]::In.ReadToEnd(); Set-Clipboard -Value $text",
+        ]
+    elif is_wsl:
+        if shutil.which("clip.exe"):
+            command = ["clip.exe"]
+    elif shutil.which("wl-copy"):
+        command = ["wl-copy"]
+    elif shutil.which("xclip"):
+        command = ["xclip", "-selection", "clipboard"]
+    elif shutil.which("xsel"):
+        command = ["xsel", "--clipboard", "--input"]
+
+    if command:
+        try:
+            result = subprocess.run(command, input=text, text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=10, check=False)
+            if result.returncode == 0:
+                app.notify("The complete log was copied to the clipboard.", title=title, timeout=4)
+                return
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    try:
+        app.copy_to_clipboard(text)
+    except Exception:
+        app.notify("Clipboard access failed. Select the log and copy it manually.", title=title, severity="error", timeout=8)
+    else:
+        app.notify("Copy request sent to the terminal clipboard. If it was not copied, select the log and copy it manually.", title=title, timeout=7)
+
+
 class _TuiDownloadCallbacks(download.DownloadCallbacks):
     """Adapt the shared downloader to the dashboard's job list."""
 
@@ -1093,6 +1135,7 @@ class TuiActionScreen(Screen[bool]):
         self.callback = callback
         self.finished = False
         self.cancel_requested = False
+        self.output_lines: list[str] = []
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
@@ -1105,6 +1148,7 @@ class TuiActionScreen(Screen[bool]):
                 yield RichLog(id="task-log", markup=False, wrap=True, highlight=False)
                 with Horizontal(id="task-actions"):
                     yield Button("Cancel operation", id="task-cancel", variant="error")
+                    yield Button("Copy log", id="task-copy-log")
                     yield Button("Back to dashboard", id="task-back", disabled=True)
         yield Footer()
 
@@ -1115,7 +1159,9 @@ class TuiActionScreen(Screen[bool]):
 
     def _write(self, message: str) -> None:
         if self.is_mounted and message:
-            self.query_one("#task-log", RichLog).write(str(message).rstrip())
+            line = str(message).rstrip()
+            self.output_lines.append(line)
+            self.query_one("#task-log", RichLog).write(line)
 
     def _execute(self) -> None:
         manager = self.manager_app.manager
@@ -1223,6 +1269,8 @@ class TuiActionScreen(Screen[bool]):
             self.dismiss(True)
         elif event.button.id == "task-cancel":
             self.action_cancel_operation()
+        elif event.button.id == "task-copy-log":
+            copy_activity_log(self.app, self.output_lines, title="Operation log")
 
 
 class OpenCodeSetupScreen(Screen[None]):
@@ -1365,6 +1413,7 @@ class OpenCodeSetupTaskScreen(Screen[bool]):
                 yield Static("", id="opencode-task-result")
                 yield RichLog(id="opencode-task-log", markup=False, wrap=True, highlight=False)
                 with Horizontal(id="opencode-task-actions"):
+                    yield Button("Copy log", id="opencode-task-copy-log")
                     yield Button("Back to OpenCode setup", id="opencode-task-back", disabled=True)
         yield Footer()
 
@@ -1423,7 +1472,9 @@ class OpenCodeSetupTaskScreen(Screen[bool]):
         self.query_one("#opencode-task-back", Button).focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "opencode-task-back" and self.finished:
+        if event.button.id == "opencode-task-copy-log":
+            copy_activity_log(self.app, self.output_lines, title="OpenCode setup log")
+        elif event.button.id == "opencode-task-back" and self.finished:
             self.dismiss(self.exit_code == 0)
 
     def action_back(self) -> None:
@@ -1453,6 +1504,7 @@ class InteractiveProcessScreen(Screen[bool]):
         self.command = command
         self.process: subprocess.Popen[str] | None = None
         self.finished = False
+        self.output_lines: list[str] = []
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
@@ -1465,6 +1517,7 @@ class InteractiveProcessScreen(Screen[bool]):
                     yield Input(placeholder="Response to helper", id="interactive-input", disabled=True)
                     yield Button("Send", id="interactive-send", disabled=True)
                     yield Button("Cancel", id="interactive-cancel", variant="error")
+                    yield Button("Copy log", id="interactive-copy-log")
                     yield Button("Back", id="interactive-back", disabled=True)
         yield Footer()
 
@@ -1473,7 +1526,9 @@ class InteractiveProcessScreen(Screen[bool]):
 
     def _append(self, text: str) -> None:
         if self.is_mounted and text:
-            self.query_one("#interactive-log", RichLog).write(text.rstrip())
+            line = text.rstrip()
+            self.output_lines.append(line)
+            self.query_one("#interactive-log", RichLog).write(line)
 
     def _run_process(self) -> None:
         root = Path(__file__).resolve().parent.parent
@@ -1531,6 +1586,8 @@ class InteractiveProcessScreen(Screen[bool]):
             self._send_response()
         elif event.button.id == "interactive-cancel":
             self.action_cancel_process()
+        elif event.button.id == "interactive-copy-log":
+            copy_activity_log(self.app, self.output_lines, title="Helper log")
         elif event.button.id == "interactive-back" and self.finished:
             self.dismiss(True)
 
@@ -1828,6 +1885,7 @@ class RagScreen(Screen[None]):
         self.config = self.rag.load_config()
         self.busy = False
         self.distros: list[str] = []
+        self.output_lines: list[str] = []
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
@@ -1868,6 +1926,7 @@ class RagScreen(Screen[None]):
                     yield Static("Backups include the index and ingestion settings.", classes="rag-note")
             yield RichLog(id="rag-log", markup=False, wrap=True, highlight=False)
             with Horizontal(classes="rag-actions"):
+                yield Button("Copy log", id="rag-copy-log")
                 yield Button("Refresh", id="rag-refresh")
                 yield Button("Back", id="rag-back")
         yield Footer()
@@ -1897,6 +1956,7 @@ class RagScreen(Screen[None]):
 
     def _append_log(self, text: str) -> None:
         if self.is_mounted and text.strip():
+            self.output_lines.append(str(text).rstrip())
             self.query_one("#rag-log", RichLog).write(text)
 
     def _refresh_state(self) -> None:
@@ -1964,6 +2024,8 @@ class RagScreen(Screen[None]):
         button = event.button.id
         if button in ("rag-back",):
             self.app.pop_screen()
+        elif button == "rag-copy-log":
+            copy_activity_log(self.app, self.output_lines, title="Local RAG log")
         elif button == "rag-refresh":
             self._refresh_state(); self._refresh_backups()
         elif button == "rag-set-source":
@@ -3138,6 +3200,7 @@ class WebSearchActionScreen(Screen[bool]):
                 yield Static("", id="web-task-result")
                 yield RichLog(id="web-task-log", markup=False, wrap=True, highlight=False)
                 with Horizontal(id="web-task-actions"):
+                    yield Button("Copy log", id="web-task-copy-log")
                     yield Button("Back to Web Search", id="web-task-back", disabled=True)
         yield Footer()
 
@@ -3149,12 +3212,12 @@ class WebSearchActionScreen(Screen[bool]):
     def _write(self, line: str) -> None:
         if not self.is_mounted or not line:
             return
+        self.output_lines.append(line)
         # Native tools may emit a single enormous diagnostic line. Keep the
         # activity view responsive and preserve a readable indication that it
         # was shortened.
         if len(line) > 4000:
             line = line[:4000] + " … [line shortened]"
-        self.output_lines.append(line)
         self.query_one("#web-task-log", RichLog).write(line)
 
     def _execute(self) -> None:
@@ -3206,7 +3269,9 @@ class WebSearchActionScreen(Screen[bool]):
         self.query_one("#web-task-back", Button).focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "web-task-back" and self.finished:
+        if event.button.id == "web-task-copy-log":
+            copy_activity_log(self.app, self.output_lines, title="Web Search log")
+        elif event.button.id == "web-task-back" and self.finished:
             self.dismiss(self.exit_code == 0)
 
     def action_back(self) -> None:
@@ -3330,6 +3395,7 @@ class CleanupScreen(Screen[None]):
         self.remove_models = remove_models
         self.exit_code = 1
         self.finished = False
+        self.output_lines: list[str] = []
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
@@ -3340,6 +3406,7 @@ class CleanupScreen(Screen[None]):
                 yield LoadingIndicator(id="cleanup-spinner")
                 yield RichLog(id="cleanup-log", markup=False, wrap=True, highlight=False)
                 with Horizontal(id="cleanup-actions"):
+                    yield Button("Copy log", id="cleanup-copy-log")
                     yield Button("Close and exit", id="cleanup-close", disabled=True)
         yield Footer()
 
@@ -3355,6 +3422,7 @@ class CleanupScreen(Screen[None]):
     def _write(self, line: str) -> None:
         if self.is_mounted and line:
             message = line.rstrip()
+            self.output_lines.append(message)
             self.query_one("#cleanup-log", RichLog).write(message)
             if message.strip():
                 self.query_one("#cleanup-status", Static).update(message.strip()[:160])
@@ -3377,7 +3445,9 @@ class CleanupScreen(Screen[None]):
         self.query_one("#cleanup-close", Button).focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "cleanup-close" and self.finished:
+        if event.button.id == "cleanup-copy-log":
+            copy_activity_log(self.app, self.output_lines, title="Cleanup log")
+        elif event.button.id == "cleanup-close" and self.finished:
             self.manager_app.exit(self.exit_code)
 
     def action_close(self) -> None:
