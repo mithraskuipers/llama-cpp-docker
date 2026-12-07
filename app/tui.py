@@ -19,9 +19,9 @@ from pathlib import Path
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
+from textual.containers import Grid, Horizontal, Vertical
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, Footer, Header, Input, LoadingIndicator, RichLog, SelectionList, Select, Static
+from textual.widgets import Button, Checkbox, Footer, Header, Input, LoadingIndicator, RichLog, SelectionList, Select, Static, TabbedContent, TabPane
 from rich.markup import escape
 
 import download
@@ -100,8 +100,7 @@ class ManagerTui(App[int]):
     #page {
         width: 100%;
         height: 1fr;
-        overflow-y: auto;
-        padding: 1 3 2 3;
+        padding: 0 1;
     }
     #welcome {
         height: auto;
@@ -114,13 +113,13 @@ class ManagerTui(App[int]):
     }
     #status-grid {
         grid-size: 4;
-        grid-gutter: 1 1;
+        grid-gutter: 0 1;
         height: auto;
-        margin: 0 0 2 0;
+        margin: 0 0 1 0;
     }
     .status-card {
         height: auto;
-        min-height: 4;
+        min-height: 3;
         border: round #30363d;
         background: #161b22;
         padding: 0 1;
@@ -238,10 +237,20 @@ class ManagerTui(App[int]):
         padding: 1 0 0 0;
         color: #8b949e;
     }
+    #home-tabs { height: 1fr; }
+    #home-tabs > TabPane { padding: 1 0 0 0; }
+    #overview-actions { grid-size: 2; grid-gutter: 0 1; height: auto; }
+    #overview-actions Button { width: 1fr; height: 1; padding: 0 1; }
+    .home-actions { height: auto; }
+    .home-actions Button { width: 1fr; height: 1; margin: 0 1 0 0; padding: 0 1; }
+    #maintenance-actions { grid-size: 2; grid-gutter: 0 1; height: auto; }
+    #maintenance-actions Button { width: 1fr; height: 1; padding: 0 1; }
     """
     BINDINGS = [
         Binding("q", "quit", "Quit", show=True),
         Binding("r", "refresh", "Refresh status", show=True),
+        Binding("ctrl+right", "next_section", "Next section", show=True),
+        Binding("ctrl+left", "previous_section", "Previous section", show=False),
     ]
 
     def __init__(self, manager: Any) -> None:
@@ -260,54 +269,60 @@ class ManagerTui(App[int]):
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
-        with VerticalScroll(id="page"):
+        with Vertical(id="page"):
             with Vertical(id="welcome"):
                 yield Static("Local AI manager", id="welcome-title")
-                yield Static("A clear home for your server, models, and OpenCode tools.")
-            with Grid(id="status-grid"):
-                with Vertical(classes="status-card"):
-                    yield Static("SERVICE", classes="card-label")
-                    yield Static("Checking status...", id="service-value", classes="card-value")
-                with Vertical(classes="status-card"):
-                    yield Static("BACKEND", classes="card-label")
-                    yield Static("Checking installation...", id="backend-value", classes="card-value")
-                with Vertical(classes="status-card"):
-                    yield Static("DOCKER", classes="card-label")
-                    yield Static("Checking Docker Engine...", id="docker-value", classes="card-value")
-                with Vertical(classes="status-card"):
-                    yield Static("GPU", classes="card-label")
-                    yield Static("Checking NVIDIA hardware...", id="gpu-value", classes="card-value")
-            with Grid(id="section-grid"):
-                with Vertical(classes="action-group"):
-                    yield Static("SERVICE", classes="section-title")
-                    yield Static("Start the API or check how clients connect.", classes="action-description")
-                    yield Button("Start service", id="start")
-                    yield Button("Stop service", id="stop")
-                    yield Button("Restart service", id="restart")
-                    yield Button("Connection details", id="details")
-                with Vertical(classes="action-group"):
-                    yield Static("MODELS", classes="section-title")
-                    yield Static("Choose, download, and manage model files.", classes="action-description")
-                    yield Button("Add a model", id="models")
-                    yield Button("Browse / delete models", id="cache")
-                    yield Button("View downloads & history", id="downloads")
-                    yield Static("No model downloads running", id="download-summary", classes="action-description")
-                with Vertical(classes="action-group"):
-                    yield Static("OPEN CODE", classes="section-title")
-                    yield Static("Connect models, web search, and local notes.", classes="action-description")
-                    yield Button("Configure OpenCode", id="opencode")
-                    yield Button("Manage web search", id="websearch")
-                    yield Button("Manage local knowledge", id="rag")
-                with Vertical(classes="action-group"):
-                    yield Static("SETTINGS & MAINTENANCE", classes="section-title")
-                    yield Static("Installation, preferences, and cleanup.", classes="action-description")
-                    yield Button("Install or reinstall", id="install")
-                    yield Button("Uninstall", id="uninstall")
-                    yield Button("Context window", id="context")
-                    yield Static("Checking token status...", id="hf-token-state", classes="action-description")
-                    yield Button("Manage access token", id="token")
-                    yield Button("Delete all project resources", id="deleteall", variant="error")
-            yield Static("Tab to move · Enter to open · R to refresh · Q to quit", id="footer-note")
+                yield Static("Use the tabs to manage your server, models, integrations, and preferences.")
+            with TabbedContent(initial="overview-tab", id="home-tabs"):
+                with TabPane("Overview", id="overview-tab"):
+                    with Grid(id="status-grid"):
+                        with Vertical(classes="status-card"):
+                            yield Static("SERVICE", classes="card-label")
+                            yield Static("Checking status...", id="service-value", classes="card-value")
+                        with Vertical(classes="status-card"):
+                            yield Static("BACKEND", classes="card-label")
+                            yield Static("Checking installation...", id="backend-value", classes="card-value")
+                        with Vertical(classes="status-card"):
+                            yield Static("DOCKER", classes="card-label")
+                            yield Static("Checking Docker Engine...", id="docker-value", classes="card-value")
+                        with Vertical(classes="status-card"):
+                            yield Static("GPU", classes="card-label")
+                            yield Static("Checking NVIDIA hardware...", id="gpu-value", classes="card-value")
+                    with Vertical(classes="action-group"):
+                        yield Static("SERVICE CONTROLS", classes="section-title")
+                        with Grid(id="overview-actions"):
+                            yield Button("Start service", id="start", variant="primary")
+                            yield Button("Stop service", id="stop")
+                            yield Button("Restart service", id="restart")
+                            yield Button("Connection details", id="details")
+                with TabPane("Models", id="models-tab"):
+                    with Vertical(classes="action-group"):
+                        yield Static("MODEL LIBRARY", classes="section-title")
+                        yield Static("Choose, download, and manage models.", classes="action-description")
+                        with Horizontal(classes="home-actions"):
+                            yield Button("Add a model", id="models", variant="primary")
+                            yield Button("Browse model files", id="cache")
+                            yield Button("Downloads", id="downloads")
+                        yield Static("No model downloads running", id="download-summary", classes="action-description")
+                with TabPane("OpenCode", id="opencode-tab"):
+                    with Vertical(classes="action-group"):
+                        yield Static("OPEN CODE INTEGRATIONS", classes="section-title")
+                        yield Static("Connect your model, web search, and local notes to an OpenCode profile.", classes="action-description")
+                        with Horizontal(classes="home-actions"):
+                            yield Button("Model connection", id="opencode")
+                            yield Button("Web search", id="websearch")
+                            yield Button("Local knowledge", id="rag")
+                with TabPane("Settings", id="settings-tab"):
+                    with Vertical(classes="action-group"):
+                        yield Static("SETUP & PREFERENCES", classes="section-title")
+                        with Grid(id="maintenance-actions"):
+                            yield Button("Install server", id="install")
+                            yield Button("Uninstall server", id="uninstall")
+                            yield Button("Context window", id="context")
+                            yield Button("Hugging Face token", id="token")
+                            yield Button("Delete all project data", id="deleteall", variant="error")
+                        yield Static("Checking token status...", id="hf-token-state", classes="action-description")
+            yield Static("Ctrl + ← / → switch sections · Tab moves between controls · Enter selects · R refreshes · Q quits", id="footer-note")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -323,10 +338,18 @@ class ManagerTui(App[int]):
             self._apply_layout(event.size.width)
 
     def _apply_layout(self, width: int) -> None:
-        section_columns = 1 if width < 76 else 2
         status_columns = 1 if width < 60 else 2 if width < 128 else 4
         self._dashboard_query_one("#status-grid", Grid).styles.grid_size_columns = status_columns
-        self._dashboard_query_one("#section-grid", Grid).styles.grid_size_columns = section_columns
+
+    def action_next_section(self) -> None:
+        tabs = self._dashboard_query_one("#home-tabs", TabbedContent)
+        pane_ids = ["overview-tab", "models-tab", "opencode-tab", "settings-tab"]
+        tabs.active = pane_ids[(pane_ids.index(tabs.active) + 1) % len(pane_ids)]
+
+    def action_previous_section(self) -> None:
+        tabs = self._dashboard_query_one("#home-tabs", TabbedContent)
+        pane_ids = ["overview-tab", "models-tab", "opencode-tab", "settings-tab"]
+        tabs.active = pane_ids[(pane_ids.index(tabs.active) - 1) % len(pane_ids)]
 
     def _dashboard_query_one(self, selector: str, widget_type: Any) -> Any:
         """Find a dashboard widget even when a modal or secondary screen is active."""
@@ -564,30 +587,11 @@ class ManagerTui(App[int]):
         if confirmed:
             self._run_flow("uninstall", lambda: self.manager.uninstall(confirmed=True))
 
-    def _delete_all_confirmed(self, confirmed: bool | None) -> None:
-        if not confirmed:
+    def _delete_all_confirmed(self, choice: tuple[bool, bool] | None) -> None:
+        if not choice:
             return
-        # Full cleanup removes this project's .venv (which is running the app),
-        # .env, images, containers, and optionally models. It must run after the
-        # app exits, so hand it off to a detached process and quit. Use a system
-        # interpreter, not the venv one, because the venv is about to be deleted.
-        interpreter = sys.executable
-        if Path(sys.executable).is_relative_to(Path(__file__).resolve().parent.parent / ".venv"):
-            for candidate in (Path(sys.base_prefix) / "python.exe", Path(sys.base_prefix) / "bin/python"):
-                if candidate.is_file():
-                    interpreter = str(candidate)
-                    break
-        try:
-            subprocess.Popen(
-                [interpreter, str(Path(__file__).resolve().parent / "delete_all.py")],
-                cwd=str(Path(__file__).resolve().parent.parent),
-                creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-            )
-        except OSError:
-            self.notify("Could not start the full cleanup.", title="Cleanup failed", severity="error", timeout=8)
-            return
-        self.notify("Cleanup started in a separate window. The app will close now.", title="Full cleanup", timeout=6)
-        self.exit(0)
+        _, remove_models = choice
+        self.push_screen(CleanupScreen(self, remove_models=remove_models))
 
     def begin_model_download(self, model: str, *, replace_cache: bool = False, queued: bool = False) -> None:
         model = model.strip()
@@ -1253,7 +1257,7 @@ class ConfirmActionScreen(ModalScreen[bool]):
 
 class ContextSettingsScreen(Screen[None]):
     CSS = """
-    #settings-page { height: 1fr; overflow-y: auto; padding: 1 3; }
+    #settings-page { height: 1fr; padding: 1 3; }
     .settings-card { height: auto; border: round #30363d; background: #161b22; padding: 1 2; margin-bottom: 1; }
     .settings-title { color: #f0f6fc; text-style: bold; }
     .settings-note { height: auto; color: #8b949e; padding: 0 0 1 0; }
@@ -1273,7 +1277,7 @@ class ContextSettingsScreen(Screen[None]):
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
-        with VerticalScroll(id="settings-page"):
+        with Vertical(id="settings-page"):
             with Vertical(classes="settings-card"):
                 yield Static("Context window", classes="settings-title")
                 yield Static("Larger windows use more memory. The recommendation is a cautious starting point based on available system memory.", classes="settings-note")
@@ -1358,7 +1362,7 @@ class HuggingFaceScreen(Screen[None]):
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
-        with VerticalScroll(id="settings-page"):
+        with Vertical(id="settings-page"):
             with Vertical(classes="settings-card"):
                 yield Static("Hugging Face access", classes="settings-title")
                 yield Static("Save a token for gated model downloads. It is stored in .env, excluded from Git, and never shown after saving.", classes="settings-note")
@@ -1412,7 +1416,7 @@ class InstallScreen(Screen[None]):
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
-        with VerticalScroll(id="settings-page"):
+        with Vertical(id="settings-page"):
             with Vertical(classes="settings-card"):
                 yield Static("Install llama.cpp", classes="settings-title")
                 yield Static("Choose the compute backend and image type. Installation builds or downloads the server image only; it does not download a model or start the service.", classes="settings-note")
@@ -1464,18 +1468,21 @@ class RagScreen(Screen[None]):
     """Manage local notes indexing without leaving the Textual interface."""
 
     CSS = """
-    #rag-page { height: 1fr; overflow-y: auto; padding: 1 3; }
+    #rag-page { height: 1fr; padding: 0 2; }
     .rag-card { height: auto; border: round #30363d; background: #161b22; padding: 1 2; margin-bottom: 1; }
     .rag-title { color: #f0f6fc; text-style: bold; }
     .rag-note { height: auto; color: #8b949e; padding: 0 0 1 0; }
     .rag-row { height: auto; }
     .rag-row Input, .rag-row Select { width: 1fr; margin-right: 1; }
+    .rag-card Button { height: 1; padding: 0 1; }
     .rag-actions { height: auto; }
     .rag-actions Button { width: auto; min-width: 13; margin: 0 1 0 0; }
-    #rag-log { height: 12; min-height: 7; border: round #30363d; background: #0d1117; margin: 0 0 1 0; }
+    #rag-log { height: 4; min-height: 3; border: round #30363d; background: #0d1117; margin: 0; }
     #rag-actions { grid-size: 3; grid-gutter: 0 1; height: auto; margin: 0 0 1 0; }
     #rag-actions Button { width: 1fr; }
     #rag-backups { width: 1fr; margin-bottom: 1; }
+    #rag-tabs { height: 1fr; }
+    #rag-tabs > TabPane { padding: 0; }
     """
     BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back")]
 
@@ -1490,51 +1497,45 @@ class RagScreen(Screen[None]):
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
-        with VerticalScroll(id="rag-page"):
-            with Vertical(classes="rag-card"):
-                yield Static("Local knowledge", classes="rag-title")
-                yield Static("Choose a folder, build a private search index, and connect it to OpenCode. All indexing stays on this computer.", classes="rag-note")
-                yield Static("SOURCE FOLDER", classes="card-label")
-                with Horizontal(classes="rag-row"):
-                    yield Input(placeholder="Folder path, for example C:\\Users\\you\\Documents", id="rag-source")
-                    yield Button("Use this folder", id="rag-set-source", variant="primary")
-                yield Static("No source folder selected", id="rag-status", classes="rag-note")
-            with Vertical(classes="rag-card"):
-                yield Static("INDEX", classes="rag-title")
-                yield Static("Set up the environment once. This may install Python 3.12 if required. Scan and preview before building; later builds update the existing index.", classes="rag-note")
-                with Horizontal(classes="rag-row"):
-                    yield Select([("CPU · recommended", "cpu"), ("CUDA 12.8", "cuda"), ("Default PyPI", "default")], value="cpu", id="rag-torch")
-                    yield Button("Set up environment", id="rag-setup")
-                    yield Button("Check dependencies", id="rag-deps")
-                with Grid(id="rag-actions"):
-                    yield Button("Scan files", id="rag-scan")
-                    yield Button("Preview chunks", id="rag-preview")
-                    yield Button("Build or update index", id="rag-ingest", variant="primary")
-                    yield Button("Rebuild from scratch", id="rag-rebuild")
-                    yield Button("Search index", id="rag-search")
-                    yield Button("Index statistics", id="rag-stats")
-                with Horizontal(classes="rag-row"):
-                    yield Input(placeholder="Search terms", id="rag-query")
-                    yield Input(placeholder="Top results", value="8", id="rag-top-k", type="integer")
-            with Vertical(classes="rag-card"):
-                yield Static("OPENCODE", classes="rag-title")
-                yield Static("Choose the profile where OpenCode runs. Reconnecting updates an older localrag command.", classes="rag-note")
-                with Horizontal(classes="rag-row"):
-                    yield Select([], prompt="Choose profile", id="rag-target")
-                    yield Button("Connect or update", id="rag-connect", variant="primary")
-                    yield Button("Disconnect", id="rag-disconnect")
-            with Vertical(classes="rag-card"):
-                yield Static("BACKUP & RESTORE", classes="rag-title")
-                yield Static("Backups include the index and its ingestion settings.", classes="rag-note")
-                yield Select([], prompt="Choose a saved backup", id="rag-backups")
-                with Horizontal(classes="rag-actions"):
-                    yield Button("Create backup", id="rag-backup")
-                    yield Button("Restore selected", id="rag-restore")
-                    yield Button("Delete index", id="rag-delete", variant="error")
+        with Vertical(id="rag-page"):
+            yield Static("Local knowledge  ·  Index and files stay on this computer", classes="rag-title")
+            yield Static("Loading RAG status…", id="rag-status", classes="rag-note")
+            with TabbedContent(initial="rag-index-tab", id="rag-tabs"):
+                with TabPane("Index", id="rag-index-tab"):
+                    with Horizontal(classes="rag-row"):
+                        yield Input(placeholder="Choose a folder path", id="rag-source")
+                        yield Button("Save folder", id="rag-set-source", variant="primary")
+                    with Horizontal(classes="rag-row"):
+                        yield Select([("CPU · recommended", "cpu"), ("CUDA 12.8", "cuda"), ("Default PyPI", "default")], value="cpu", id="rag-torch")
+                        yield Button("Set up", id="rag-setup")
+                        yield Button("Check packages", id="rag-deps")
+                    with Grid(id="rag-actions"):
+                        yield Button("Scan", id="rag-scan")
+                        yield Button("Preview", id="rag-preview")
+                        yield Button("Build / update", id="rag-ingest", variant="primary")
+                        yield Button("Rebuild", id="rag-rebuild")
+                        yield Button("Statistics", id="rag-stats")
+                        yield Button("Delete index", id="rag-delete", variant="error")
+                    with Horizontal(classes="rag-row"):
+                        yield Input(placeholder="Search this index", id="rag-query")
+                        yield Input(placeholder="Top", value="8", id="rag-top-k", type="integer")
+                        yield Button("Search", id="rag-search")
+                with TabPane("OpenCode", id="rag-opencode-tab"):
+                    with Horizontal(classes="rag-row"):
+                        yield Select([], prompt="Choose a profile", id="rag-target")
+                        yield Button("Connect or update", id="rag-connect", variant="primary")
+                        yield Button("Disconnect", id="rag-disconnect")
+                    yield Static("Reconnect to replace an older localrag command. Restart OpenCode after connecting.", classes="rag-note")
+                with TabPane("Backups", id="rag-backups-tab"):
+                    with Horizontal(classes="rag-row"):
+                        yield Select([], prompt="Choose a saved backup", id="rag-backups")
+                        yield Button("Create backup", id="rag-backup")
+                        yield Button("Restore", id="rag-restore")
+                    yield Static("Backups include the index and ingestion settings.", classes="rag-note")
             yield RichLog(id="rag-log", markup=False, wrap=True, highlight=False)
             with Horizontal(classes="rag-actions"):
-                yield Button("Refresh status", id="rag-refresh")
-                yield Button("Back to dashboard", id="rag-back")
+                yield Button("Refresh", id="rag-refresh")
+                yield Button("Back", id="rag-back")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -1729,23 +1730,28 @@ class ModelDownloadScreen(Screen[None]):
 
     BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back")]
     CSS = """
-    #model-page { height: 1fr; width: 100%; overflow-y: auto; padding: 1 2; }
-    .model-card { height: auto; border: round #2b3039; background: #14161c; padding: 1 2; margin: 0 0 1 0; }
+    #model-page { height: 1fr; width: 100%; padding: 0 2; }
+    .model-card { height: 1fr; border: round #30363d; background: #161b22; padding: 0 1; }
     .model-title { color: #ffffff; text-style: bold; }
-    .model-note { color: #a8b2c0; height: auto; padding: 0 0 1 0; }
-    #model-input { width: 1fr; margin: 0 0 1 0; }
-    #model-list { width: 1fr; margin: 0 0 1 0; border: tall #414d63; background: #151923; color: #eef1f6; min-height: 4; }
+    .model-note { color: #8b949e; height: 1; }
+    #model-input { width: 1fr; margin: 0; }
+    #model-list { width: 1fr; height: 5; margin: 0; border: tall #30363d; background: #0d1117; color: #e6edf3; }
     #model-list:focus { border: tall #7aa2f7; }
-    #model-selection-note { color: #d3dae5; height: auto; padding: 0 0 1 0; }
-    #opencode-model-tip { color: #d29922; height: auto; padding: 0 0 1 0; }
+    #model-selection-note { color: #c9d1d9; height: 1; }
+    #opencode-model-tip { color: #d29922; height: 1; }
     .model-actions { height: auto; }
-    .model-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin: 0 1 0 0; }
+    .model-actions Button { width: auto; min-width: 12; height: 1; padding: 0 1; margin: 0 1 0 0; }
+    #model-page-nav { height: 1; }
+    #model-page-state { width: 1fr; text-align: center; }
     """
 
     def __init__(self, manager_app: ManagerTui, *, purpose: str = "add") -> None:
         super().__init__()
         self.manager_app = manager_app
         self.purpose = purpose
+        self.model_page = 0
+        self.model_page_size = 5
+        self.model_option_count = 0
 
     def _model_options(self) -> list[tuple[str, str]]:
         options: list[tuple[str, str]] = []
@@ -1756,32 +1762,44 @@ class ModelDownloadScreen(Screen[None]):
         root = Path(__file__).resolve().parent.parent
         for path in self.manager_app.manager.local_models():
             options.append((f"Local GGUF  |  {path.relative_to(root).as_posix()}", "local:" + path.relative_to(root).as_posix()))
-        return options
+        self.model_option_count = len(options)
+        start = self.model_page * self.model_page_size
+        return options[start:start + self.model_page_size]
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
-        with VerticalScroll(id="model-page"):
+        with Vertical(id="model-page"):
             with Vertical(classes="model-card"):
                 yield Static("Choose a model to start" if self.purpose == "start" else "Add a model", classes="model-title")
                 yield Static(
-                    "Pick a suggestion below, select a local GGUF, or type any Hugging Face GGUF repository. "
-                    "Downloads start in the background and are shown in the Downloads screen."
+                    "Choose a suggestion or enter a Hugging Face repository. Downloads run in the background."
                     if self.purpose != "start" else
-                    "Choose a model for the service. Downloads start in the background; you can track progress in the Downloads screen.",
+                    "Choose a model. Downloads run in the background.",
                     classes="model-note",
                 )
-                yield Static("MODEL  ·  Pick one from the list, or type your own below", classes="model-title")
+                yield Static("SUGGESTED MODELS", classes="model-title")
                 yield SelectionList(*self._model_options(), id="model-list")
+                with Horizontal(id="model-page-nav"):
+                    yield Button("Previous", id="model-previous", disabled=True)
+                    yield Static("Page 1", id="model-page-state")
+                    yield Button("Next", id="model-next")
                 yield Input(placeholder="owner/repository:Q4_K_M", id="model-input")
                 yield Static("Already downloaded models are detected before starting. You can reuse the files or explicitly replace that exact variant.", id="model-selection-note")
-                yield Static("OpenCode tip: the 1.5B DeepSeek is for basic chat. Choose the 8B Qwen3 model for more reliable coding-agent instructions and tool calls.", id="opencode-model-tip")
+                yield Static("For OpenCode tool use, choose a capable instruction model.", id="opencode-model-tip")
                 with Horizontal(classes="model-actions"):
                     yield Button("Download and start service" if self.purpose == "start" else "Download", id="download", variant="primary")
                     yield Button("Back", id="back")
         yield Footer()
 
     def on_mount(self) -> None:
+        self._update_model_pager()
         self.query_one("#model-input", Input).focus()
+
+    def _update_model_pager(self) -> None:
+        pages = max(1, (self.model_option_count + self.model_page_size - 1) // self.model_page_size)
+        self.query_one("#model-page-state", Static).update(f"Page {self.model_page + 1} of {pages}")
+        self.query_one("#model-previous", Button).disabled = self.model_page == 0
+        self.query_one("#model-next", Button).disabled = self.model_page + 1 >= pages
 
     def on_selection_list_selected_changed(self, event: SelectionList.SelectedChanged) -> None:
         if event.selection_list.id != "model-list":
@@ -1800,6 +1818,14 @@ class ModelDownloadScreen(Screen[None]):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "back":
             self.app.pop_screen()
+        elif event.button.id in ("model-previous", "model-next"):
+            pages = max(1, (self.model_option_count + self.model_page_size - 1) // self.model_page_size)
+            self.model_page = max(0, min(pages - 1, self.model_page + (1 if event.button.id == "model-next" else -1)))
+            choices = self._model_options()
+            selection = self.query_one("#model-list", SelectionList)
+            selection.clear_options()
+            selection.add_options(choices)
+            self._update_model_pager()
         elif event.button.id == "download":
             selected = self.query_one("#model-list", SelectionList).selected
             entered = self.query_one("#model-input", Input).value.strip()
@@ -1840,12 +1866,19 @@ class ModelDownloadsScreen(Screen[None]):
 
     BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back"), Binding("r", "refresh_jobs", "Refresh")]
     CSS = """
-    #downloads-page { height: 1fr; width: 100%; overflow-y: auto; padding: 1 3; }
-    .download-card { height: auto; border: round #2b3039; background: #14161c; padding: 1 2; margin: 0 0 1 0; }
+    #downloads-page { height: 1fr; width: 100%; padding: 0 2; }
+    .download-card { height: 1fr; padding: 0 1; }
     .download-title { color: #ffffff; text-style: bold; }
     .download-note { color: #a8b2c0; height: auto; }
     .download-label { color: #d3dae5; text-style: bold; height: auto; padding: 1 0 0 0; }
-    #download-list { height: auto; min-height: 3; color: #eef1f6; padding: 1 1; border: round #2b3039; background: #151923; }
+    #download-list { height: 3; color: #e6edf3; }
+    #job-list { height: 5; margin: 0; }
+    #job-page-nav { height: 1; }
+    #job-page-state { width: 1fr; text-align: center; }
+    #download-actions-grid, #download-cleanup-grid { grid-size: 2; grid-gutter: 0 1; height: auto; }
+    #download-actions-grid Button, #download-cleanup-grid Button { width: 1fr; height: 1; padding: 0 1; }
+    #download-tabs { height: 1fr; }
+    #download-tabs > TabPane { padding: 0; }
     .download-actions { height: auto; }
     .download-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin: 0 1 0 0; }
     """
@@ -1853,30 +1886,38 @@ class ModelDownloadsScreen(Screen[None]):
     def __init__(self, manager_app: ManagerTui) -> None:
         super().__init__()
         self.manager_app = manager_app
+        self.job_page = 0
+        self.job_page_size = 5
+        self.job_count = 0
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
-        with VerticalScroll(id="downloads-page"):
-            with Vertical(classes="download-card"):
-                yield Static("Model downloads", classes="download-title")
-                yield Static("Tick one or more downloads, then pause, resume, remove, or delete them. Progress is saved between sessions.", classes="download-note")
-                yield Static("", id="download-list")
-                yield Static("DOWNLOADS  ·  Tick the downloads you want to manage", classes="download-label")
-                yield SelectionList(*self._job_options(), id="job-list")
-                with Horizontal(classes="download-actions"):
-                    yield Button("Pause selected", id="pause", disabled=True)
-                    yield Button("Resume selected", id="resume", disabled=True, variant="primary")
-                    yield Button("Remove selected (keep files)", id="remove-selected")
-                    yield Button("Delete selected files", id="delete-selected", variant="error")
-                    yield Button("Refresh", id="refresh")
-                    yield Button("Back", id="back")
-            with Vertical(classes="download-card"):
-                yield Static("STOP & CLEAR", classes="download-title")
-                yield Static("Stop all active and queued downloads, wipe downloaded model files from disk, and clear the download history. Your own models under models/manual are never touched.", classes="download-note")
-                with Horizontal(classes="download-actions"):
-                    yield Button("Stop & clear ALL downloads", id="stop-all", variant="error")
-                    yield Button("Remove all downloaded model files", id="clear-files", variant="error")
-                    yield Button("Clear download history only", id="clear-history")
+        with Vertical(id="downloads-page"):
+            yield Static("Downloads", classes="download-title")
+            with TabbedContent(initial="download-list-tab", id="download-tabs"):
+                with TabPane("Manage", id="download-list-tab"):
+                    yield Static("Loading download status…", id="download-list")
+                    yield SelectionList(*self._job_options(), id="job-list")
+                    with Horizontal(id="job-page-nav"):
+                        yield Button("Previous", id="job-previous", disabled=True)
+                        yield Static("Page 1", id="job-page-state")
+                        yield Button("Next", id="job-next")
+                    with Grid(id="download-actions-grid"):
+                        yield Button("Pause selected", id="pause", disabled=True)
+                        yield Button("Resume selected", id="resume", disabled=True, variant="primary")
+                        yield Button("Remove selected · keep files", id="remove-selected")
+                        yield Button("Delete selected files", id="delete-selected", variant="error")
+                    with Horizontal(classes="download-actions"):
+                        yield Button("Refresh", id="refresh")
+                with TabPane("Clear data", id="download-clear-tab"):
+                    yield Static("Clear downloads", classes="download-title")
+                    yield Static("These actions affect tool-downloaded files only. Your own files under models/manual are never touched.", classes="download-note")
+                    with Grid(id="download-cleanup-grid"):
+                        yield Button("Stop and clear all", id="stop-all", variant="error")
+                        yield Button("Remove downloaded files", id="clear-files", variant="error")
+                        yield Button("Clear history only", id="clear-history")
+            with Horizontal(classes="download-actions"):
+                yield Button("Back", id="back")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -1898,48 +1939,32 @@ class ModelDownloadsScreen(Screen[None]):
                 percent = 100
             pct = f"  [{int(percent)}%]" if percent is not None else ""
             options.append((f"{state:12}  {model}{pct}", str(job.get("id"))))
-        return options
+        self.job_count = len(options)
+        start = self.job_page * self.job_page_size
+        return options[start:start + self.job_page_size]
 
     def refresh_jobs(self) -> None:
         jobs = self.manager_app.download_jobs
-        lines: list[str] = []
-        bar_width = max(12, min(32, self.size.width - 40))
-        for job in reversed(jobs):
+        recent: list[str] = []
+        for job in reversed(jobs[-2:]):
             state = str(job.get("state", "Unknown"))
-            model = escape(str(job.get("model", "Unknown model")))
-            message = escape(str(job.get("message", "")))
-            colors = {"Downloading": "#3fb950", "Complete": "#3fb950", "Failed": "#e05c4f", "Paused": "#d29922", "Pausing": "#d29922", "Queued": "#b9c2cf", "Preparing": "#7aa2f7"}
-            color = colors.get(state, "#b9c2cf")
             percent_value = job.get("percent")
             if state == "Complete":
                 percent_value = 100
-            if job.get("total"):
-                amount = f"{self.manager_app.manager.format_size(int(job.get('done') or 0))} / {self.manager_app.manager.format_size(int(job['total']))}"
-            elif job.get("done"):
-                amount = f"{self.manager_app.manager.format_size(int(job['done']))} downloaded"
-            else:
-                amount = ""
-            if percent_value is not None:
-                percent_value = max(0, min(100, int(percent_value)))
-                fill = percent_value * bar_width // 100
-                bar = f"[{color}]{'━' * fill}[/][#3a4352]{'━' * (bar_width - fill)}[/] [bold]{percent_value:3d}%[/]"
-            else:
-                bar = f"[dim #6b7483]{'━' * bar_width}[/]"
-            if state == "Downloading":
-                updated = job.get("speed_updated")
-                speed = self.manager_app._format_speed(job.get("speed_bps")) if updated and time.monotonic() - updated < 20 else "waiting for byte progress"
-                speed_line = f"Average speed (last 30s): {speed}"
-            elif job.get("done"):
-                speed_line = f"Saved progress: {self.manager_app.manager.format_size(int(job['done']))}"
-            else:
-                speed_line = ""
-            lines.append(f"[bold]{model}[/]  [{color}]{escape(state)}[/]\n{bar}  {escape(amount)}\n[dim]{escape(speed_line)}[/]\n[dim]{message}[/]")
-        header = f"[bold]Downloads[/]  [dim]{len(self.manager_app._active_downloads())} active[/]\n\n" if lines else ""
-        content = "\n\n[dim]────────────────────────────────────────[/]\n\n".join(lines)
-        self.query_one("#download-list", Static).update(header + (content if content else "No downloads yet. Use Add a model from the dashboard to begin."))
+            percent = f" · {max(0, min(100, int(percent_value)))}%" if percent_value is not None else ""
+            recent.append(f"{escape(state)} · {escape(str(job.get('model', 'Unknown model')))}{percent}")
+        active = len(self.manager_app._active_downloads())
+        summary = f"{active} active  ·  {len(jobs)} total"
+        self.query_one("#download-list", Static).update(summary + ("\n" + "\n".join(recent) if recent else "\nNo downloads yet"))
         select = self.query_one("#job-list", SelectionList)
         select.clear_options()
+        self._job_options()
+        pages = max(1, (self.job_count + self.job_page_size - 1) // self.job_page_size)
+        self.job_page = min(self.job_page, pages - 1)
         select.add_options(self._job_options())
+        self.query_one("#job-page-state", Static).update(f"Page {self.job_page + 1} of {pages}")
+        self.query_one("#job-previous", Button).disabled = self.job_page == 0
+        self.query_one("#job-next", Button).disabled = self.job_page + 1 >= pages
         self._update_controls(select.selected)
 
     def on_selection_list_selected_changed(self, event: SelectionList.SelectedChanged) -> None:
@@ -1960,6 +1985,10 @@ class ModelDownloadsScreen(Screen[None]):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "back":
             self.app.pop_screen()
+        elif event.button.id in ("job-previous", "job-next"):
+            pages = max(1, (self.job_count + self.job_page_size - 1) // self.job_page_size)
+            self.job_page = max(0, min(pages - 1, self.job_page + (1 if event.button.id == "job-next" else -1)))
+            self.refresh_jobs()
         elif event.button.id == "refresh":
             self.refresh_jobs()
             self.manager_app.sync_router_downloads()
@@ -2010,15 +2039,15 @@ class ConnectionDetailsScreen(Screen[None]):
 
     BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back"), Binding("r", "refresh", "Refresh")]
     CSS = """
-    #connection-page { height: 1fr; width: 100%; overflow-y: auto; padding: 1 3; }
-    .connection-card { height: auto; border: round #2b3039; background: #14161c; padding: 1 2; margin: 0 0 1 0; }
+    #connection-page { height: 1fr; width: 100%; padding: 0 1; }
+    .connection-card { height: auto; border: round #2b3039; background: #14161c; padding: 0 1; margin: 0; }
     .connection-title { color: #ffffff; text-style: bold; }
-    .connection-note { color: #a8b2c0; height: auto; }
-    #connection-status { height: auto; text-style: bold; padding: 0 0 1 0; }
-    #connection-info { height: auto; color: #eef1f6; padding: 1; border: round #2b3039; background: #151923; }
-    #connection-logs { height: auto; max-height: 18; color: #c6cdd9; padding: 1; border: round #2b3039; background: #151923; }
+    .connection-note { color: #a8b2c0; height: 1; }
+    #connection-status { height: 1; text-style: bold; }
+    #connection-info { height: 7; color: #eef1f6; padding: 0 1; border: round #2b3039; background: #151923; }
+    #connection-logs { height: 5; color: #c6cdd9; padding: 0 1; border: round #2b3039; background: #151923; }
     .connection-actions { height: auto; }
-    .connection-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin: 0 1 0 0; }
+    .connection-actions Button { width: auto; min-width: 0; height: 1; padding: 0 1; margin: 0 1 0 0; }
     """
 
     def __init__(self, manager: Any) -> None:
@@ -2027,7 +2056,7 @@ class ConnectionDetailsScreen(Screen[None]):
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
-        with VerticalScroll(id="connection-page"):
+        with Vertical(id="connection-page"):
             with Vertical(classes="connection-card"):
                 yield Static("Connection details", classes="connection-title")
                 yield Static("These addresses stay visible while you use this screen.", classes="connection-note")
@@ -2116,22 +2145,27 @@ class ModelLibraryScreen(Screen[None]):
 
     BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back"), Binding("r", "refresh", "Refresh")]
     CSS = """
-    #library-page { height: 1fr; width: 100%; overflow-y: auto; padding: 1 3; }
-    .library-card { height: auto; border: round #2b3039; background: #14161c; padding: 1 2; margin: 0 0 1 0; }
+    #library-page { height: 1fr; width: 100%; padding: 0 2; }
+    .library-card { height: 1fr; border: round #2b3039; background: #14161c; padding: 0 1; }
     .library-title { color: #ffffff; text-style: bold; }
-    .library-note { color: #a8b2c0; height: auto; padding: 0 0 1 0; }
-    .library-section { color: #d3dae5; text-style: bold; height: auto; padding: 1 0 0 0; }
-    #library-list, #library-selected { height: auto; color: #eef1f6; padding: 1; border: round #2b3039; background: #151923; }
-    #library-state { height: auto; color: #d29922; padding: 0 0 1 0; }
-    #library-model-select { width: 1fr; margin: 0 0 1 0; }
-    .library-actions { height: auto; }
-    .library-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin: 0 1 0 0; }
+    .library-note { color: #a8b2c0; height: 1; }
+    .library-section { color: #d3dae5; text-style: bold; height: 1; }
+    #library-list { height: 2; color: #eef1f6; padding: 0 1; border: round #2b3039; background: #151923; }
+    #library-selected { height: 3; color: #eef1f6; padding: 0 1; border: round #2b3039; background: #151923; }
+    #library-state { height: 1; color: #d29922; }
+    #library-model-select { width: 1fr; height: 4; margin: 0; }
+    #library-page-nav { height: 1; }
+    #library-page-state { width: 1fr; text-align: center; }
+    .library-actions { height: 1; }
+    .library-actions Button { width: auto; min-width: 0; height: 1; padding: 0 1; margin: 0 1 0 0; }
     """
 
     def __init__(self, manager_app: ManagerTui) -> None:
         super().__init__()
         self.manager_app = manager_app
         self.entries: list[dict[str, Any]] = []
+        self.entry_page = 0
+        self.entry_page_size = 5
         self._selected = ""
         self._busy = False
         self._service_running = False
@@ -2142,15 +2176,19 @@ class ModelLibraryScreen(Screen[None]):
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
-        with VerticalScroll(id="library-page"):
+        with Vertical(id="library-page"):
             with Vertical(classes="library-card"):
                 yield Static("Model library", classes="library-title")
-                yield Static("Tool downloads are kept under models/downloaded. Your own GGUF files are kept under models/manual. Hugging Face entries represent a whole repository cache and include all listed variants; manual entries are individual files.", classes="library-note")
+                yield Static("Tool downloads are under models/downloaded; your GGUFs are under models/manual. Repository entries include every cached variant.", classes="library-note")
                 yield Static("Found model files", classes="library-section")
                 yield Static("Scanning model folders...", id="library-list")
                 yield Static("", id="library-state")
-                yield Static("MODEL TO DELETE  ·  Click the field or press Enter to open the list", classes="library-section")
+                yield Static("MODEL TO DELETE  ·  Choose an item", classes="library-section")
                 yield Select([], prompt="Select a model file", id="library-model-select", disabled=True)
+                with Horizontal(id="library-page-nav"):
+                    yield Button("Previous", id="library-previous", disabled=True)
+                    yield Static("Page 1", id="library-page-state")
+                    yield Button("Next", id="library-next")
                 yield Static("Select a model to see its location and size.", id="library-selected")
                 with Horizontal(classes="library-actions"):
                     yield Button("Delete selected model files", id="delete", variant="error", disabled=True)
@@ -2267,21 +2305,20 @@ class ModelLibraryScreen(Screen[None]):
         self.query_one("#library-state", Static).update("Stop llama.cpp before deleting model files. Your models will remain installed." if running else "Deleting any item permanently removes only its shown model files.")
         tool = [item for item in entries if item["category"].startswith("Tool download")]
         manual = [item for item in entries if item["category"] == "Added manually"]
-        lines = [f"[bold #3fb950]DOWNLOADED BY THIS TOOL[/]  [dim]{len(tool)} item(s)[/]" ]
-        lines.extend(f"  [#3fb950]•[/] {escape(item['name'])}  [dim]{self.manager_app.manager.format_size(item['size'])}  ·  {escape(item['category'])}[/]" for item in tool)
-        if not tool:
-            lines.append("  [dim]No tool-downloaded model files found.[/]")
-        lines.append("\n[bold #7aa2f7]ADDED MANUALLY[/]  [dim]These files are your own GGUFs.[/]")
-        lines.extend(f"  [#7aa2f7]•[/] {escape(item['name'])}  [dim]{self.manager_app.manager.format_size(item['size'])}  ·  models/manual[/]" for item in manual)
-        if not manual:
-            lines.append("  [dim]No manual GGUF files found.[/]")
-        self.query_one("#library-list", Static).update("\n".join(lines))
+        self.query_one("#library-list", Static).update(f"[bold #3fb950]Downloaded by tool: {len(tool)}[/]   [bold #7aa2f7]Added manually: {len(manual)}[/]   Total: {len(entries)}")
         choices = [(f"{item['category']}  |  {item['name']}  |  {self.manager_app.manager.format_size(item['size'])}", item["id"]) for item in entries]
         select = self.query_one("#library-model-select", Select)
-        select.set_options(choices)
+        pages = max(1, (len(choices) + self.entry_page_size - 1) // self.entry_page_size)
+        self.entry_page = min(self.entry_page, pages - 1)
+        start = self.entry_page * self.entry_page_size
+        page_choices = choices[start:start + self.entry_page_size]
+        select.set_options(page_choices)
+        self.query_one("#library-page-state", Static).update(f"Page {self.entry_page + 1} of {pages}")
+        self.query_one("#library-previous", Button).disabled = self.entry_page == 0
+        self.query_one("#library-next", Button).disabled = self.entry_page + 1 >= pages
         select.disabled = not choices or self._busy
-        if choices:
-            valid = [value for _label, value in choices]
+        if page_choices:
+            valid = [value for _label, value in page_choices]
             if self._selected not in valid:
                 self._selected = valid[0]
             select.value = self._selected
@@ -2297,7 +2334,7 @@ class ModelLibraryScreen(Screen[None]):
             return
         category = entry["category"]
         location = entry["path"].relative_to(self.manager_root).as_posix()
-        text = f"Type: {escape(category)}\nModel: {escape(entry['name'])}\nSize: {self.manager_app.manager.format_size(entry['size'])}\nLocation: {escape(location)}\nFiles: {escape(entry['details'])}"
+        text = f"{escape(category)} · {self.manager_app.manager.format_size(entry['size'])}\n{escape(entry['name'])}\n{escape(location)}\n{escape(entry['details'])}"
         self.query_one("#library-selected", Static).update(text)
 
     def _update_delete_button(self) -> None:
@@ -2315,6 +2352,9 @@ class ModelLibraryScreen(Screen[None]):
         elif event.button.id == "refresh":
             self.query_one("#library-list", Static).update("Scanning model folders...")
             self.load_entries()
+        elif event.button.id in ("library-previous", "library-next"):
+            self.entry_page = max(0, self.entry_page + (-1 if event.button.id == "library-previous" else 1))
+            self._apply_entries(self.entries, self._service_running)
         elif event.button.id == "delete" and not self._busy:
             entry = next((item for item in self.entries if item["id"] == self._selected), None)
             if entry and not self._service_running:
@@ -2479,17 +2519,17 @@ class WebSearchScreen(Screen[None]):
 
     BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back"), Binding("r", "refresh_status", "Refresh")]
     CSS = """
-    #web-search-page { height: 1fr; width: 100%; overflow-y: auto; padding: 0 2 1 2; }
-    .web-card { height: auto; border: round #2b3039; background: #14161c; padding: 0 1; margin: 0 0 1 0; }
+    #web-search-page { height: 1fr; width: 100%; padding: 0 1; }
+    .web-card { height: auto; border: round #2b3039; background: #14161c; padding: 0 1; margin: 0 0 0 0; }
     .web-title { color: #ffffff; text-style: bold; }
     .web-muted { color: #a8b2c0; }
-    .web-select-hint { height: auto; color: #d3dae5; text-style: bold; padding: 1 0 0 0; }
-    #profile-select { width: 1fr; margin: 0; }
-    #profile-note { height: auto; color: #a8b2c0; padding: 0; }
+    .web-select-hint { height: 1; color: #d3dae5; text-style: bold; }
+    #profile-select { width: 1fr; height: 3; margin: 0; }
+    #profile-note { height: 1; color: #a8b2c0; padding: 0; }
     .web-actions { height: auto; }
-    .web-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin: 0 1 0 0; }
-    #web-log { display: none; height: 6; max-height: 10; border: round #2b3039; background: #151923; margin: 1 0; }
-    #back { margin: 0; }
+    .web-actions Button { width: auto; min-width: 0; height: 1; padding: 0 1; margin: 0 1 0 0; }
+    #web-log { height: 3; min-height: 3; border: round #30363d; background: #0d1117; margin: 0; }
+    #back { margin: 0; height: 1; }
     ModalScreen { align: center middle; background: #000000 70%; }
     #confirm-box { width: 64; max-width: 90%; height: auto; border: round #6c86ad; background: #1d222b; padding: 1 1; }
     #confirm-box Static { height: auto; padding: 0 0 1 0; }
@@ -2509,10 +2549,8 @@ class WebSearchScreen(Screen[None]):
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
-        with VerticalScroll(id="web-search-page"):
+        with Vertical(id="web-search-page"):
             with Vertical(classes="web-card"):
-                yield Static("Web search", classes="web-title")
-                yield Static("Local SearXNG search for your OpenCode profiles.", classes="web-muted")
                 yield Static("Checking service...", id="searxng-state", classes="web-title")
                 yield Static("Search page: http://localhost:8888", id="searxng-address", classes="web-muted")
                 yield LoadingIndicator(id="profile-loading")
@@ -2792,24 +2830,116 @@ class ConfirmClearDownloadsScreen(ModalScreen[str]):
         self.dismiss(None)
 
 
-class ConfirmDeleteAllScreen(ModalScreen[bool]):
-    """Ask before removing all project resources (full cleanup)."""
+class ConfirmDeleteAllScreen(Screen[tuple[bool, bool] | None]):
+    """Confirm full cleanup in a clear, self-contained TUI page."""
 
-    CSS = WebSearchScreen.CSS
+    CSS = """
+    #cleanup-confirm-page { height: 1fr; align: center middle; padding: 1 3; }
+    #cleanup-confirm-card { width: 76; max-width: 100%; height: auto; border: round #da3633; background: #161b22; padding: 1 2; }
+    #cleanup-confirm-title { color: #f85149; text-style: bold; }
+    #cleanup-confirm-card Static { height: auto; padding: 0 0 1 0; }
+    #cleanup-confirm-actions { height: auto; align-horizontal: right; }
+    #cleanup-confirm-actions Button { width: auto; min-width: 15; margin-left: 1; }
+    #cleanup-confirm-input { width: 1fr; margin-bottom: 1; }
+    """
+    BINDINGS = [Binding("escape", "cancel", "Cancel"), Binding("q", "cancel", "Cancel")]
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="confirm-box"):
-            yield Static("Delete ALL project resources?", classes="web-title")
-            yield Static("This removes the llama.cpp and SearXNG containers, project images and network, generated SearXNG data, .env, and the Python environment. App-managed OpenCode setup is also removed. Model files under models/ are kept unless you also choose to delete them. Project source files and Git history are kept.", classes="web-muted")
-            with Horizontal(id="confirm-buttons"):
-                yield Button("Cancel", id="cancel")
-                yield Button("Delete everything", id="confirm", variant="error")
+        yield Header(show_clock=False)
+        with Vertical(id="cleanup-confirm-page"):
+            with Vertical(id="cleanup-confirm-card"):
+                yield Static("Delete all project resources", id="cleanup-confirm-title")
+                yield Static("This removes project containers and images, generated search data, .env, the Python environment, and app-managed OpenCode setup. Source files and Git history stay in place.")
+                yield Static("Model files are kept unless you choose the separate option below.")
+                yield Checkbox("Also delete every model file, including manually added GGUFs", id="cleanup-remove-models")
+                yield Static("To continue, type DELETE exactly.")
+                yield Input(placeholder="Type DELETE", id="cleanup-confirm-input")
+                with Horizontal(id="cleanup-confirm-actions"):
+                    yield Button("Cancel", id="cancel")
+                    yield Button("Delete resources", id="confirm", variant="error", disabled=True)
+        yield Footer()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "cleanup-confirm-input":
+            self.query_one("#confirm", Button).disabled = event.value.strip() != "DELETE"
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        self.dismiss(event.button.id == "confirm")
+        if event.button.id == "cancel":
+            self.dismiss(None)
+        else:
+            remove_models = self.query_one("#cleanup-remove-models", Checkbox).value
+            self.dismiss((True, remove_models))
 
     def action_cancel(self) -> None:
-        self.dismiss(False)
+        self.dismiss(None)
+
+
+class CleanupScreen(Screen[None]):
+    CSS = """
+    #cleanup-page { height: 1fr; padding: 1 3; }
+    #cleanup-card { height: 1fr; border: round #30363d; background: #161b22; padding: 1 2; }
+    #cleanup-log { height: 1fr; min-height: 8; border: round #30363d; background: #0d1117; }
+    #cleanup-status { height: auto; color: #8b949e; padding: 0 0 1 0; }
+    #cleanup-actions { height: auto; margin-top: 1; }
+    """
+    BINDINGS = [Binding("q", "close", "Close", show=False)]
+
+    def __init__(self, manager_app: ManagerTui, *, remove_models: bool) -> None:
+        super().__init__()
+        self.manager_app = manager_app
+        self.remove_models = remove_models
+        self.exit_code = 1
+        self.finished = False
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=False)
+        with Vertical(id="cleanup-page"):
+            with Vertical(id="cleanup-card"):
+                yield Static("Removing project resources", classes="settings-title")
+                yield Static("Keep this screen open. Progress and any items needing attention will appear below.", id="cleanup-status")
+                yield LoadingIndicator(id="cleanup-spinner")
+                yield RichLog(id="cleanup-log", markup=False, wrap=True, highlight=False)
+                with Horizontal(id="cleanup-actions"):
+                    yield Button("Close and exit", id="cleanup-close", disabled=True)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.run_worker(self._run_cleanup, thread=True, exclusive=True)
+
+    def _emit(self, line: str) -> None:
+        try:
+            self.app.call_from_thread(self._write, line)
+        except RuntimeError:
+            pass
+
+    def _write(self, line: str) -> None:
+        if self.is_mounted and line:
+            self.query_one("#cleanup-log", RichLog).write(line.rstrip())
+
+    def _run_cleanup(self) -> None:
+        try:
+            from delete_all import Cleanup
+            self.exit_code = Cleanup(output=self._emit).run(confirmed=True, remove_models=self.remove_models)
+            message = "Cleanup complete." if self.exit_code == 0 else "Cleanup finished with items needing attention. Review the log above."
+        except Exception as exc:
+            self.exit_code = 1
+            message = f"Cleanup failed: {type(exc).__name__}: {exc}"
+        self.app.call_from_thread(self._finish_cleanup, message)
+
+    def _finish_cleanup(self, message: str) -> None:
+        self.finished = True
+        self.query_one("#cleanup-spinner", LoadingIndicator).remove()
+        self.query_one("#cleanup-status", Static).update(message)
+        self.query_one("#cleanup-close", Button).disabled = False
+        self.query_one("#cleanup-close", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "cleanup-close" and self.finished:
+            self.manager_app.exit(self.exit_code)
+
+    def action_close(self) -> None:
+        if self.finished:
+            self.manager_app.exit(self.exit_code)
 
 
 def run(manager: Any) -> int:

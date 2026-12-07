@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Callable
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,9 +25,13 @@ SEARXNG_IMAGES = ("docker.io/searxng/searxng:latest", "isokoliuk/mcp-searxng:2.1
 
 
 class Cleanup:
-    def __init__(self) -> None:
+    def __init__(self, output: Callable[[str], None] = print) -> None:
         self.windows = os.name == "nt"
         self.problems: list[str] = []
+        self.output = output
+
+    def emit(self, value: str = "") -> None:
+        self.output(value)
 
     def command(self, args: list[str], *, cwd: Path = ROOT) -> subprocess.CompletedProcess[str]:
         try:
@@ -38,9 +43,9 @@ class Cleanup:
         output = (result.stdout or "").strip()
         error = (result.stderr or "").strip()
         if output:
-            print(output)
+            self.emit(output)
         if error:
-            print(error)
+            self.emit(error)
 
     def powershell(self, script: str, *args: str) -> subprocess.CompletedProcess[str]:
         return self.command(
@@ -63,7 +68,7 @@ class Cleanup:
         return distros
 
     def remove_opencode_setup(self) -> bool:
-        print("\nRemoving app-managed OpenCode settings...")
+        self.emit("\nRemoving app-managed OpenCode settings...")
         if self.windows:
             result = self.powershell("opencode-configure.ps1", "-UndoAll")
             self.show(result)
@@ -81,7 +86,7 @@ class Cleanup:
                 profiles = json.loads(status.stdout).get("Profiles", [])
                 if any(profile.get("Configured") for profile in profiles):
                     success = False
-                    print("Some app-managed web search profiles remain configured because their files changed after setup.")
+                    self.emit("Some app-managed web search profiles remain configured because their files changed after setup.")
             except (ValueError, AttributeError):
                 success = False
                 self.show(status)
@@ -97,7 +102,7 @@ class Cleanup:
                 profiles = json.loads(status.stdout).get("Profiles", [])
                 if any(profile.get("Configured") for profile in profiles):
                     success = False
-                    print("The app-managed web search profile remains configured because its files changed after setup.")
+                    self.emit("The app-managed web search profile remains configured because its files changed after setup.")
             except (ValueError, AttributeError):
                 success = False
                 self.show(status)
@@ -107,12 +112,12 @@ class Cleanup:
 
     def docker_ready(self) -> bool:
         if shutil.which("docker") is None:
-            print("Docker CLI not found. Skipping Docker cleanup.")
+            self.emit("Docker CLI not found. Skipping Docker cleanup.")
             self.problems.append("Docker is unavailable, so project containers, images, and network were not removed.")
             return False
         result = self.command(["docker", "info", "--format", "{{.ServerVersion}}"])
         if result.returncode:
-            print("Docker Engine is unavailable. Skipping Docker cleanup.")
+            self.emit("Docker Engine is unavailable. Skipping Docker cleanup.")
             self.show(result)
             self.problems.append("Docker Engine is unavailable, so project containers, images, and network were not removed.")
             return False
@@ -121,18 +126,18 @@ class Cleanup:
     def remove_docker_resources(self) -> None:
         if not self.docker_ready():
             return
-        print("\nRemoving project containers...")
+        self.emit("\nRemoving project containers...")
         for name in ("llama-cpp", "llama-cpp-searxng"):
             inspect = self.command(["docker", "container", "inspect", name])
             if inspect.returncode:
-                print(f"  {name}: not present")
+                self.emit(f"  {name}: not present")
                 continue
             result = self.command(["docker", "container", "rm", "--force", name])
             self.show(result)
             if result.returncode:
                 self.problems.append(f"Could not remove container {name}.")
 
-        print("\nRemoving project images...")
+        self.emit("\nRemoving project images...")
         images = list(LLAMA_IMAGES + SEARXNG_IMAGES)
         configured_search_image = self.env_value("SEARXNG_IMAGE")
         if configured_search_image and configured_search_image not in images:
@@ -140,17 +145,17 @@ class Cleanup:
         for image in images:
             inspect = self.command(["docker", "image", "inspect", image])
             if inspect.returncode:
-                print(f"  {image}: not present")
+                self.emit(f"  {image}: not present")
                 continue
             result = self.command(["docker", "image", "rm", "--force", image])
             self.show(result)
             if result.returncode:
                 self.problems.append(f"Could not remove image {image}.")
 
-        print("\nRemoving the project SearXNG network...")
+        self.emit("\nRemoving the project SearXNG network...")
         inspect = self.command(["docker", "network", "inspect", "llama-cpp-docker-websearch"])
         if inspect.returncode:
-            print("  Network not present")
+            self.emit("  Network not present")
         else:
             result = self.command(["docker", "network", "rm", "llama-cpp-docker-websearch"])
             self.show(result)
@@ -206,12 +211,12 @@ class Cleanup:
             path.unlink()
 
     def remove_local_settings(self, *, remove_models: bool) -> None:
-        print("\nRemoving project settings and generated data...")
+        self.emit("\nRemoving project settings and generated data...")
         paths = [".env", ".backend", ".image-mode", "cache", ".data/searxng", "app/__pycache__", "__pycache__"]
         if remove_models:
             paths.append("models")
         else:
-            print("  Keeping models/ with downloaded and manually added model files")
+            self.emit("  Keeping models/ with downloaded and manually added model files")
         venv_path = ROOT / ".venv"
         for relative in paths:
             path = ROOT / relative
@@ -225,7 +230,7 @@ class Cleanup:
                 continue
             try:
                 self._force_remove(path)
-                print(f"  Removed {relative}")
+                self.emit(f"  Removed {relative}")
             except OSError as exc:
                 self.problems.append(f"Could not remove {relative}: {exc}")
         if venv_path.exists():
@@ -273,32 +278,33 @@ class Cleanup:
                 close_fds=True,
                 creationflags=creationflags | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
             )
-            print("  Removed .venv (deferred; finishes as the cleanup script exits).")
+            self.emit("  Removed .venv (deferred; finishes as the cleanup script exits).")
         except OSError as exc:
             self.problems.append(f"Could not schedule .venv removal: {exc}")
 
-    def run(self) -> int:
-        print("LLAMA.CPP DOCKER FULL CLEANUP")
-        print("This removes the project containers, its Docker images and network, generated SearXNG data, .env, and app-managed OpenCode setup.")
-        print("Project source files and Git history are kept. OpenCode files are removed only when ownership checks pass.")
-        print("Model files under models/ are kept unless you explicitly choose to delete them.")
-        print()
-        if input('Type DELETE to continue: ').strip() != "DELETE":
-            print("Cleanup cancelled. Nothing was removed.")
+    def run(self, *, confirmed: bool = False, remove_models: bool = False, ask: Callable[[str], str] = input) -> int:
+        self.emit("LLAMA.CPP DOCKER FULL CLEANUP")
+        self.emit("This removes project containers, images, generated SearXNG data, .env, and app-managed OpenCode setup.")
+        self.emit("Project source files and Git history are kept. OpenCode files are removed only when ownership checks pass.")
+        self.emit("Model files are kept unless you chose to remove them.")
+        self.emit()
+        if not confirmed and ask('Type DELETE to continue: ').strip() != "DELETE":
+            self.emit("Cleanup cancelled. Nothing was removed.")
             return 0
-        remove_models = input("Also permanently delete every file under models/, including manual GGUFs? [y/N]: ").strip().lower() in ("y", "yes")
+        if not confirmed:
+            remove_models = ask("Also permanently delete every file under models/, including manual GGUFs? [y/N]: ").strip().lower() in ("y", "yes")
 
         opencode_clean = self.remove_opencode_setup()
         self.remove_docker_resources()
         self.remove_local_settings(remove_models=remove_models)
         if not opencode_clean:
-            print("\nOpenCode ownership state was preserved where cleanup was incomplete.")
+            self.emit("\nOpenCode ownership state was preserved where cleanup was incomplete.")
         if self.problems:
-            print("\nCleanup finished with items needing attention:")
+            self.emit("\nCleanup finished with items needing attention:")
             for item in self.problems:
-                print(f"  - {item}")
+                self.emit(f"  - {item}")
             return 1
-        print("\nCleanup complete. The project source and Git history remain in this folder.")
+        self.emit("\nCleanup complete. The project source and Git history remain in this folder.")
         return 0
 
 
