@@ -203,13 +203,13 @@ $configuredPort = 8080
 $processPort = 0
 if ([int]::TryParse([string]$env:LLAMA_PORT, [ref]$processPort) -and $processPort -ge 1 -and $processPort -le 65535) {
     $configuredPort = $processPort
-    Write-Host "Using the running manager's saved llama.cpp port: $configuredPort." -ForegroundColor Cyan
+    if (-not $ListTargetsJson) { Write-Host "Using the running manager's saved llama.cpp port: $configuredPort." -ForegroundColor Cyan }
 } else {
     [void][int]::TryParse((Get-EnvValue 'LLAMA_PORT' '8080'), [ref]$configuredPort)
-    Write-Host "Using the project .env llama.cpp port: $configuredPort." -ForegroundColor Cyan
+    if (-not $ListTargetsJson) { Write-Host "Using the project .env llama.cpp port: $configuredPort." -ForegroundColor Cyan }
 }
 $port = Get-PublishedLlamaPort $configuredPort
-if ($port -ne $configuredPort) { Write-Host "Docker reports the live llama.cpp port as $port (manager setting was $configuredPort)." -ForegroundColor Cyan }
+if ($port -ne $configuredPort -and -not $ListTargetsJson) { Write-Host "Docker reports the live llama.cpp port as $port (manager setting was $configuredPort)." -ForegroundColor Cyan }
 $context = 8192
 [void][int]::TryParse((Get-EnvValue 'LLAMA_CTX' '8192'), [ref]$context)
 $routerMode = (Get-EnvValue 'LLAMA_ROUTER_MODE' 'false') -match '^(?i:true|yes|1|on)$'
