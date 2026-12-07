@@ -1314,6 +1314,7 @@ class OpenCodeSetupScreen(Screen[None]):
         self.manager_app = manager_app
         self.profiles: list[dict[str, Any]] = []
         self.loading = True
+        self._last_action = ""
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
@@ -1326,12 +1327,21 @@ class OpenCodeSetupScreen(Screen[None]):
                 yield Select([("Current model · simplest setup", "current"), ("All cached models · router mode", "router")], value="current", id="opencode-discovery", disabled=True)
                 with Horizontal(id="opencode-setup-actions"):
                     yield Button("Configure or update", id="opencode-configure", variant="primary", disabled=True)
-                    yield Button("Undo setup", id="opencode-undo", disabled=True)
+                    yield Button("Reset app connection", id="opencode-undo", disabled=True)
+                    yield Button("Reset all OpenCode settings…", id="opencode-reset-profile", variant="error", disabled=True)
                     yield Button("Back", id="opencode-back")
         yield Footer()
 
     def on_mount(self) -> None:
+        self._apply_layout(self.size.width)
         self.load_profiles()
+
+    def on_resize(self, event: Any) -> None:
+        self._apply_layout(event.size.width)
+
+    def _apply_layout(self, width: int) -> None:
+        if self.is_mounted:
+            self.query_one("#opencode-setup-actions", Horizontal).styles.layout = "vertical" if width < 110 else "horizontal"
 
     @work(thread=True, exclusive=True)
     def load_profiles(self) -> None:
@@ -1362,7 +1372,7 @@ class OpenCodeSetupScreen(Screen[None]):
             select.value = choices[0][1]
             select.focus()
             self.query_one("#opencode-discovery", Select).disabled = False
-            self.query_one("#opencode-setup-note", Static).update("Choose where OpenCode runs, then select the model discovery mode. If llama.cpp is not started yet, setup still saves the connection and checks again later.")
+            self.query_one("#opencode-setup-note", Static).update("Start llama.cpp and load a model before connecting. Setup checks that this OpenCode profile can reach the model endpoint; it will not report success for an empty or unreachable service.")
         else:
             self.query_one("#opencode-setup-note", Static).update("No OpenCode profile was detected. Install OpenCode in Windows or WSL, then return here.")
         self._update_actions()
@@ -1381,25 +1391,80 @@ class OpenCodeSetupScreen(Screen[None]):
         profile = next((item for item in self.profiles if str(item.get("Id", item.get("Label", ""))) == target), None)
         self.query_one("#opencode-configure", Button).disabled = self.loading or not profile or profile.get("OpenCode") != "CLI available"
         self.query_one("#opencode-undo", Button).disabled = self.loading or not profile or not bool(profile.get("Configured"))
+        self.query_one("#opencode-reset-profile", Button).disabled = self.loading or not profile
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         action = event.button.id
         if action in ("opencode-back",):
             self.app.pop_screen()
             return
+        if action == "opencode-reset-profile":
+            target = str(self.query_one("#opencode-profile", Select).value)
+            profile = next((item for item in self.profiles if str(item.get("Id", item.get("Label", ""))) == target), {})
+            label = str(profile.get("Label", "selected profile"))
+            self.app.push_screen(OpenCodeProfileResetConfirmScreen(label), lambda confirmed: self._reset_confirmed(confirmed, target))
+            return
         if action not in ("opencode-configure", "opencode-undo"):
             return
         target = str(self.query_one("#opencode-profile", Select).value)
         mode = str(self.query_one("#opencode-discovery", Select).value)
         task_action = "configure" if action == "opencode-configure" else "undo"
+        self._last_action = task_action
         self.app.push_screen(OpenCodeSetupTaskScreen(self.manager_app, task_action, target, mode), self._task_closed)
 
+    def _reset_confirmed(self, confirmed: bool | None, target: str) -> None:
+        if confirmed:
+            self._last_action = "reset-profile"
+            self.app.push_screen(OpenCodeSetupTaskScreen(self.manager_app, "reset-profile", target, "current"), self._task_closed)
+
     def _task_closed(self, success: bool | None) -> None:
-        self.query_one("#opencode-setup-note", Static).update("Setup completed. Restart OpenCode to load the model discovery plugin." if success else "Setup needs attention. Review the activity output, then retry after fixing the reported issue." if success is False else "No changes made.")
+        if success is True:
+            message = "OpenCode profile reset. Restart OpenCode to finish applying the reset." if self._last_action == "reset-profile" else "Setup completed. Restart OpenCode to load the model discovery plugin."
+        else:
+            message = "Setup needs attention. Review the activity output, then retry after fixing the reported issue." if success is False else "No changes made."
+        self.query_one("#opencode-setup-note", Static).update(message)
         self.load_profiles()
 
     def action_back(self) -> None:
         self.app.pop_screen()
+
+
+class OpenCodeProfileResetConfirmScreen(ModalScreen[bool]):
+    """Require a deliberate confirmation before deleting an entire profile config."""
+
+    CSS = """
+    #opencode-reset-box { width: 76; max-width: 90%; height: auto; border: round #da3633; background: #161b22; padding: 1 2; }
+    #opencode-reset-copy { height: auto; padding: 0 0 1 0; }
+    #opencode-reset-entry { margin: 0 0 1 0; }
+    #opencode-reset-buttons { height: auto; align-horizontal: right; }
+    #opencode-reset-buttons Button { width: auto; min-width: 14; height: 3; margin-left: 1; }
+    """
+
+    def __init__(self, profile_label: str) -> None:
+        super().__init__()
+        self.profile_label = profile_label
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="opencode-reset-box"):
+            yield Static(f"Reset all OpenCode settings for {self.profile_label}?", classes="task-title")
+            yield Static("Close OpenCode first. This permanently deletes the selected profile’s entire OpenCode config folder, including custom settings, plugins, commands, and themes. Chat history, sign-in data, models, and Docker resources are stored separately and are not removed. Restart OpenCode after the reset.", id="opencode-reset-copy")
+            yield Input(placeholder="Type RESET to continue", id="opencode-reset-entry")
+            with Horizontal(id="opencode-reset-buttons"):
+                yield Button("Cancel", id="opencode-reset-cancel")
+                yield Button("Erase profile settings", id="opencode-reset-confirm", variant="error", disabled=True)
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "opencode-reset-entry":
+            self.query_one("#opencode-reset-confirm", Button).disabled = event.value.strip() != "RESET"
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "opencode-reset-cancel":
+            self.dismiss(False)
+        elif event.button.id == "opencode-reset-confirm" and self.query_one("#opencode-reset-entry", Input).value.strip() == "RESET":
+            self.dismiss(True)
+
+    def on_mount(self) -> None:
+        self.query_one("#opencode-reset-entry", Input).focus()
 
 
 class OpenCodeSetupTaskScreen(Screen[bool]):
@@ -1453,10 +1518,14 @@ class OpenCodeSetupTaskScreen(Screen[bool]):
             command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper), "-Action", self.action_name, "-Target", self.target]
             if self.action_name == "configure":
                 command += ["-DiscoveryMode", self.mode]
+            elif self.action_name == "reset-profile":
+                command += ["-ConfirmReset"]
         else:
             command = ["bash", str(helper), "--action", self.action_name]
             if self.action_name == "configure":
                 command += ["--mode", self.mode]
+            elif self.action_name == "reset-profile":
+                command += ["--target", self.target, "--confirm-reset"]
         try:
             process = subprocess.Popen(command, cwd=helper.parent.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
             assert process.stdout is not None
@@ -1478,7 +1547,9 @@ class OpenCodeSetupTaskScreen(Screen[bool]):
             state.update("✓  FINISHED SUCCESSFULLY")
             state.styles.color = "#3fb950"
             detail = "Model discovery is installed. Restart OpenCode, then run /models to choose a llama.cpp model."
-            if self.action_name == "undo":
+            if self.action_name == "reset-profile":
+                detail = "All settings in the selected OpenCode profile were erased. Restart OpenCode to finish the reset."
+            elif self.action_name == "undo":
                 detail = "The app-managed model discovery files were removed. Restart OpenCode to apply the change."
             else:
                 detail = "Model discovery is installed. If the discovery mode changed, use Overview > Restart service. If llama.cpp is stopped, use Overview > Start service and choose a model. Then restart OpenCode and run /models."

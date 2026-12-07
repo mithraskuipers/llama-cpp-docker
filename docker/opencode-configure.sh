@@ -56,7 +56,14 @@ PY
 fi
 requested_action=''
 requested_mode=''
-if [[ "${1:-}" == --action ]]; then requested_action="${2:-}"; requested_mode="${4:-}"; fi
+requested_target=''
+confirm_reset=false
+if [[ "${1:-}" == --action ]]; then
+  requested_action="${2:-}"
+  [[ "${3:-}" == --mode ]] && requested_mode="${4:-}"
+  [[ "${3:-}" == --target ]] && requested_target="${4:-}"
+  [[ "${5:-}" == --confirm-reset ]] && confirm_reset=true
+fi
 state_add_target() {
   local target="$1" current="$(state_value TARGETS)" item found=0 result=''
   local -a items=()
@@ -122,6 +129,37 @@ undo_linux_setup() {
   printf 'If the router setting was restored, use Overview > Restart service in the manager to apply it.\n'
 }
 
+if [[ "$requested_action" == reset-profile ]]; then
+  [[ "$confirm_reset" == true ]] || { printf 'Full OpenCode profile reset requires the explicit confirmation shown in the manager.\n' >&2; exit 2; }
+  [[ -z "$requested_target" || "$requested_target" == "$target_profile" ]] || { printf 'This helper can reset only the current Linux/WSL profile. No files were removed.\n' >&2; exit 2; }
+  [[ -f .env ]] || cp .env.example .env
+  config_base="${XDG_CONFIG_HOME:-$HOME/.config}"
+  case "$config_base" in /*) ;; *) printf 'OpenCode config base must be an absolute path. No files were removed.\n' >&2; exit 2 ;; esac
+  config_base="$(realpath -m -- "$config_base")"
+  [[ "$config_base" != / && "$config_base" != "$HOME" ]] || { printf 'Refusing to erase an unsafe OpenCode config path.\n' >&2; exit 2; }
+  config_root="$config_base/opencode"
+  rm -rf -- "$config_root"
+  mkdir -p -- "$config_root"
+  if [[ -f .llama-cpp-docker-opencode.state && "$(state_value APP_ID)" == llama-cpp-docker ]]; then
+    state_remove_target "$target_profile"
+    remaining_targets="$(state_value TARGETS)"
+    if [[ -z "$remaining_targets" ]]; then
+      applied_mode="$(state_value ROUTER_MODE_APPLIED)"; previous_mode="$(state_value ROUTER_MODE_BEFORE)"
+      applied_max="$(state_value MODELS_MAX_APPLIED)"; previous_max="$(state_value MODELS_MAX_BEFORE)"
+      if [[ "$(env_raw_value LLAMA_ROUTER_MODE | tr '[:upper:]' '[:lower:]')" == "$applied_mode" ]]; then
+        if [[ "$(state_value ROUTER_MODE_BEFORE_PRESENT)" == true ]]; then save_env_value LLAMA_ROUTER_MODE "$previous_mode"; else remove_env_value LLAMA_ROUTER_MODE; fi
+      fi
+      if [[ "$(state_value MODELS_MAX_TOUCHED)" == true && "$(env_raw_value LLAMA_MODELS_MAX)" == "$applied_max" ]]; then
+        if [[ "$(state_value MODELS_MAX_BEFORE_PRESENT)" == true ]]; then save_env_value LLAMA_MODELS_MAX "$previous_max"; else remove_env_value LLAMA_MODELS_MAX; fi
+      fi
+      rm -f -- .llama-cpp-docker-opencode.state
+    fi
+  fi
+  printf 'Erased all OpenCode settings in %s and recreated an empty profile folder.\n' "$config_root"
+  printf 'Chat history and sign-in data stored outside this config folder were kept. Restart OpenCode to finish the reset.\n'
+  exit 0
+fi
+
 [[ -f .env ]] || cp .env.example .env
 if [[ "${1:-}" == --undo ]]; then
   undo_linux_setup
@@ -156,12 +194,32 @@ printf '----------------------------------------------\n'
 if [[ -n "$opencode_bin" ]]; then printf 'OpenCode: available (%s)\n' "$(opencode --version 2>/dev/null | head -n 1 || echo version unknown)"
 elif [[ -d "$config_root" ]]; then printf 'OpenCode: command not found, existing configuration detected at %s\n' "$config_root"
 else printf 'OpenCode: not detected in this Linux profile\n'; fi
-if curl -fsS --max-time 3 "http://127.0.0.1:$port/health" >/dev/null 2>&1; then
-  inventory="$(curl -fsS --max-time 4 "http://127.0.0.1:$port/models" 2>/dev/null || curl -fsS --max-time 4 "http://127.0.0.1:$port/v1/models" 2>/dev/null || true)"
-  model_count="$(printf '%s' "$inventory" | grep -o '"id"[[:space:]]*:' | wc -l | tr -d '[:space:]')"
-  printf 'llama.cpp: running on port %s; API currently lists %s model(s)\n' "$port" "${model_count:-0}"
+declare -a endpoint_candidates=("http://127.0.0.1:$port")
+if [[ "$target_profile" == wsl && "$network_mode" != mirrored ]]; then
+  while IFS= read -r address; do
+    [[ "$address" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || continue
+    endpoint_candidates+=("http://$address:$port")
+  done < <(printf '%s\n' "$(ip route show 2>/dev/null | awk '/default/ {print $3}')" "$(awk '$1 == "nameserver" {print $2}' /etc/resolv.conf 2>/dev/null)")
+fi
+endpoint_url=''
+model_count=0
+for candidate in "${endpoint_candidates[@]}"; do
+  printf 'Testing model endpoint %s\n' "$candidate"
+  curl -fsS --max-time 3 "$candidate/health" >/dev/null 2>&1 || continue
+  for model_endpoint in /models /v1/models; do
+    inventory="$(curl -fsS --max-time 4 "$candidate$model_endpoint" 2>/dev/null || true)"
+    count="$(printf '%s' "$inventory" | grep -o '"id"[[:space:]]*:' | wc -l | tr -d '[:space:]')"
+    if [[ "${count:-0}" =~ ^[0-9]+$ ]] && (( count > 0 )); then
+      endpoint_url="$candidate"
+      model_count="$count"
+      break 2
+    fi
+  done
+done
+if [[ -n "$endpoint_url" ]]; then
+  printf 'llama.cpp: verified at %s; API currently lists %s model(s)\n' "$endpoint_url" "$model_count"
 else
-  printf 'llama.cpp: not reachable on port %s. The plugin will keep checking after the service starts.\n' "$port"
+  printf 'llama.cpp is stopped, unreachable, or has no model loaded on host port %s.\n' "$port"
 fi
 if [[ "$requested_action" != configure ]]; then
   printf '\nOPENCODE SETUP\n'
@@ -192,6 +250,10 @@ if [[ -z "$opencode_bin" && ! -d "$config_root" ]]; then
 fi
 target_router=false
 [[ "$choice" == 2 ]] && target_router=true
+if [[ -z "$endpoint_url" ]]; then
+  printf 'No OpenCode settings were changed. Go to Overview > Start service, choose a model, wait until it is ready, then configure the connection again.\n' >&2
+  exit 1
+fi
 if [[ "$(state_value APP_ID)" != llama-cpp-docker ]]; then
   state_set APP_ID llama-cpp-docker
   if env_has_key LLAMA_ROUTER_MODE; then state_set ROUTER_MODE_BEFORE_PRESENT true; state_set ROUTER_MODE_BEFORE "$(env_raw_value LLAMA_ROUTER_MODE)"
@@ -213,7 +275,7 @@ elif [[ -e "$plugin_dir/llama-cpp-discovery.ts" || -e "$plugin_dir/llama-cpp-dis
   fi
 fi
 cp docker/opencode-plugin/index.ts "$plugin_dir/llama-cpp-discovery.ts"
-printf '{"baseURL":"http://127.0.0.1:%s","context":%s,"routerMode":%s,"wslHost":%s,"networkMode":"%s","managedBy":"llama-cpp-docker"}\n' "$port" "$context" "$target_router" "$wsl_host" "$network_mode" > "$plugin_dir/llama-cpp-discovery.settings.json"
+printf '{"baseURL":"%s","context":%s,"routerMode":%s,"wslHost":%s,"networkMode":"%s","managedBy":"llama-cpp-docker"}\n' "$endpoint_url" "$context" "$target_router" "$wsl_host" "$network_mode" > "$plugin_dir/llama-cpp-discovery.settings.json"
 chmod 600 "$plugin_dir/llama-cpp-discovery.settings.json"
 printf 'APP_ID=llama-cpp-docker\nPLUGIN_SHA256=%s\nSETTINGS_SHA256=%s\n' "$(file_hash "$plugin_dir/llama-cpp-discovery.ts")" "$(file_hash "$plugin_dir/llama-cpp-discovery.settings.json")" > "$manifest"
 chmod 600 "$manifest"

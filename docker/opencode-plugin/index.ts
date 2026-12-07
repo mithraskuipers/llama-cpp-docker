@@ -25,8 +25,12 @@ async function readSettings(): Promise<Settings> {
 async function currentWslHost(settings: Settings): Promise<string> {
   const parsed = new URL(settings.baseURL)
   const port = parsed.port || "8080"
-  if (settings.networkMode === "mirrored") return `http://127.0.0.1:${port}`
-
+  const candidates: string[] = []
+  const add = (host: string) => {
+    const url = `http://${host}:${port}`
+    if (!candidates.includes(url)) candidates.push(url)
+  }
+  if (settings.networkMode === "mirrored") add("127.0.0.1")
   try {
     const routes = await readFile("/proc/net/route", "utf8")
     for (const line of routes.split(/\r?\n/).slice(1)) {
@@ -35,7 +39,7 @@ async function currentWslHost(settings: Settings): Promise<string> {
       const bytes = gateway.match(/../g)
       if (!bytes) continue
       const address = bytes.reverse().map((byte) => Number.parseInt(byte, 16)).join(".")
-      if (address !== "0.0.0.0") return `http://${address}:${port}`
+      if (address !== "0.0.0.0") add(address)
     }
   } catch {
     // Older WSL installations may not expose the route table in this format.
@@ -43,12 +47,36 @@ async function currentWslHost(settings: Settings): Promise<string> {
 
   try {
     const resolv = await readFile("/etc/resolv.conf", "utf8")
-    const nameserver = resolv.match(/^\s*nameserver\s+((?:\d{1,3}\.){3}\d{1,3})\s*$/m)?.[1]
-    if (nameserver) return `http://${nameserver}:${port}`
+    for (const match of resolv.matchAll(/^\s*nameserver\s+((?:\d{1,3}\.){3}\d{1,3})\s*$/gm)) add(match[1])
   } catch {
-    // Fall back to the address saved by setup if WSL networking files are unavailable.
+    // Keep the address saved during setup as a fallback.
   }
-  return settings.baseURL
+  // The host gateway can change after WSL restarts. Probe all known candidates
+  // and the saved endpoint so a stale first route cannot hide a working route.
+  try {
+    const saved = new URL(settings.baseURL)
+    add(saved.hostname)
+  } catch { }
+  if (!candidates.length) add("127.0.0.1")
+  for (const baseURL of candidates) {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 2000)
+    try {
+      const response = await fetch(`${baseURL}/health`, { signal: controller.signal })
+      if (!response.ok) continue
+      const endpoints = settings.routerMode ? ["/models", "/v1/models"] : ["/v1/models", "/models"]
+      for (const endpoint of endpoints) {
+        try {
+          const inventory = await fetch(`${baseURL}${endpoint}`, { signal: controller.signal })
+          if (!inventory.ok) continue
+          const payload = await inventory.json() as { data?: unknown[] }
+          if (Array.isArray(payload?.data) && payload.data.length > 0) return baseURL
+        } catch { }
+      }
+    } catch { }
+    finally { clearTimeout(timeout) }
+  }
+  return candidates[0]
 }
 
 async function requestModels(settings: Settings) {
@@ -140,6 +168,7 @@ export default Plugin.define({
         if (updated === null) return
         const endpointChanged = settings.baseURL !== activeSettings.baseURL
         const inventoryChanged = updated.length !== models.length || updated.some((model) => !models.some((old) => old.id === model.id))
+        if (endpointChanged) console.info(`[llama.cpp model discovery] WSL route changed; using ${activeSettings.baseURL}.`)
         settings.baseURL = activeSettings.baseURL
         if (inventoryChanged) {
           console.info(`[llama.cpp model discovery] Model list updated (${updated.length} model(s)).`)

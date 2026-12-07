@@ -1,8 +1,9 @@
 param(
     [switch]$UndoAll,
     [switch]$ListTargetsJson,
-    [ValidateSet('configure','undo')][string]$Action,
+    [ValidateSet('configure','undo','reset-profile')][string]$Action,
     [string]$Target,
+    [switch]$ConfirmReset,
     [ValidateSet('current','router')][string]$DiscoveryMode
 )
 
@@ -306,6 +307,37 @@ if ($Target) {
     }
     $selectedTarget = $targets[[int]$targetChoice - 1]
 }
+if ($Action -eq 'reset-profile') {
+    if (-not $ConfirmReset) { throw 'Full OpenCode profile reset requires the explicit confirmation shown in the manager.' }
+    if ($selectedTarget.Id -eq 'windows') {
+        $profileConfig = Join-Path $env:USERPROFILE '.config/opencode'
+        if (Test-Path -LiteralPath $profileConfig) { Remove-Item -LiteralPath $profileConfig -Recurse -Force }
+        $null = New-Item -ItemType Directory -Force -Path $profileConfig
+        Write-Host "Erased all OpenCode settings in $profileConfig and recreated an empty profile folder." -ForegroundColor Green
+    } else {
+        $resetCommand = 'set -eu; config_base="${XDG_CONFIG_HOME:-$HOME/.config}"; case "$config_base" in /*) ;; *) printf "OpenCode config base must be an absolute path. No files were removed.\n" >&2; exit 2 ;; esac; config_base="$(realpath -m -- "$config_base")"; [ "$config_base" != "/" ] && [ "$config_base" != "$HOME" ] || { printf "Refusing to erase an unsafe OpenCode config path.\n" >&2; exit 2; }; profile_config="$config_base/opencode"; rm -rf -- "$profile_config"; mkdir -p -- "$profile_config"; printf "Erased all OpenCode settings in %s and recreated an empty profile folder.\n" "$profile_config"'
+        Write-Host "Erasing the full OpenCode config for WSL '$($selectedTarget.Distro)'..." -ForegroundColor Cyan
+        Invoke-WslStream $resetCommand $selectedTarget.Distro
+        if ($script:wslStreamExitCode -ne 0) { throw "Could not reset the OpenCode profile in WSL '$($selectedTarget.Distro)' (exit code $($script:wslStreamExitCode))." }
+    }
+    $state = Read-SetupState
+    if ($state.APP_ID -eq 'llama-cpp-docker') {
+        $stateTargets = @($state.TARGETS -split ',' | Where-Object { $_ })
+        $removeId = $selectedTarget.Id
+        if ($removeId -like 'wsl:*' -and $stateTargets -contains 'wsl') { $removeId = 'wsl' }
+        $remainingTargets = @($stateTargets | Where-Object { $_ -ne $selectedTarget.Id -and $_ -ne $removeId })
+        if ($remainingTargets.Count -eq 0) {
+            Restore-PreviousRouterSettings $state
+            Remove-Item -LiteralPath $statePath -Force -ErrorAction SilentlyContinue
+        } else {
+            $state.TARGETS = $remainingTargets -join ','
+            Write-SetupState $state
+        }
+    }
+    Write-Host 'OpenCode profile reset is complete. Chat history and sign-in data stored outside the config folder were kept.' -ForegroundColor Green
+    Write-Host 'Restart OpenCode to finish applying the reset.' -ForegroundColor Cyan
+    exit 0
+}
 Write-Host ''
 Write-Host "Selected environment: $($selectedTarget.Label)" -ForegroundColor Cyan
 Write-Host ('llama.cpp connection: ' + $(if ($selectedTarget.Configured) { 'Configured' } else { 'Not configured' }))
@@ -346,8 +378,8 @@ if ($actionChoice -eq '2') {
 $health = $false
 Write-Host "Checking llama.cpp on Windows port $port..." -ForegroundColor Cyan
 try { $null = Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 3; $health = $true } catch { }
+$modelCount = 0
 if ($health) {
-    $modelCount = 0
     $modelIds = @()
     try { $inventory = Invoke-RestMethod -Uri "http://127.0.0.1:$port/models" -TimeoutSec 4; $modelCount = @($inventory.data).Count } catch {
         try { $inventory = Invoke-RestMethod -Uri "http://127.0.0.1:$port/v1/models" -TimeoutSec 4; $modelCount = @($inventory.data).Count } catch { }
@@ -358,7 +390,10 @@ if ($health) {
     if (($modelIds -join ' ') -match '(?i)1\.5B') {
         Write-Host 'OpenCode warning: the active 1.5B model is very small and unreliable for coding-agent instructions and tool calls. Switch to the suggested 8B Qwen3 model for a better OpenCode experience.' -ForegroundColor Yellow
     }
-} else { Write-Host "llama.cpp: not reachable on port $port. The plugin will keep checking after the service starts." -ForegroundColor Yellow }
+} else { Write-Host "llama.cpp: not reachable on port $port. The connection cannot be verified until the service starts." -ForegroundColor Yellow }
+if ($Action -eq 'configure' -and -not $health) {
+    throw "llama.cpp is not reachable on Windows port $port. No OpenCode settings were changed. Go to Overview > Start service, choose a model, wait until it is ready, then configure the connection again."
+}
 
 Write-Host ''
 Write-Host 'MODEL DISCOVERY' -ForegroundColor Cyan
@@ -378,6 +413,9 @@ if ($Action -eq 'configure') {
     }
 }
 $enableRouter = $choice -eq '2'
+if ($Action -eq 'configure' -and $modelCount -lt 1) {
+    throw 'llama.cpp is reachable, but its model API currently lists no models. No OpenCode settings were changed. Start the service with a model loaded, then configure the connection again.'
+}
 $installWindows = $selectedTarget.Id -eq 'windows'
 $installWslProfiles = @()
 if ($selectedTarget.Distro) { $installWslProfiles += $selectedTarget }
@@ -402,7 +440,7 @@ foreach ($profile in $installWslProfiles) {
     Write-Host "Checking the network route from WSL '$($profile.Distro)' to llama.cpp..." -ForegroundColor Cyan
     $networkMode = Invoke-Wsl 'wslinfo --networking-mode 2>/dev/null || true' $profile.Distro
     $candidates = @("http://localhost:$port")
-    $hostAddresses = Invoke-Wsl 'printf "%s\n" "$(ip route show | awk ''/default/ {print $3; exit}'')" "$(awk ''$1 == "nameserver" {print $2; exit}'' /etc/resolv.conf 2>/dev/null)"' $profile.Distro
+    $hostAddresses = Invoke-Wsl 'ip route show | awk ''/default/ {print $3}''; awk ''$1 == "nameserver" {print $2}'' /etc/resolv.conf 2>/dev/null || true' $profile.Distro
     foreach ($address in ([string]$hostAddresses.Output -split "`r?`n")) {
         $address = $address.Trim()
         if ($address -match '^\d{1,3}(\.\d{1,3}){3}$') {
@@ -412,19 +450,19 @@ foreach ($profile in $installWslProfiles) {
     }
     $wslURL = $null
     $wslVerified = $false
+    $wslHealthReachable = $false
     foreach ($candidate in $candidates) {
         Write-Host "Testing $candidate" -ForegroundColor Gray
-        $probe = Invoke-Wsl "curl -fsS -o /dev/null --max-time 3 '$candidate/health'" $profile.Distro
+        $healthProbe = Invoke-Wsl "curl -fsS -o /dev/null --max-time 3 '$candidate/health'" $profile.Distro
+        if ($healthProbe.ExitCode -eq 0) { $wslHealthReachable = $true }
+        $probeCommand = [string]::Format('curl -fsS --max-time 3 "{0}/health" >/dev/null || exit 1; for endpoint in /models /v1/models; do payload="$(curl -fsS --max-time 4 "{0}$endpoint" 2>/dev/null || true)"; printf "%s" "$payload" | grep -Eq id && exit 0; done; exit 1', $candidate)
+        $probe = Invoke-Wsl $probeCommand $profile.Distro
         if ($probe.ExitCode -eq 0) { $wslURL = $candidate; $wslVerified = $true; break }
     }
     if (-not $wslURL) {
-        if ($health) {
-            $tested = $candidates -join ', '
-            throw "llama.cpp is healthy on Windows, but WSL '$($profile.Distro)' cannot reach it yet. Tested: $tested. Check Docker Desktop WSL integration or WSL networking, then retry. No WSL plugin settings were written."
-        }
-        if ($networkMode.Output.Trim() -match '^(?i:mirrored)$') { $wslURL = $candidates[0] }
-        else { $wslURL = $candidates | Where-Object { $_ -notmatch '://localhost:' } | Select-Object -First 1 }
-        if (-not $wslURL) { $wslURL = $candidates[0] }
+        $tested = $candidates -join ', '
+        if ($wslHealthReachable) { throw "WSL '$($profile.Distro)' can reach llama.cpp health, but cannot read a non-empty model list. Tested: $tested. No OpenCode settings were changed. Confirm a model is loaded and that this WSL profile can reach Docker Desktop, then retry." }
+        throw "WSL '$($profile.Distro)' cannot reach the llama.cpp model endpoint. Tested: $tested. No OpenCode settings were changed. Check Docker Desktop WSL integration or WSL networking, then retry."
     }
     if ($wslVerified) { Write-Host "WSL: $($profile.Distro) will connect to $wslURL (verified reachable)." -ForegroundColor Green }
     else { Write-Host "WSL: $($profile.Distro) will use $wslURL; connect to llama.cpp after the service is started." -ForegroundColor Yellow }
