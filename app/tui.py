@@ -1544,14 +1544,22 @@ class OpenCodeSetupTaskScreen(Screen[bool]):
         result = self.query_one("#opencode-task-result", Static)
         result.styles.display = "block"
         if self.exit_code == 0:
-            state.update("✓  FINISHED SUCCESSFULLY")
-            state.styles.color = "#3fb950"
             detail = "Model discovery is installed. Restart OpenCode, then run /models to choose a llama.cpp model."
             if self.action_name == "reset-profile":
+                state.update("✓  FINISHED SUCCESSFULLY")
+                state.styles.color = "#3fb950"
                 detail = "All settings in the selected OpenCode profile were erased. Restart OpenCode to finish the reset."
             elif self.action_name == "undo":
+                state.update("✓  FINISHED SUCCESSFULLY")
+                state.styles.color = "#3fb950"
                 detail = "The app-managed model discovery files were removed. Restart OpenCode to apply the change."
+            elif any("CONNECTION_STATUS=WAITING_FOR_LLAMA_CPP" in line for line in self.output_lines):
+                state.update("✓  CONNECTION SAVED · WAITING FOR SERVICE")
+                state.styles.color = "#d29922"
+                detail = "The OpenCode connection is saved. Next, choose Overview > Start service, then choose or download a model and wait until it is ready. Restart OpenCode and run /models; discovery will retry automatically."
             else:
+                state.update("✓  FINISHED SUCCESSFULLY")
+                state.styles.color = "#3fb950"
                 detail = "Model discovery is installed. If the discovery mode changed, use Overview > Restart service. If llama.cpp is stopped, use Overview > Start service and choose a model. Then restart OpenCode and run /models."
             result.update("✓  " + detail)
         else:

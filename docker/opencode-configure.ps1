@@ -395,8 +395,9 @@ if ($health) {
         Write-Host 'OpenCode warning: the active 1.5B model is very small and unreliable for coding-agent instructions and tool calls. Switch to the suggested 8B Qwen3 model for a better OpenCode experience.' -ForegroundColor Yellow
     }
 } else { Write-Host "llama.cpp: not reachable on port $port. The connection cannot be verified until the service starts." -ForegroundColor Yellow }
-if ($Action -eq 'configure' -and -not $health) {
-    throw "llama.cpp is not reachable on Windows port $port. No OpenCode settings were changed. Go to Overview > Start service, choose a model, wait until it is ready, then configure the connection again."
+if ($Action -eq 'configure' -and (-not $health -or $modelCount -lt 1)) {
+    Write-Host 'CONNECTION_STATUS=WAITING_FOR_LLAMA_CPP' -ForegroundColor Yellow
+    Write-Host 'The OpenCode connection will be saved now. Start the service and load a model afterward; model discovery will retry automatically.' -ForegroundColor Yellow
 }
 
 Write-Host ''
@@ -417,9 +418,6 @@ if ($Action -eq 'configure') {
     }
 }
 $enableRouter = $choice -eq '2'
-if ($Action -eq 'configure' -and $modelCount -lt 1) {
-    throw 'llama.cpp is reachable, but its model API currently lists no models. No OpenCode settings were changed. Start the service with a model loaded, then configure the connection again.'
-}
 $installWindows = $selectedTarget.Id -eq 'windows'
 $installWslProfiles = @()
 if ($selectedTarget.Distro) { $installWslProfiles += $selectedTarget }
@@ -465,11 +463,17 @@ foreach ($profile in $installWslProfiles) {
     }
     if (-not $wslURL) {
         $tested = $candidates -join ', '
-        if ($wslHealthReachable) { throw "WSL '$($profile.Distro)' can reach llama.cpp health, but cannot read a non-empty model list. Tested: $tested. No OpenCode settings were changed. Confirm a model is loaded and that this WSL profile can reach Docker Desktop, then retry." }
-        throw "WSL '$($profile.Distro)' cannot reach the llama.cpp model endpoint. Tested: $tested. No OpenCode settings were changed. Check Docker Desktop WSL integration or WSL networking, then retry."
+        if ($networkMode.Output.Trim() -eq 'mirrored') { $wslURL = "http://localhost:$port" }
+        else {
+            $wslURL = $candidates | Where-Object { $_ -notmatch '://localhost:' } | Select-Object -First 1
+            if (-not $wslURL) { $wslURL = $candidates[0] }
+        }
+        Write-Host 'CONNECTION_STATUS=WAITING_FOR_LLAMA_CPP' -ForegroundColor Yellow
+        Write-Host "WSL '$($profile.Distro)' cannot verify a live model endpoint yet. Saving $wslURL as the initial route; the plugin will retry on startup and refresh." -ForegroundColor Yellow
+        Write-Host "Tested: $tested" -ForegroundColor DarkGray
     }
     if ($wslVerified) { Write-Host "WSL: $($profile.Distro) will connect to $wslURL (verified reachable)." -ForegroundColor Green }
-    else { Write-Host "WSL: $($profile.Distro) will use $wslURL; connect to llama.cpp after the service is started." -ForegroundColor Yellow }
+    else { Write-Host "WSL: $($profile.Distro) will use $wslURL; the route will be checked again after OpenCode starts." -ForegroundColor Yellow }
     $profile | Add-Member -NotePropertyName BaseURL -NotePropertyValue $wslURL
 }
 if ($installWindows) {

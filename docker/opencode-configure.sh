@@ -253,8 +253,13 @@ fi
 target_router=false
 [[ "$choice" == 2 ]] && target_router=true
 if [[ -z "$endpoint_url" ]]; then
-  printf 'No OpenCode settings were changed. Go to Overview > Start service, choose a model, wait until it is ready, then configure the connection again.\n' >&2
-  exit 1
+  if [[ "$network_mode" == mirrored ]]; then endpoint_url="http://127.0.0.1:$port"
+  else
+    endpoint_url="$(printf '%s\n' "${endpoint_candidates[@]}" | awk '!/127\.0\.0\.1|localhost/ { print; exit }')"
+    [[ -n "$endpoint_url" ]] || endpoint_url="${endpoint_candidates[0]}"
+  fi
+  printf 'CONNECTION_STATUS=WAITING_FOR_LLAMA_CPP\n'
+  printf 'Saving %s as the initial route. Start the service and load a model afterward; OpenCode will retry discovery automatically.\n' "$endpoint_url"
 fi
 if [[ "$(state_value APP_ID)" != llama-cpp-docker ]]; then
   state_set APP_ID llama-cpp-docker
@@ -296,6 +301,6 @@ else
 fi
 printf '\nNEXT STEPS\n'
 if [[ "$target_router" != "$router_mode" ]]; then printf 'If you changed the model discovery mode, return to the dashboard Overview and choose Restart service to apply it.\n'; fi
-printf 'If llama.cpp is not running, use Overview > Start service and choose a model first.\n'
-printf 'Then restart OpenCode and run /models to choose a llama-cpp model.\n'
-if [[ "$target_router" == true ]]; then printf 'The plugin refreshes the llama.cpp model inventory every 30 seconds.\n'; fi
+if [[ "$model_count" -lt 1 ]]; then printf 'Next: Overview > Start service, then choose or download a model and wait until it is ready.\n'; fi
+printf 'Then restart OpenCode and run /models to choose a llama-cpp model. The plugin refreshes discovery automatically.\n'
+printf 'The plugin refreshes the llama.cpp model inventory every 5 seconds.\n'
