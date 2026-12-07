@@ -5,11 +5,6 @@ app_id='llama-cpp-docker-websearch'
 server_name='llama-cpp-web-search'
 mcp_image='isokoliuk/mcp-searxng:2.11.0'
 network_name='llama-cpp-docker-websearch'
-config_root="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
-config_json="$config_root/opencode.json"
-config_jsonc="$config_root/opencode.jsonc"
-command_file="$config_root/commands/llama-search.md"
-state_file="$config_root/.llama-cpp-docker-websearch.state"
 marker='<!-- managed-by: llama-cpp-docker -->'
 protocol_patcher_b64="${2:-}"
 
@@ -19,6 +14,23 @@ if [[ -x "$HOME/.opencode/bin/opencode" ]]; then
   PATH="$HOME/.opencode/bin:$PATH"
   export PATH
 fi
+
+# OpenCode can relocate its profile through XDG or release-channel settings.
+# Ask the installed CLI for the canonical config directory so registration and
+# later /mcps lookups operate on the same profile.
+config_root="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
+if command -v opencode >/dev/null 2>&1; then
+  cli_config="$(opencode path config 2>/dev/null | tail -n 1 || true)"
+  case "$cli_config" in
+    /*)
+      if [[ -d "$cli_config" ]]; then config_root="$cli_config"; fi
+      ;;
+  esac
+fi
+config_json="$config_root/opencode.json"
+config_jsonc="$config_root/opencode.jsonc"
+command_file="$config_root/commands/llama-search.md"
+state_file="$config_root/.llama-cpp-docker-websearch.state"
 
 file_hash() { sha256sum -- "$1" | awk '{print $1}'; }
 set_legacy_protocol() {
@@ -58,6 +70,28 @@ and include the source URLs.
 Search for: \$ARGUMENTS
 EOF
 }
+verify_mcp_registration() {
+  local config_file found=0 list_output
+  for config_file in "$config_root/opencode.json" "$config_root/opencode.jsonc"; do
+    if [[ -f "$config_file" ]] && grep -q "\"$server_name\"" "$config_file"; then
+      found=1
+      echo "Verified MCP server '$server_name' in $config_file."
+    fi
+  done
+  if (( found == 0 )); then
+    echo "OpenCode did not write MCP server '$server_name' to $config_root/opencode.json(c)." >&2
+    return 1
+  fi
+  list_output="$(opencode mcp list 2>&1 || true)"
+  if [[ -n "$list_output" ]]; then
+    echo 'OpenCode MCP status:'
+    printf '%s\n' "$list_output"
+  fi
+  if ! printf '%s\n' "$list_output" | grep -q "$server_name"; then
+    echo "The MCP entry exists in the WSL config, but OpenCode did not list '$server_name'. Restart OpenCode from this WSL profile and run /mcps again." >&2
+    return 1
+  fi
+}
 check_managed_config() {
   local f expected actual
   [[ -f "$state_file" ]] || return 1
@@ -86,6 +120,7 @@ configure_search() {
       # Ensure the /llama-search command exists and is fresh.
       write_search_command
       state_set COMMAND_SHA256 "$(file_hash "$command_file")"
+      verify_mcp_registration
       echo 'Web search is configured for this OpenCode profile using the compatible legacy MCP handshake.'
       return 0
     else
@@ -97,6 +132,7 @@ configure_search() {
         done
         write_search_command
         state_set COMMAND_SHA256 "$(file_hash "$command_file")"
+        verify_mcp_registration
         echo 'Web search registration was found; the /llama-search command was (re)created.'
         return 0
       fi
@@ -145,6 +181,7 @@ configure_search() {
   if (( changed == 0 )); then echo 'OpenCode reported success but no global config file changed.' >&2; return 1; fi
   write_search_command
   state_set COMMAND_SHA256 "$(file_hash "$command_file")"
+  verify_mcp_registration
   printf 'Configured web search in this OpenCode profile.\n'
   printf 'Restart OpenCode and use /llama-search <question> to search explicitly.\n'
 }
