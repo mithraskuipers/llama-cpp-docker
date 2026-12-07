@@ -335,20 +335,6 @@ class ManagerTui(App[int]):
         height: 3;
         margin: 0 1 1 0;
     }
-    @media (max-width: 100) {
-        #page { padding: 1 1; }
-        #status-grid, #overview-actions { grid-size: 1; }
-        #settings-primary, .home-actions, #settings-danger, .rag-row,
-        .settings-actions, .model-actions, .download-actions, #task-actions,
-        #opencode-setup-actions, #opencode-task-actions, #interactive-actions,
-        #action-confirm-buttons { layout: vertical; }
-        #settings-primary > *, .home-actions > *, .rag-row > *,
-        .settings-actions > *, .model-actions > *, .download-actions > *,
-        #task-actions > *, #opencode-setup-actions > *, #opencode-task-actions > *,
-        #interactive-actions > *, #action-confirm-buttons > * { width: 100%; margin-right: 0; }
-        #models-secondary-actions { layout: vertical; }
-        #models-secondary-actions Button { width: 100%; }
-    }
     """
     BINDINGS = [
         Binding("q", "quit", "Quit", show=True),
