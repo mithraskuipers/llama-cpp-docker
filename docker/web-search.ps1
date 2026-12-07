@@ -81,6 +81,8 @@ function Invoke-NativeStream([string]$Executable, [string[]]$Arguments) {
 function Invoke-WslStream([string]$Command, [string]$Distro, [string]$InputText = '') {
     $previous = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     $process = $null
+    $stdoutHandler = $null
+    $stderrHandler = $null
     try {
         $start = [System.Diagnostics.ProcessStartInfo]::new()
         $start.FileName = $script:wslCommand.Source
@@ -96,12 +98,33 @@ function Invoke-WslStream([string]$Command, [string]$Distro, [string]$InputText 
         $encodedInput = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($(if ($InputText) { $InputText } else { $Command })))
         $process.StandardInput.Write($encodedInput)
         $process.StandardInput.Close()
-        while (($line = $process.StandardOutput.ReadLine()) -ne $null) { Write-Host $line }
-        while (($line = $process.StandardError.ReadLine()) -ne $null) { Write-Host $line }
+        # Read both pipes concurrently. Reading stdout to EOF before stderr can
+        # deadlock wsl.exe when either pipe fills, leaving the dashboard stuck
+        # after a partial character instead of showing the real error.
+        $stdoutHandler = [System.Diagnostics.DataReceivedEventHandler]{
+            param($sender, $event)
+            if ($null -ne $event.Data) { Write-Host $event.Data }
+        }
+        $stderrHandler = [System.Diagnostics.DataReceivedEventHandler]{
+            param($sender, $event)
+            if ($null -ne $event.Data) { Write-Host $event.Data -ForegroundColor DarkGray }
+        }
+        $process.add_OutputDataReceived($stdoutHandler)
+        $process.add_ErrorDataReceived($stderrHandler)
+        $process.BeginOutputReadLine()
+        $process.BeginErrorReadLine()
+        if (-not $process.WaitForExit(300000)) {
+            try { $process.Kill() } catch { }
+            throw "WSL web-search setup timed out after 5 minutes in distro '$Distro'."
+        }
+        # Allow asynchronous output callbacks to flush before inspecting the
+        # exit code and returning to the TUI.
         $process.WaitForExit()
         $script:wslStreamExitCode = $process.ExitCode
     } catch { Write-Host $_.Exception.Message -ForegroundColor Red; $script:wslStreamExitCode = 1 }
     finally {
+        if ($process -and $stdoutHandler) { $process.remove_OutputDataReceived($stdoutHandler) }
+        if ($process -and $stderrHandler) { $process.remove_ErrorDataReceived($stderrHandler) }
         if ($process) { $process.Dispose() }
         $ErrorActionPreference = $previous
     }
