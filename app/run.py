@@ -28,6 +28,80 @@ def environment_python() -> Path:
     return VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
+def check_for_updates() -> None:
+    """Offer a safe fast-forward before inspecting or installing the venv."""
+    if shutil.which("git") is None:
+        return
+
+    def git(*args: str, timeout: int = 20) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", *args],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+
+    try:
+        if git("rev-parse", "--is-inside-work-tree").stdout.strip() != "true":
+            return
+        if not git("remote", "get-url", "origin").stdout.strip():
+            return
+    except (OSError, subprocess.TimeoutExpired):
+        return
+
+    print("Checking for project updates...")
+    env = os.environ.copy()
+    env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=8"})
+    try:
+        fetched = subprocess.run(
+            ["git", "-c", "credential.interactive=never", "fetch", "--quiet", "origin"],
+            cwd=ROOT,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=45,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        print("Could not check for updates right now; continuing with the current version.")
+        return
+    if fetched.returncode:
+        print("Could not reach the project remote; continuing with the current version.")
+        return
+
+    try:
+        upstream = git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}").stdout.strip()
+        if not upstream:
+            branch = git("branch", "--show-current").stdout.strip()
+            upstream = f"origin/{branch}" if branch else ""
+        if not upstream:
+            return
+        count = git("rev-list", "--count", f"HEAD..{upstream}").stdout.strip()
+        if not count.isdigit() or int(count) == 0:
+            return
+        if git("status", "--porcelain").stdout.strip():
+            print(f"{count} project update(s) are available, but local changes prevent a safe update.")
+            return
+        latest = git("log", "-1", "--format=%h  %s", upstream).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        print("Could not read the available update; continuing with the current version.")
+        return
+
+    print(f"\nPROJECT UPDATE AVAILABLE\n{count} commit(s) available\nLatest: {latest}")
+    if not sys.stdin.isatty() or input("Update the project now? [y/N] ").strip().lower() not in ("y", "yes"):
+        return
+    result = git("-c", "merge.ff=only", "merge", "--quiet", upstream)
+    if result.returncode:
+        print("Could not safely fast-forward the project. Continuing with the current version.")
+        return
+    print("Update installed. Restarting with the updated files...")
+    os.execv(sys.executable, [sys.executable, str(ROOT / "app" / "run.py"), *sys.argv[1:]])
+
+
 def wait_for_previous_reset() -> None:
     if not VENV_REMOVAL_PENDING.exists():
         return
@@ -96,6 +170,7 @@ def main() -> int:
     if sys.version_info < (3, 10):
         return fail("Python 3.10 or later is required. Install it from https://www.python.org/downloads/ and try again.")
 
+    check_for_updates()
     python = environment_python()
     try:
         wait_for_previous_reset()

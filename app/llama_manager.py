@@ -1245,50 +1245,10 @@ class Manager:
         if result.returncode:
             self.say(f"{name} setup did not complete. Review the message above.", "yellow")
 
-    def update_check(self) -> None:
-        if shutil.which("git") is None or self.run(["git", "rev-parse", "--is-inside-work-tree"], capture=True, quiet=True).returncode:
-            return
-        if not self.run(["git", "remote", "get-url", "origin"], capture=True, quiet=True).stdout.strip():
-            return
-        self.say("Checking for project updates...", "gray")
-        env = os.environ.copy(); env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=8"})
-        try:
-            fetched = subprocess.run(["git", "-c", "credential.interactive=never", "fetch", "--quiet", "origin"], cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
-        except subprocess.TimeoutExpired:
-            self.say("Update check timed out. Continuing with the current version.", "yellow")
-            return
-        if fetched.returncode:
-            self.say("Update check could not reach the project remote. Continuing with the current version.", "yellow")
-            return
-        upstream = self.run(["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], capture=True, quiet=True).stdout.strip()
-        if not upstream:
-            branch = self.run(["git", "branch", "--show-current"], capture=True, quiet=True).stdout.strip()
-            upstream = f"origin/{branch}" if branch else ""
-        if not upstream:
-            return
-        count = self.run(["git", "rev-list", "--count", f"HEAD..{upstream}"], capture=True, quiet=True).stdout.strip()
-        if not count.isdigit() or int(count) == 0:
-            self.say("Project files are up to date.", "green")
-            return
-        if self.run(["git", "status", "--porcelain"], capture=True, quiet=True).stdout.strip():
-            self.say(f"{count} project update(s) are available, but local changes prevent a safe update.", "yellow")
-            return
-        latest = self.run(["git", "log", "-1", "--format=%h  %s", upstream], capture=True, quiet=True).stdout.strip()
-        self.say(f"\nPROJECT UPDATE AVAILABLE\n{count} commit(s) available\nLatest: {latest}", "cyan")
-        if self.ask("Update the project now? [y/N] ").lower() not in ("y", "yes"):
-            return
-        result = self.run(["git", "-c", "merge.ff=only", "merge", "--quiet", upstream], capture=True)
-        if result.returncode:
-            self.say("Could not safely fast-forward the project. Continuing with the current version.", "yellow")
-            return
-        self.say("Update installed. Restarting with the updated files...", "green")
-        os.execv(sys.executable, [sys.executable, str(ROOT / "app" / "llama_manager.py"), *sys.argv[1:]])
-
     def menu(self) -> int:
         self.ensure_env()
         if self.cli_args and not self.docker_ready():
             return 1
-        self.update_check()
         if self.cli_args:
             profile, mode = self.cli_args
             return 0 if self.install(profile, mode) else 1
