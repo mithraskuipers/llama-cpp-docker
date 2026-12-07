@@ -304,7 +304,13 @@ class Manager:
     def nvidia(self, *, check_docker: bool = True) -> tuple[list[dict[str, str]], str]:
         if check_docker and self.gpu_cache is not None:
             return self.gpu_cache
-        result = self.run(["nvidia-smi", "--query-gpu=name,driver_version,memory.total,memory.free", "--format=csv,noheader,nounits"], capture=True, quiet=True)
+        query = ["--query-gpu=name,driver_version,memory.total,memory.free", "--format=csv,noheader,nounits"]
+        result = self.run(["nvidia-smi", *query], capture=True, quiet=True)
+        if result.returncode and self.windows:
+            program_files = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+            nvidia_smi = program_files / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe"
+            if nvidia_smi.is_file():
+                result = self.run([str(nvidia_smi), *query], capture=True, quiet=True)
         gpus: list[dict[str, str]] = []
         if result.returncode == 0:
             for line in result.stdout.splitlines():
@@ -323,6 +329,16 @@ class Manager:
         found = (gpus, "available" if test.returncode == 0 else "unavailable")
         self.gpu_cache = found
         return found
+
+    def show_cuda_setup_guidance(self) -> None:
+        if self.windows:
+            self.say("Install or update the NVIDIA display driver on Windows: https://www.nvidia.com/drivers/", "yellow")
+            self.say("In Docker Desktop, enable the WSL 2 engine and Linux containers. In PowerShell, run `wsl --update` then `wsl --shutdown`, and restart Docker Desktop.", "yellow")
+            self.say("Verify in PowerShell: `nvidia-smi`, then `docker run --rm --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi`.", "cyan")
+            self.say("For this Windows setup, do not install a Linux NVIDIA driver or CUDA Toolkit in Kali. Docker runs the CUDA image; OpenCode in WSL only connects to the server.", "gray")
+        else:
+            self.say("Install the NVIDIA Container Toolkit on this Linux host, configure Docker, and restart Docker Engine.", "yellow")
+            self.say("Guide: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html", "cyan")
 
     def compose(self, profile: str, mode: str) -> list[str]:
         files = ["docker/docker-compose.yml"]
@@ -782,14 +798,15 @@ class Manager:
                 self.say("No NVIDIA GPU was detected. CPU mode will be used.", "yellow")
                 profile = "cpu"
         elif profile == "cuda":
+            self.gpu_cache = None
             gpus, gpu_access = self.nvidia()
-            if not gpus or gpu_access != "available":
-                self.say("CUDA was requested, but Docker cannot access an NVIDIA GPU.", "red")
-                if gpus and self.windows:
-                    self.say("Docker Desktop: Settings > General > Use WSL 2 based engine > Apply & restart.", "yellow")
-                elif gpus:
-                    self.say("Linux: install NVIDIA Container Toolkit, configure Docker, then restart Docker Engine.", "yellow")
-                    self.say("Guide: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html", "cyan")
+            if not gpus:
+                self.say("No NVIDIA GPU and driver were detected on this computer. CUDA image installation was stopped.", "red")
+                self.show_cuda_setup_guidance()
+                return None
+            if gpu_access != "available":
+                self.say("The NVIDIA GPU is visible to Windows, but Docker could not access it. CUDA image installation was stopped.", "red")
+                self.show_cuda_setup_guidance()
                 return None
         if mode is None:
             images = self.installed_images()

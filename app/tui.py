@@ -1043,7 +1043,9 @@ class TuiActionScreen(Screen[bool]):
     .task-card { height: 1fr; border: round #30363d; background: #161b22; padding: 1 2; }
     .task-title { color: #f0f6fc; text-style: bold; }
     .task-note { height: auto; color: #8b949e; padding: 0 0 1 0; }
-    #task-log { height: 1fr; min-height: 7; border: round #30363d; background: #0d1117; }
+    #task-state { height: auto; text-style: bold; }
+    #task-next-step { display: none; height: auto; border: round #238636; background: #0d1b11; color: #3fb950; padding: 1; margin: 0 0 1 0; }
+    #task-log { height: 1fr; min-height: 4; border: round #30363d; background: #0d1117; }
     #task-actions { height: auto; margin-top: 1; }
     #task-actions Button { width: auto; min-width: 14; margin-right: 1; }
     """
@@ -1063,6 +1065,7 @@ class TuiActionScreen(Screen[bool]):
             with Vertical(classes="task-card"):
                 yield Static(self.action_name, classes="task-title")
                 yield Static("Working… You can keep this screen open while the operation runs.", id="task-state", classes="task-note")
+                yield Static("", id="task-next-step")
                 yield LoadingIndicator(id="task-spinner")
                 yield RichLog(id="task-log", markup=False, wrap=True, highlight=False)
                 with Horizontal(id="task-actions"):
@@ -1104,27 +1107,50 @@ class TuiActionScreen(Screen[bool]):
 
         manager.say, manager.run, manager.ask, manager.read_key = say, run, ask, read_key
         error = ""
+        success = True
         try:
-            self.callback()
+            result = self.callback()
+            if isinstance(result, bool):
+                success = result
+            elif isinstance(result, int):
+                success = result == 0
+            elif hasattr(result, "returncode"):
+                success = result.returncode == 0
+            elif result is not None:
+                success = bool(result)
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
+            success = False
         finally:
             manager.say, manager.run, manager.ask, manager.read_key = original_say, original_run, original_ask, original_read_key
-        self.app.call_from_thread(self._finish, error)
+        self.app.call_from_thread(self._finish, error, success)
 
-    def _finish(self, error: str) -> None:
+    def _finish(self, error: str, success: bool) -> None:
         self.finished = True
         self.query_one("#task-spinner", LoadingIndicator).remove()
         self.query_one("#task-cancel", Button).disabled = True
         self.query_one("#task-back", Button).disabled = False
         state = self.query_one("#task-state", Static)
         if error:
-            state.update("The operation stopped with an error. Review the output below.")
+            state.update("FAILED · The operation stopped with an error. Review the output below.")
+            state.styles.color = "#f85149"
             self._write(error)
         elif self.cancel_requested:
-            state.update("Cancellation requested. Review the output below.")
+            state.update("CANCELLED · Review the output below.")
+            state.styles.color = "#d29922"
+        elif not success:
+            state.update("NOT COMPLETED · Review the output and follow any setup instructions below.")
+            state.styles.color = "#f85149"
         else:
-            state.update("Finished. Review the output below.")
+            state.update("✓  COMPLETED SUCCESSFULLY")
+            state.styles.color = "#3fb950"
+            if self.action_name.lower() == "install":
+                self.query_one("#task-next-step", Static).update(
+                    "NEXT STEP  ·  Go back to the dashboard and open Models → Choose model & start. "
+                    "Select a GGUF that is already on disk, or choose a model to download; the service starts after selection."
+                )
+                self.query_one("#task-next-step", Static).styles.display = "block"
+                self.query_one("#task-next-step", Static).styles.color = "#3fb950"
         self.query_one("#task-back", Button).focus()
 
     def action_cancel_operation(self) -> None:
@@ -1443,9 +1469,13 @@ class InstallScreen(Screen[None]):
         with Vertical(id="settings-page"):
             with Vertical(classes="settings-card"):
                 yield Static("Step 1 of 2 · Install server image", classes="settings-title")
-                yield Static("Choose CPU or NVIDIA and an image type. This installs the server image only. Next, open Models → Choose model & start to download a model if needed and start the service.", classes="settings-note")
+                yield Static("Choose a backend and image type. This installs the server image only; no model is downloaded and no service starts.", classes="settings-note")
                 yield Static("COMPUTE BACKEND", classes="card-label")
-                yield Select([("CPU · works on all systems", "cpu"), ("NVIDIA CUDA · requires Docker GPU support", "cuda")], value="cpu", id="install-profile")
+                yield Select([("CPU · works without an NVIDIA GPU", "cpu"), ("NVIDIA CUDA · checks GPU and Docker before build", "cuda")], value="cpu", id="install-profile")
+                if self.manager_app.manager.windows:
+                    yield Static("Windows setup: NVIDIA driver on Windows + Docker Desktop WSL 2 engine. Kali/OpenCode needs no CUDA install; CUDA runtime is in the Docker image.", classes="settings-note")
+                else:
+                    yield Static("Linux setup: NVIDIA driver on this host + NVIDIA Container Toolkit for Docker.", classes="settings-note")
                 yield Static("IMAGE TYPE", classes="card-label")
                 yield Select([("Official prebuilt image · fastest setup", "prebuilt"), ("Build from source · customizable", "source")], value="prebuilt", id="install-mode")
                 with Horizontal(classes="settings-actions"):
@@ -1461,6 +1491,11 @@ class InstallScreen(Screen[None]):
             profile = str(self.query_one("#install-profile", Select).value)
             mode = str(self.query_one("#install-mode", Select).value)
             self.manager_app._run_flow("install", lambda: self.manager_app.manager.install(profile, mode))
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id == "install-profile":
+            cuda = event.value == "cuda"
+            self.query_one("#install-image", Button).label = "Check GPU and install CUDA image" if cuda else "Install server image"
 
     def action_back(self) -> None:
         self.app.pop_screen()
