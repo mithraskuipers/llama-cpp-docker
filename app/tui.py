@@ -127,26 +127,28 @@ class ManagerTui(App[int]):
     SUB_TITLE = "Local AI, made simple"
     CSS = """
     Screen {
-        background: #0b0d12;
+        background: #0a0e14;
         color: #f5f7fb;
         overflow-x: hidden;
         overflow-y: auto;
     }
     Header {
-        background: #0b0d12;
+        background: #0a0e14;
         color: #f5f7fb;
-        height: 2;
-        padding: 0 2;
+        height: 3;
+        padding: 0 3;
+        border-bottom: solid #1f2a3a;
     }
     Footer {
-        background: #151922;
+        background: #101620;
         color: #aeb8c8;
         height: 2;
+        border-top: solid #1f2a3a;
     }
     #page {
         width: 100%;
         height: 1fr;
-        padding: 1 2;
+        padding: 2 3;
         min-width: 0;
         overflow-x: hidden;
         overflow-y: auto;
@@ -159,53 +161,57 @@ class ManagerTui(App[int]):
     #welcome-title {
         color: #ffffff;
         text-style: bold;
+        height: 2;
+        content-align: left middle;
     }
     #status-grid {
         grid-size: 4;
-        grid-gutter: 1 1;
+        grid-gutter: 2 2;
         height: auto;
-        margin: 0 0 2 0;
+        margin: 0 0 3 0;
     }
     .status-card {
         height: auto;
-        min-height: 5;
-        border: round #2b3445;
-        background: #151922;
-        padding: 1 2;
+        min-height: 7;
+        border: round #263247;
+        background: #121923;
+        padding: 2 2;
     }
     .card-label {
-        color: #8995aa;
+        color: #8d9ab0;
         text-style: bold;
+        height: 1;
     }
     .card-value {
         color: #f5f7fb;
         text-style: bold;
+        padding-top: 1;
     }
     .chat-url { height: auto; color: #72a7ff; padding-top: 1; }
     #section-grid {
         grid-size: 2;
         grid-rows: auto;
-        grid-gutter: 1 1;
+        grid-gutter: 2 2;
         height: auto;
     }
     .action-group {
         height: auto;
-        border: round #2b3445;
-        background: #151922;
-        padding: 1 2 2 2;
-        margin-bottom: 2;
+        border: round #263247;
+        background: #121923;
+        padding: 2 2 2 2;
+        margin-bottom: 3;
     }
     .section-title {
-        height: 2;
-        padding: 0 1;
-        background: #202737;
+        height: 3;
+        padding: 0 2;
+        background: #1a2535;
         color: #ffffff;
         text-style: bold;
         content-align: left middle;
     }
     .action-description {
         height: auto;
-        padding: 1 1 2 1;
+        padding: 1 2 2 2;
         color: #9da8ba;
     }
     Button {
@@ -214,17 +220,17 @@ class ManagerTui(App[int]):
         height: 3;
         padding: 0 2;
         margin: 0 1 1 0;
-        border: none;
-        background: #252d3b;
+        border: round #2b3a51;
+        background: #1a2433;
         color: #eef2f8;
         content-align: center middle;
     }
     Button:hover {
-        background: #36445b;
+        background: #2a3d58;
         color: #ffffff;
     }
     Button:focus {
-        background: #36445b;
+        background: #2a3d58;
         color: #ffffff;
         text-style: bold;
     }
@@ -234,19 +240,19 @@ class ManagerTui(App[int]):
         text-style: none;
     }
     Button.-primary {
-        background: #3478e5;
+        background: #2f81f7;
         color: #ffffff;
     }
     Button.-primary:hover, Button.-primary:focus {
-        background: #5594f2;
+        background: #5da5ff;
         color: #ffffff;
     }
     Button.-error {
-        background: #b94a52;
+        background: #a83b45;
         color: #ffffff;
     }
     Button.-error:hover, Button.-error:focus {
-        background: #d96870;
+        background: #d45d67;
         color: #ffffff;
     }
     .action-group Button {
@@ -294,8 +300,11 @@ class ManagerTui(App[int]):
         color: #8b949e;
     }
     #home-tabs { height: 1fr; min-width: 0; overflow-y: auto; }
-    #home-tabs > TabPane { padding: 1 1 0 1; min-width: 0; overflow-x: hidden; overflow-y: auto; }
-    #overview-actions { grid-size: 2; grid-gutter: 1 1; height: auto; margin-top: 1; }
+    #home-tabs > Tabs { height: 3; background: #101620; border: round #263247; }
+    #home-tabs Tab { height: 3; padding: 0 3; color: #8e9aae; }
+    #home-tabs Tab.-active { color: #ffffff; background: #1e4777; text-style: bold; }
+    #home-tabs > TabPane { padding: 2 1 0 1; min-width: 0; overflow-x: hidden; overflow-y: auto; }
+    #overview-actions { grid-size: 2; grid-gutter: 2 2; height: auto; margin-top: 1; }
     #overview-actions Button { width: 1fr; height: 3; padding: 0 2; }
     .home-actions { height: auto; }
     .home-actions Button { width: 1fr; height: 3; margin: 0 1 1 0; padding: 0 2; }
@@ -306,17 +315,17 @@ class ManagerTui(App[int]):
     #maintenance-actions { height: auto; }
     #maintenance-actions { width: 100%; padding: 0 1; }
     #settings-primary { height: auto; }
-    .dashboard-settings-card { width: 1fr; height: auto; border: round #2b3445; background: #151922; padding: 1 2; margin: 0 1 2 0; }
+    .dashboard-settings-card { width: 1fr; height: auto; border: round #263247; background: #121923; padding: 2 2; margin: 0 1 2 0; }
     .dashboard-settings-title { height: 2; color: #ffffff; text-style: bold; }
-    .dashboard-settings-note { height: auto; color: #9da8ba; padding-bottom: 1; }
+    .dashboard-settings-note { height: auto; color: #9da8ba; padding: 1 0 2 0; }
     .dashboard-settings-actions { height: auto; }
     .dashboard-settings-actions Button { width: 1fr; height: 3; padding: 0 2; margin: 0 0 1 0; }
     #hf-token-state { height: 1; padding: 0; color: #d29922; }
-    #settings-danger { height: auto; border: round #6b3940; background: #21191d; padding: 1 2; margin: 1 1 2 0; }
+    #settings-danger { height: auto; border: round #6b3940; background: #21191d; padding: 2 2; margin: 1 1 2 0; }
     #settings-danger-copy { width: 1fr; height: auto; }
     #settings-danger-title { height: 1; color: #f85149; text-style: bold; }
-    #settings-danger-note { height: 1; color: #a8b2c0; }
-    #deleteall { width: auto; min-width: 20; height: 2; margin: 0 1; padding: 0 1; }
+    #settings-danger-note { height: auto; color: #a8b2c0; }
+    #deleteall { width: auto; min-width: 22; height: 3; margin: 0 1; padding: 0 2; }
     #task-page, #opencode-setup-page, #opencode-task-page, #interactive-page,
     #settings-page, #rag-page, #model-page, #downloads-page, #connection-page,
     #library-page, #web-search-page, #web-task-page, #cleanup-confirm-page,
@@ -334,6 +343,99 @@ class ManagerTui(App[int]):
         min-width: 18;
         height: 3;
         margin: 0 1 1 0;
+    }
+
+    /* Shared second-level screen language: one spacious panel, one clear
+       action row, and a live activity area. The Screen prefix keeps these
+       rules consistent with each screen's local CSS. */
+    Screen #task-page, Screen #opencode-setup-page, Screen #opencode-task-page,
+    Screen #interactive-page, Screen #settings-page, Screen #rag-page,
+    Screen #model-page, Screen #downloads-page, Screen #connection-page,
+    Screen #library-page, Screen #web-search-page, Screen #web-task-page,
+    Screen #cleanup-page {
+        padding: 2 3;
+        min-width: 0;
+    }
+    Screen .task-card, Screen #opencode-setup-card, Screen #opencode-task-card,
+    Screen .interactive-card, Screen .settings-card, Screen .rag-card,
+    Screen .model-card, Screen .download-card, Screen .connection-card,
+    Screen .library-card, Screen .web-card, Screen #web-task-card,
+    Screen #cleanup-card {
+        border: round #263247;
+        background: #121923;
+        padding: 2 3;
+    }
+    Screen .task-title, Screen #opencode-setup-title, Screen #opencode-task-title,
+    Screen .interactive-title, Screen .settings-title, Screen .rag-title,
+    Screen .model-title, Screen .download-title, Screen .connection-title,
+    Screen .library-title, Screen .web-title, Screen #web-task-title,
+    Screen #cleanup-confirm-title {
+        color: #f5f7fb;
+        text-style: bold;
+        height: auto;
+        padding-bottom: 1;
+    }
+    Screen .task-note, Screen #opencode-setup-note, Screen #opencode-task-state,
+    Screen .interactive-note, Screen .settings-note, Screen .rag-note,
+    Screen .model-note, Screen .download-note, Screen .connection-note,
+    Screen .web-muted, Screen #web-task-note, Screen #cleanup-status {
+        color: #9da8ba;
+        height: auto;
+        padding: 0 0 2 0;
+    }
+    Screen RichLog {
+        border: round #263247;
+        background: #0c1119;
+        padding: 1 2;
+    }
+    Screen Button {
+        min-width: 18;
+        height: 3;
+        margin: 0 1 1 0;
+        padding: 0 2;
+    }
+    Screen Select, Screen Input {
+        min-height: 3;
+        margin-bottom: 2;
+    }
+    Screen .settings-actions, Screen .rag-actions, Screen .model-actions,
+    Screen .download-actions, Screen #task-actions,
+    Screen #opencode-setup-actions, Screen #opencode-task-actions,
+    Screen #interactive-actions, Screen #action-confirm-buttons {
+        height: auto;
+        margin-top: 2;
+    }
+    Screen #task-actions Button, Screen #opencode-setup-actions Button,
+    Screen #opencode-task-actions Button, Screen #interactive-actions Button,
+    Screen .settings-actions Button, Screen .model-actions Button,
+    Screen .download-actions Button {
+        min-width: 18;
+        height: 3;
+        margin: 0 1 1 0;
+    }
+    Screen #rag-actions Button, Screen .rag-actions Button,
+    Screen #download-actions-grid Button, Screen #download-cleanup-grid Button,
+    Screen #model-page-nav Button, Screen #job-page-nav Button,
+    Screen #library-page-nav Button, Screen .library-actions Button,
+    Screen .connection-actions Button, Screen .web-actions Button,
+    Screen #profile-select + Button, Screen #profile-select ~ Button {
+        min-width: 16;
+        height: 3;
+        margin: 0 1 1 0;
+    }
+    Screen #web-log, Screen #rag-log, Screen #cleanup-log,
+    Screen #task-log, Screen #opencode-task-log, Screen #web-task-log,
+    Screen #interactive-log {
+        height: 1fr;
+        min-height: 10;
+    }
+    Screen #connection-info, Screen #connection-logs,
+    Screen #library-selected, Screen #download-progress {
+        height: auto;
+        min-height: 3;
+        padding: 1 2;
+        border: round #263247;
+        background: #0f151e;
     }
     """
     BINDINGS = [
@@ -447,7 +549,7 @@ class ManagerTui(App[int]):
         compact = width < 88
         self._dashboard_query_one("#overview-actions", Grid).styles.grid_size_columns = 1 if compact else 2
         self._dashboard_query_one("#models-secondary-actions", Horizontal).styles.layout = "vertical" if compact else "horizontal"
-        for selector in (".home-actions", "#settings-danger"):
+        for selector in (".home-actions", "#settings-danger", "#settings-primary"):
             self._dashboard_query_one(selector, Horizontal).styles.layout = "vertical" if compact else "horizontal"
         # If the terminal is shorter than the header/footer, keep dashboard
         # content scrollable so controls are never silently clipped.
