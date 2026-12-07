@@ -166,12 +166,14 @@ if [[ "${1:-}" == --undo ]]; then
   exit $?
 fi
 if [[ "$requested_action" == undo ]]; then undo_linux_setup; exit $?; fi
-port="$(env_value LLAMA_PORT 8080)"
+port="${LLAMA_PORT:-$(env_value LLAMA_PORT 8080)}"
+printf 'Using llama.cpp host port %s from the manager environment or project .env.\n' "$port"
 if command -v docker >/dev/null 2>&1; then
-  published_port="$(docker inspect --format '{{range (index .NetworkSettings.Ports "8080/tcp")}}{{.HostPort}}{{end}}' llama-cpp 2>/dev/null || true)"
-  if [[ ! "$published_port" =~ ^[0-9]+$ ]]; then
-    published_port="$(docker inspect --format '{{range (index .HostConfig.PortBindings "8080/tcp")}}{{.HostPort}}{{end}}' llama-cpp 2>/dev/null || true)"
-  fi
+  # Ignore stale HostConfig bindings from stopped containers. Prefer Docker's
+  # actual published port only while the app container is running.
+  inspect_result="$(docker inspect --format '{{.State.Running}}|{{range (index .NetworkSettings.Ports "8080/tcp")}}{{.HostPort}}{{end}}' llama-cpp 2>/dev/null || true)"
+  published_port=''
+  if [[ "$inspect_result" =~ ^true\|([0-9]+)$ ]]; then published_port="${BASH_REMATCH[1]}"; fi
   if [[ "$published_port" =~ ^[0-9]+$ ]]; then
     if [[ "$published_port" != "$port" ]]; then printf 'Using Docker published port %s (project setting was %s).\n' "$published_port" "$port"; fi
     port="$published_port"

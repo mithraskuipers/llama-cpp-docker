@@ -25,15 +25,13 @@ function Get-EnvValue([string]$Name, [string]$Fallback) {
 function Get-PublishedLlamaPort([int]$Fallback) {
     $dockerCommand = Get-Command docker -ErrorAction SilentlyContinue
     if (-not $dockerCommand) { return $Fallback }
-    foreach ($format in @(
-        '{{range (index .NetworkSettings.Ports "8080/tcp")}}{{.HostPort}}{{end}}',
-        '{{range (index .HostConfig.PortBindings "8080/tcp")}}{{.HostPort}}{{end}}'
-    )) {
-        try {
-            $value = (& $dockerCommand.Source inspect --format $format llama-cpp 2>$null | Select-Object -First 1)
-            if ([string]$value -match '^\s*(\d+)\s*$') { return [int]$matches[1] }
-        } catch { }
-    }
+    # A stopped container can retain an old HostConfig port. Only trust the
+    # live NetworkSettings mapping; otherwise use the manager's saved port.
+    try {
+        $format = '{{.State.Running}}|{{range (index .NetworkSettings.Ports "8080/tcp")}}{{.HostPort}}{{end}}'
+        $value = (& $dockerCommand.Source inspect --format $format llama-cpp 2>$null | Select-Object -First 1)
+        if ([string]$value -match '^true\|(\d+)$') { return [int]$matches[1] }
+    } catch { }
     return $Fallback
 }
 
@@ -201,11 +199,17 @@ function Install-WslPlugin([string]$BaseURL, [int]$Context, [bool]$RouterMode, [
     if ($script:wslStreamExitCode -ne 0) { throw "Could not install the OpenCode plugin in WSL distribution '$Distro'. Exit code: $($script:wslStreamExitCode)." }
 }
 
-$port = 8080
-[void][int]::TryParse((Get-EnvValue 'LLAMA_PORT' '8080'), [ref]$port)
-$configuredPort = $port
-$port = Get-PublishedLlamaPort $port
-if ($port -ne $configuredPort) { Write-Host "Using Docker's actual published llama.cpp port: $port (project setting was $configuredPort)." -ForegroundColor Cyan }
+$configuredPort = 8080
+$processPort = 0
+if ([int]::TryParse([string]$env:LLAMA_PORT, [ref]$processPort) -and $processPort -ge 1 -and $processPort -le 65535) {
+    $configuredPort = $processPort
+    Write-Host "Using the running manager's saved llama.cpp port: $configuredPort." -ForegroundColor Cyan
+} else {
+    [void][int]::TryParse((Get-EnvValue 'LLAMA_PORT' '8080'), [ref]$configuredPort)
+    Write-Host "Using the project .env llama.cpp port: $configuredPort." -ForegroundColor Cyan
+}
+$port = Get-PublishedLlamaPort $configuredPort
+if ($port -ne $configuredPort) { Write-Host "Docker reports the live llama.cpp port as $port (manager setting was $configuredPort)." -ForegroundColor Cyan }
 $context = 8192
 [void][int]::TryParse((Get-EnvValue 'LLAMA_CTX' '8192'), [ref]$context)
 $routerMode = (Get-EnvValue 'LLAMA_ROUTER_MODE' 'false') -match '^(?i:true|yes|1|on)$'
