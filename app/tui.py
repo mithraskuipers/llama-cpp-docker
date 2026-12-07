@@ -1372,7 +1372,7 @@ class OpenCodeSetupScreen(Screen[None]):
             select.value = choices[0][1]
             select.focus()
             self.query_one("#opencode-discovery", Select).disabled = False
-            self.query_one("#opencode-setup-note", Static).update("Start llama.cpp and load a model before connecting. Setup checks that this OpenCode profile can reach the model endpoint; it will not report success for an empty or unreachable service.")
+            self.query_one("#opencode-setup-note", Static).update("You can save this connection before llama.cpp is running. Start the service and load a model afterward; it will appear in /models. OpenCode tools are enabled only when the model's llama.cpp chat template supports them.")
         else:
             self.query_one("#opencode-setup-note", Static).update("No OpenCode profile was detected. Install OpenCode in Windows or WSL, then return here.")
         self._update_actions()

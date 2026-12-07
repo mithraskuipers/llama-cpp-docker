@@ -4,7 +4,13 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 type Settings = { baseURL: string; context: number; routerMode: boolean; wslHost?: boolean; networkMode?: string }
-type LlamaModel = { id?: string; name?: string; architecture?: { input_modalities?: string[] } }
+type LlamaModel = {
+  id?: string
+  name?: string
+  architecture?: { input_modalities?: string[] }
+  capabilities?: { tools?: boolean }
+  chat_template_tool_use?: unknown
+}
 let lastDiscoveryError = ""
 let lastDiscoveryResult = ""
 
@@ -79,7 +85,30 @@ async function currentWslHost(settings: Settings): Promise<string> {
   return candidates[0]
 }
 
-async function requestModels(settings: Settings) {
+function hasToolUseTemplate(value: unknown): boolean {
+  return value === true || (typeof value === "string" && value.trim().length > 0)
+}
+
+async function requestToolSupport(settings: Settings): Promise<boolean> {
+  // OpenCode's tool schema must only be sent when llama.cpp has a dedicated
+  // tool-use template. Advertising tools for every GGUF makes plain chat
+  // models imitate OpenCode's tool syntax in their normal text responses.
+  if (settings.routerMode) return false
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 3000)
+  try {
+    const response = await fetch(`${settings.baseURL}/props`, { signal: controller.signal })
+    if (!response.ok) return false
+    const props = await response.json() as { chat_template_tool_use?: unknown }
+    return hasToolUseTemplate(props.chat_template_tool_use)
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+async function requestModels(settings: Settings, serverSupportsTools: boolean) {
   const { baseURL, context } = settings
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 4000)
@@ -105,11 +134,14 @@ async function requestModels(settings: Settings) {
       const base = Model.Info.default(providerID, Model.ID.make(row.id))
       const modalities = row.architecture?.input_modalities
       const input: Array<"text" | "image"> = Array.isArray(modalities) && modalities.includes("image") ? ["text", "image"] : ["text"]
+      const tools = typeof row.capabilities?.tools === "boolean"
+        ? row.capabilities.tools
+        : hasToolUseTemplate(row.chat_template_tool_use) || serverSupportsTools
       models.set(row.id, {
         ...base,
         name: typeof row.name === "string" && row.name ? row.name : row.id,
         limit: { ...base.limit, context, output: Math.min(context, 8192) },
-        capabilities: { ...base.capabilities, tools: true, input, output: ["text"] },
+        capabilities: { ...base.capabilities, tools, input, output: ["text"] },
       })
     }
     lastDiscoveryError = ""
@@ -140,7 +172,15 @@ export default Plugin.define({
     const settings = await readSettings()
     if (settings.wslHost) settings.baseURL = await currentWslHost(settings)
     const providerID = Provider.ID.make("llama-cpp")
-    let models = await requestModels(settings) ?? []
+    let serverSupportsTools = await requestToolSupport(settings)
+    let models = await requestModels(settings, serverSupportsTools) ?? []
+    if (models.length > 0) {
+      console.info(settings.routerMode
+        ? "[llama.cpp model discovery] Router models only receive OpenCode tools when their model metadata explicitly declares support."
+        : serverSupportsTools
+          ? "[llama.cpp model discovery] The active llama.cpp chat template supports OpenCode tools."
+          : "[llama.cpp model discovery] No tool-use chat template was detected; OpenCode tools are disabled for this model to keep ordinary chat responses clean.")
+    }
     const providerRegistration = await ctx.provider.transform((editor) => {
       editor.add({
         info: {
@@ -164,17 +204,27 @@ export default Plugin.define({
         const activeSettings = settings.wslHost
           ? { ...settings, baseURL: await currentWslHost(settings) }
           : settings
-        const updated = await requestModels(activeSettings)
+        const updatedToolSupport = await requestToolSupport(activeSettings)
+        const updated = await requestModels(activeSettings, updatedToolSupport)
         if (updated === null) return
         const endpointChanged = settings.baseURL !== activeSettings.baseURL
         const inventoryChanged = updated.length !== models.length || updated.some((model) => !models.some((old) => old.id === model.id))
+        const toolSupportChanged = updatedToolSupport !== serverSupportsTools
         if (endpointChanged) console.info(`[llama.cpp model discovery] WSL route changed; using ${activeSettings.baseURL}.`)
+        if ((toolSupportChanged || inventoryChanged) && updated.length > 0) {
+          console.info(activeSettings.routerMode
+            ? "[llama.cpp model discovery] Router model inventory refreshed; tool support follows explicit per-model metadata."
+            : updatedToolSupport
+              ? "[llama.cpp model discovery] The active llama.cpp chat template supports OpenCode tools."
+              : "[llama.cpp model discovery] OpenCode tools are disabled because the active model has no tool-use chat template.")
+        }
         settings.baseURL = activeSettings.baseURL
+        serverSupportsTools = updatedToolSupport
         if (inventoryChanged) {
           console.info(`[llama.cpp model discovery] Model list updated (${updated.length} model(s)).`)
         }
         models = updated
-        if (inventoryChanged || endpointChanged) await ctx.provider.reload()
+        if (inventoryChanged || endpointChanged || toolSupportChanged) await ctx.provider.reload()
       } finally {
         refreshing = false
       }

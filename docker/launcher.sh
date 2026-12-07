@@ -61,4 +61,7 @@ if [[ "${router_mode,,}" == true || "${router_mode,,}" == yes || "$router_mode" 
 else
   echo "Starting llama-server at http://localhost:${port} (context ${ctx}; context shifting ${context_shift})"
 fi
-exec "$server_bin" "$@" --host "$host" --port "$port" --ctx-size "$ctx" --n-gpu-layers "$ngl"
+# Use the GGUF's Jinja chat template when present. This keeps the server's
+# prompt formatting aligned with the model metadata and enables compatible
+# tool-use templates for OpenCode.
+exec "$server_bin" "$@" --jinja --host "$host" --port "$port" --ctx-size "$ctx" --n-gpu-layers "$ngl"
