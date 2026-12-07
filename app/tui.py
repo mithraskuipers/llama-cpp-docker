@@ -3149,6 +3149,11 @@ class WebSearchActionScreen(Screen[bool]):
     def _write(self, line: str) -> None:
         if not self.is_mounted or not line:
             return
+        # Native tools may emit a single enormous diagnostic line. Keep the
+        # activity view responsive and preserve a readable indication that it
+        # was shortened.
+        if len(line) > 4000:
+            line = line[:4000] + " … [line shortened]"
         self.output_lines.append(line)
         self.query_one("#web-task-log", RichLog).write(line)
 
@@ -3166,10 +3171,12 @@ class WebSearchActionScreen(Screen[bool]):
                 self.app.call_from_thread(self._write, line.rstrip())
             code = process.wait()
             self.exit_code = code
-        except OSError as exc:
-            self.exit_code = 127
-            self.app.call_from_thread(self._write, f"Could not start setup: {exc}")
-        self.app.call_from_thread(self._finish)
+        except Exception as exc:
+            self.exit_code = 127 if isinstance(exc, OSError) else 1
+            message = " ".join(str(exc).split())
+            self.app.call_from_thread(self._write, f"Could not complete Web Search setup: {message[:1000]}")
+        finally:
+            self.app.call_from_thread(self._finish)
 
     def _finish(self) -> None:
         self.finished = True

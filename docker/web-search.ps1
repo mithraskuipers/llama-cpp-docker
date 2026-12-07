@@ -251,7 +251,19 @@ if ($Action) {
             Write-Host 'SearXNG container removed. Its configuration and data were kept.'
         }
         exit 0
-    } catch { Write-Error $_; exit 1 }
+    } catch {
+        # This helper is launched from the TUI with stderr merged into its live
+        # activity log. Write-Error plus Stop preference formats the entire
+        # ErrorRecord (including invocation/stack detail) as a terminating
+        # PowerShell error, which can close the launcher's console before users
+        # can read the failure. Keep the error concise and leave the process
+        # alive long enough for the TUI to display its normal failure state.
+        $message = ([string]$_.Exception.Message -replace '[\r\n]+', ' ').Trim()
+        $line = $_.InvocationInfo.ScriptLineNumber
+        if ($line) { Write-Host "Web Search failed near line ${line}: $message" -ForegroundColor Red }
+        else { Write-Host "Web Search failed: $message" -ForegroundColor Red }
+        exit 1
+    }
 }
 
 function Get-TargetBlockers($Target) {
