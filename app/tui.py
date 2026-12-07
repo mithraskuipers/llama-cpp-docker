@@ -159,14 +159,14 @@ class ManagerTui(App[int]):
     }
     Button {
         width: auto;
-        min-width: 0;
+        min-width: 10;
         height: 3;
-        padding: 0 1;
-        margin: 0 0 0 0;
+        padding: 0 2;
+        margin: 0 1 1 0;
         border: none;
         background: #21262d;
         color: #c9d1d9;
-        content-align: left middle;
+        content-align: center middle;
     }
     Button:hover {
         background: #30363d;
@@ -238,11 +238,15 @@ class ManagerTui(App[int]):
         color: #8b949e;
     }
     #home-tabs { height: 1fr; }
-    #home-tabs > TabPane { padding: 1 0 0 0; }
-    #overview-actions { grid-size: 2; grid-gutter: 0 1; height: auto; }
-    #overview-actions Button { width: 1fr; height: 1; padding: 0 1; }
+    #home-tabs > TabPane { padding: 1 1 0 1; }
+    #overview-actions { grid-size: 2; grid-gutter: 1 1; height: auto; }
+    #overview-actions Button { width: 1fr; height: 3; padding: 0 2; }
     .home-actions { height: auto; }
-    .home-actions Button { width: 1fr; height: 1; margin: 0 1 0 0; padding: 0 1; }
+    .home-actions Button { width: 1fr; height: 3; margin: 0 1 1 0; padding: 0 2; }
+    #models-actions { height: auto; margin: 0 1; }
+    #models-actions > Button { width: 100%; height: 3; margin-bottom: 1; }
+    #models-secondary-actions { height: auto; }
+    #models-secondary-actions Button { width: 1fr; height: 3; margin: 0 1 1 0; }
     #maintenance-actions { height: auto; }
     #maintenance-actions { width: 100%; padding: 0 1; }
     #settings-primary { height: auto; }
@@ -250,7 +254,7 @@ class ManagerTui(App[int]):
     .dashboard-settings-title { height: 1; color: #f0f6fc; text-style: bold; }
     .dashboard-settings-note { height: 2; color: #8b949e; }
     .dashboard-settings-actions { height: auto; }
-    .dashboard-settings-actions Button { width: 1fr; height: 2; padding: 0 1; margin: 0 0 1 0; }
+    .dashboard-settings-actions Button { width: 1fr; height: 3; padding: 0 2; margin: 0 0 1 0; }
     #hf-token-state { height: 1; padding: 0; color: #d29922; }
     #settings-danger { height: auto; border: round #5b3035; background: #1b171a; padding: 0 1; margin: 0 1; }
     #settings-danger-copy { width: 1fr; height: auto; }
@@ -312,10 +316,11 @@ class ManagerTui(App[int]):
                     with Vertical(classes="action-group"):
                         yield Static("MODEL LIBRARY", classes="section-title")
                         yield Static("Choose, download, and manage models.", classes="action-description")
-                        with Horizontal(classes="home-actions"):
+                        with Vertical(id="models-actions"):
                             yield Button("Choose model & start", id="models", variant="primary")
-                            yield Button("Browse model files", id="cache")
-                            yield Button("Downloads", id="downloads")
+                            with Horizontal(id="models-secondary-actions"):
+                                yield Button("Browse model files", id="cache")
+                                yield Button("Downloads", id="downloads")
                         yield Static("No model downloads running", id="download-summary", classes="action-description")
                 with TabPane("OpenCode", id="opencode-tab"):
                     with Vertical(classes="action-group"):
@@ -1579,12 +1584,13 @@ class RagScreen(Screen[None]):
     .rag-note { height: auto; color: #8b949e; padding: 0 0 1 0; }
     .rag-row { height: auto; }
     .rag-row Input, .rag-row Select { width: 1fr; margin-right: 1; }
-    .rag-card Button { height: 1; padding: 0 1; }
+    .rag-card Button { height: 2; padding: 0 2; margin: 0 1 1 0; }
     .rag-actions { height: auto; }
     .rag-actions Button { width: auto; min-width: 13; margin: 0 1 0 0; }
     #rag-log { height: 4; min-height: 3; border: round #30363d; background: #0d1117; margin: 0; }
     #rag-actions { grid-size: 3; grid-gutter: 0 1; height: auto; margin: 0 0 1 0; }
-    #rag-actions Button { width: 1fr; }
+    #rag-actions Button { width: 1fr; height: 2; margin: 0 1 0 0; padding: 0 2; }
+    .rag-actions Button { height: 2; padding: 0 2; margin: 0 1 1 0; }
     #rag-backups { width: 1fr; margin-bottom: 1; }
     #rag-tabs { height: 1fr; }
     #rag-tabs > TabPane { padding: 0; }
@@ -1846,9 +1852,9 @@ class ModelDownloadScreen(Screen[None]):
     #opencode-model-tip { color: #d29922; height: 1; }
     .model-actions { height: auto; }
     .model-actions { margin-top: 1; }
-    .model-actions Button { width: auto; min-width: 12; height: 2; padding: 0 2; margin: 0 1 0 0; }
+    .model-actions Button { width: auto; min-width: 14; height: 3; padding: 0 2; margin: 0 1 1 0; }
     #model-page-nav { height: 2; }
-    #model-page-nav Button { height: 2; padding: 0 1; }
+    #model-page-nav Button { height: 2; min-width: 12; padding: 0 2; margin: 0 1 0 0; }
     #model-page-state { width: 1fr; text-align: center; }
     """
 
@@ -1980,14 +1986,15 @@ class ModelDownloadsScreen(Screen[None]):
     #download-list { height: 1; color: #e6edf3; margin-bottom: 1; }
     #download-progress { height: 2; color: #58a6ff; margin-bottom: 1; }
     #job-list { height: 5; margin: 0; }
-    #job-page-nav { height: 1; }
+    #job-page-nav { height: 2; }
+    #job-page-nav Button { height: 2; min-width: 12; padding: 0 2; margin: 0 1 0 0; }
     #job-page-state { width: 1fr; text-align: center; }
     #download-actions-grid, #download-cleanup-grid { grid-size: 2; grid-gutter: 0 1; height: auto; }
-    #download-actions-grid Button, #download-cleanup-grid Button { width: 1fr; height: 1; padding: 0 1; }
+    #download-actions-grid Button, #download-cleanup-grid Button { width: 1fr; height: 2; padding: 0 2; margin: 0 1 1 0; }
     #download-tabs { height: 1fr; }
     #download-tabs > TabPane { padding: 0; }
     .download-actions { height: auto; }
-    .download-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin: 0 1 0 0; }
+    .download-actions Button { width: auto; min-width: 10; height: 3; padding: 0 2; margin: 0 1 1 0; }
     """
 
     def __init__(self, manager_app: ManagerTui) -> None:
@@ -2181,7 +2188,7 @@ class ConnectionDetailsScreen(Screen[None]):
     #connection-info { height: 7; color: #eef1f6; padding: 0 1; border: round #2b3039; background: #151923; }
     #connection-logs { height: 5; color: #c6cdd9; padding: 0 1; border: round #2b3039; background: #151923; }
     .connection-actions { height: auto; }
-    .connection-actions Button { width: auto; min-width: 0; height: 1; padding: 0 1; margin: 0 1 0 0; }
+    .connection-actions Button { width: auto; min-width: 10; height: 2; padding: 0 2; margin: 0 1 1 0; }
     """
 
     def __init__(self, manager: Any) -> None:
@@ -2288,10 +2295,11 @@ class ModelLibraryScreen(Screen[None]):
     #library-selected { height: 3; color: #eef1f6; padding: 0 1; border: round #2b3039; background: #151923; }
     #library-state { height: 1; color: #d29922; }
     #library-model-select { width: 1fr; height: 4; margin: 0; }
-    #library-page-nav { height: 1; }
+    #library-page-nav { height: 2; }
+    #library-page-nav Button { height: 2; min-width: 12; margin: 0 1 0 0; padding: 0 2; }
     #library-page-state { width: 1fr; text-align: center; }
-    .library-actions { height: 1; }
-    .library-actions Button { width: auto; min-width: 0; height: 1; padding: 0 1; margin: 0 1 0 0; }
+    .library-actions { height: auto; margin-top: 1; }
+    .library-actions Button { width: auto; min-width: 10; height: 2; padding: 0 2; margin: 0 1 1 0; }
     """
 
     def __init__(self, manager_app: ManagerTui) -> None:
@@ -2562,7 +2570,7 @@ class DeleteModelScreen(ModalScreen[bool]):
     #delete-model-box { width: 74; max-width: 92%; height: auto; border: round #6c86ad; background: #1d222b; padding: 1 2; }
     #delete-model-box Static { height: auto; padding: 0 0 1 0; }
     #delete-model-actions { height: auto; align-horizontal: right; }
-    #delete-model-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin-left: 1; }
+    #delete-model-actions Button { width: auto; min-width: 10; height: 3; padding: 0 2; margin-left: 1; }
     .delete-model-title { color: #ffffff; text-style: bold; }
     .delete-model-note { color: #c6cdd9; }
     """
@@ -2594,7 +2602,7 @@ class CachedModelScreen(ModalScreen[str | None]):
     #cached-box { width: 68; max-width: 92%; height: auto; border: round #6c86ad; background: #1d222b; padding: 1 2; }
     #cached-box Static { height: auto; padding: 0 0 1 0; }
     #cached-actions { height: auto; align-horizontal: right; }
-    #cached-actions Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin-left: 1; }
+    #cached-actions Button { width: auto; min-width: 10; height: 3; padding: 0 2; margin-left: 1; }
     .cache-heading { color: #ffffff; text-style: bold; }
     .cache-note { color: #c6cdd9; }
     """
@@ -2661,14 +2669,14 @@ class WebSearchScreen(Screen[None]):
     #profile-select { width: 1fr; height: 3; margin: 0; }
     #profile-note { height: 1; color: #a8b2c0; padding: 0; }
     .web-actions { height: auto; }
-    .web-actions Button { width: auto; min-width: 0; height: 1; padding: 0 1; margin: 0 1 0 0; }
+    .web-actions Button { width: auto; min-width: 10; height: 2; padding: 0 2; margin: 0 1 1 0; }
+    #back { margin: 1 0; height: 2; min-width: 18; padding: 0 2; }
     #web-log { height: 3; min-height: 3; border: round #30363d; background: #0d1117; margin: 0; }
-    #back { margin: 0; height: 1; }
     ModalScreen { align: center middle; background: #000000 70%; }
     #confirm-box { width: 64; max-width: 90%; height: auto; border: round #6c86ad; background: #1d222b; padding: 1 1; }
     #confirm-box Static { height: auto; padding: 0 0 1 0; }
     #confirm-buttons { height: auto; align-horizontal: right; }
-    #confirm-buttons Button { width: auto; min-width: 0; height: 3; padding: 0 2; margin-left: 1; }
+    #confirm-buttons Button { width: auto; min-width: 12; height: 3; padding: 0 2; margin: 0 0 0 1; }
     """
 
     def __init__(self, manager: Any) -> None:
