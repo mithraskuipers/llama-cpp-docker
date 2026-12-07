@@ -274,14 +274,17 @@ class Cleanup:
                 self.problems.append(f"Could not safely remove RAG {folder} from its configured workspace: {exc}")
 
     def _schedule_venv_removal(self, venv_path: Path) -> None:
+        pending_path = ROOT / ".venv-removal.pending"
         script = (
             "import os, pathlib, shutil, subprocess, sys, time\n"
             f"target = pathlib.Path({str(venv_path)!r})\n"
+            f"pending = pathlib.Path({str(pending_path)!r})\n"
             "def repair(func, path, error):\n"
             "    try: os.chmod(path, 0o777)\n"
             "    except OSError: pass\n"
             "    func(path)\n"
             "def force_remove():\n"
+            "    if not target.exists() and not target.is_symlink(): return\n"
             "    if target.is_dir() and not target.is_symlink():\n"
             "        try: os.chmod(target, 0o777)\n"
             "        except OSError: pass\n"
@@ -296,8 +299,10 @@ class Cleanup:
             "for _ in range(50):\n"
             "    try:\n"
             "        force_remove()\n"
+            "        pending.unlink(missing_ok=True)\n"
             "        break\n"
             "    except OSError: time.sleep(0.5)\n"
+            "pending.unlink(missing_ok=True)\n"
         )
         python = Path(getattr(sys, "_base_executable", sys.executable))
         if not python.is_file():
@@ -305,6 +310,7 @@ class Cleanup:
         if not python.is_file():
             python = sys.executable
         try:
+            pending_path.write_text("The previous full reset is removing .venv.\n", encoding="utf-8")
             creationflags = getattr(subprocess, "DETACHED_PROCESS", 0)
             subprocess.Popen(
                 [str(python), "-c", script],
@@ -316,6 +322,7 @@ class Cleanup:
             )
             self.emit("  Removed .venv (deferred; finishes as the cleanup script exits).")
         except OSError as exc:
+            pending_path.unlink(missing_ok=True)
             self.problems.append(f"Could not schedule .venv removal: {exc}")
 
     def run(self, *, confirmed: bool = False, remove_models: bool = False, ask: Callable[[str], str] = input) -> int:
