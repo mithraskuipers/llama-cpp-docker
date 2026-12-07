@@ -1322,7 +1322,7 @@ class OpenCodeSetupScreen(Screen[None]):
         target = str(self.query_one("#opencode-profile", Select).value)
         mode = str(self.query_one("#opencode-discovery", Select).value)
         task_action = "configure" if action == "opencode-configure" else "undo"
-        self.push_screen(OpenCodeSetupTaskScreen(self.manager_app, task_action, target, mode), self._task_closed)
+        self.app.push_screen(OpenCodeSetupTaskScreen(self.manager_app, task_action, target, mode), self._task_closed)
 
     def _task_closed(self, success: bool | None) -> None:
         self.query_one("#opencode-setup-note", Static).update("Setup completed. Restart OpenCode to load the model discovery plugin." if success else "Setup needs attention. Review the activity output, then retry after fixing the reported issue." if success is False else "No changes made.")
@@ -3095,7 +3095,7 @@ class WebSearchScreen(Screen[None]):
         if self._busy:
             return
         self._busy = True
-        self.push_screen(WebSearchActionScreen(self, action, target), self._action_screen_closed)
+        self.app.push_screen(WebSearchActionScreen(self, action, target), self._action_screen_closed)
 
     def _action_screen_closed(self, _result: bool | None) -> None:
         self._busy = False

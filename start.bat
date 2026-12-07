@@ -16,5 +16,10 @@ goto :done
 python "%~dp0app\run.py" %*
 set "RESULT=%ERRORLEVEL%"
 :done
-if not "%RESULT%"=="0" pause
+if not "%RESULT%"=="0" (
+    echo.
+    echo The llama.cpp manager exited with status %RESULT%.
+    echo Copy the error details above before closing this terminal.
+    pause
+)
 exit /b %RESULT%
