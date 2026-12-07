@@ -244,8 +244,19 @@ class ManagerTui(App[int]):
     .home-actions { height: auto; }
     .home-actions Button { width: 1fr; height: 1; margin: 0 1 0 0; padding: 0 1; }
     #maintenance-actions { height: auto; }
-    .maintenance-row { height: 1; }
-    #maintenance-actions Button { width: 1fr; height: 1; padding: 0 1; margin: 0 1 0 0; }
+    #maintenance-actions { width: 100%; padding: 0 1; }
+    #settings-primary { height: auto; }
+    .dashboard-settings-card { width: 1fr; height: auto; border: round #30363d; background: #161b22; padding: 0 1; margin: 0 1 1 0; }
+    .dashboard-settings-title { height: 1; color: #f0f6fc; text-style: bold; }
+    .dashboard-settings-note { height: 2; color: #8b949e; }
+    .dashboard-settings-actions { height: auto; }
+    .dashboard-settings-actions Button { width: 1fr; height: 2; padding: 0 1; margin: 0 0 1 0; }
+    #hf-token-state { height: 1; padding: 0; color: #d29922; }
+    #settings-danger { height: auto; border: round #5b3035; background: #1b171a; padding: 0 1; margin: 0 1; }
+    #settings-danger-copy { width: 1fr; height: auto; }
+    #settings-danger-title { height: 1; color: #f85149; text-style: bold; }
+    #settings-danger-note { height: 1; color: #a8b2c0; }
+    #deleteall { width: auto; min-width: 20; height: 2; margin: 0 1; padding: 0 1; }
     """
     BINDINGS = [
         Binding("q", "quit", "Quit", show=True),
@@ -315,18 +326,26 @@ class ManagerTui(App[int]):
                             yield Button("Web search", id="websearch")
                             yield Button("Local knowledge", id="rag")
                 with TabPane("Settings", id="settings-tab"):
-                    with Vertical(classes="action-group"):
-                        yield Static("SETUP & PREFERENCES", classes="section-title")
-                        with Vertical(id="maintenance-actions"):
-                            with Horizontal(classes="maintenance-row"):
-                                yield Button("Install server image", id="install")
-                                yield Button("Remove server image", id="uninstall")
-                            with Horizontal(classes="maintenance-row"):
-                                yield Button("Context window", id="context")
-                                yield Button("Hugging Face token", id="token")
-                            with Horizontal(classes="maintenance-row"):
-                                yield Button("Full reset…", id="deleteall", variant="error")
-                        yield Static("Checking token status...", id="hf-token-state", classes="action-description")
+                    with Vertical(id="maintenance-actions"):
+                        with Horizontal(id="settings-primary"):
+                            with Vertical(classes="dashboard-settings-card"):
+                                yield Static("SERVER", classes="dashboard-settings-title")
+                                yield Static("Install or remove the llama.cpp image.", classes="dashboard-settings-note")
+                                with Vertical(classes="dashboard-settings-actions"):
+                                    yield Button("Install server image", id="install", variant="primary")
+                                    yield Button("Remove server image", id="uninstall")
+                            with Vertical(classes="dashboard-settings-card"):
+                                yield Static("PREFERENCES", classes="dashboard-settings-title")
+                                yield Static("Adjust local model settings and access.", classes="dashboard-settings-note")
+                                with Vertical(classes="dashboard-settings-actions"):
+                                    yield Button("Context window", id="context")
+                                    yield Button("Hugging Face token", id="token")
+                                yield Static("Checking token status...", id="hf-token-state")
+                        with Horizontal(id="settings-danger"):
+                            with Vertical(id="settings-danger-copy"):
+                                yield Static("FULL RESET", id="settings-danger-title")
+                                yield Static("Remove app settings, generated data, containers, and images.", id="settings-danger-note")
+                            yield Button("Review reset…", id="deleteall", variant="error")
             yield Static("Ctrl + ← / → switch sections · Tab moves between controls · Enter selects · R refreshes · Q quits", id="footer-note")
         yield Footer()
 
