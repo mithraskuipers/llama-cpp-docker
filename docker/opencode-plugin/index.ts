@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url"
 type Settings = { baseURL: string; context: number; routerMode: boolean; wslHost?: boolean; networkMode?: string }
 type LlamaModel = { id?: string; name?: string; architecture?: { input_modalities?: string[] } }
 let lastDiscoveryError = ""
+let lastDiscoveryResult = ""
 
 async function readSettings(): Promise<Settings> {
   const file = join(dirname(fileURLToPath(import.meta.url)), "llama-cpp-discovery.settings.json")
@@ -84,6 +85,13 @@ async function requestModels(settings: Settings) {
       })
     }
     lastDiscoveryError = ""
+    const result = rows.length === 0 ? "connected-empty" : `connected-${models.size}`
+    if (result !== lastDiscoveryResult) {
+      console.info(rows.length === 0
+        ? `[llama.cpp model discovery] Connected to ${baseURL}, but the server reported no models. Start llama.cpp with a model loaded.`
+        : `[llama.cpp model discovery] Found ${models.size} model(s) at ${baseURL}.`)
+      lastDiscoveryResult = result
+    }
     return [...models.values()]
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -91,6 +99,7 @@ async function requestModels(settings: Settings) {
       console.error(`[llama.cpp model discovery] Could not read models from ${baseURL}: ${message}`)
       lastDiscoveryError = message
     }
+    lastDiscoveryResult = ""
     return null
   } finally {
     clearTimeout(timeout)
@@ -117,13 +126,35 @@ export default Plugin.define({
       })
     })
 
+    let refreshing = false
     const refresh = async () => {
-      const updated = await requestModels(settings)
-      if (updated === null) return
-      models = updated
-      await ctx.provider.reload()
+      if (refreshing) return
+      refreshing = true
+      try {
+        // WSL NAT can assign a different Windows-host gateway after networking
+        // restarts. Resolve it for every inventory refresh, not just at startup.
+        const activeSettings = settings.wslHost
+          ? { ...settings, baseURL: await currentWslHost(settings) }
+          : settings
+        const updated = await requestModels(activeSettings)
+        if (updated === null) return
+        const endpointChanged = settings.baseURL !== activeSettings.baseURL
+        const inventoryChanged = updated.length !== models.length || updated.some((model) => !models.some((old) => old.id === model.id))
+        settings.baseURL = activeSettings.baseURL
+        if (inventoryChanged) {
+          console.info(`[llama.cpp model discovery] Model list updated (${updated.length} model(s)).`)
+        }
+        models = updated
+        if (inventoryChanged || endpointChanged) await ctx.provider.reload()
+      } finally {
+        refreshing = false
+      }
     }
-    const timer = setInterval(() => void refresh().catch(console.error), 30_000)
+    // Keep /models responsive when llama.cpp starts after OpenCode. A long
+    // interval left users with an empty picker after starting the service.
+    const timer = setInterval(() => void refresh().catch((error) => {
+      console.error("[llama.cpp model discovery] Refresh failed:", error)
+    }), 5_000)
     return async () => {
       clearInterval(timer)
       await providerRegistration.dispose()

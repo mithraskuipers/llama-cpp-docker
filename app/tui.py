@@ -129,6 +129,8 @@ class ManagerTui(App[int]):
     Screen {
         background: #0d1117;
         color: #e6edf3;
+        overflow-x: auto;
+        overflow-y: auto;
     }
     Header {
         background: #0d1117;
@@ -143,6 +145,8 @@ class ManagerTui(App[int]):
         width: 100%;
         height: 1fr;
         padding: 0 1;
+        overflow-x: auto;
+        overflow-y: auto;
     }
     #welcome {
         height: auto;
@@ -280,8 +284,8 @@ class ManagerTui(App[int]):
         padding: 1 0 0 0;
         color: #8b949e;
     }
-    #home-tabs { height: 1fr; }
-    #home-tabs > TabPane { padding: 1 1 0 1; }
+    #home-tabs { height: 1fr; overflow-y: auto; }
+    #home-tabs > TabPane { padding: 1 1 0 1; overflow-x: auto; overflow-y: auto; }
     #overview-actions { grid-size: 2; grid-gutter: 1 1; height: auto; }
     #overview-actions Button { width: 1fr; height: 3; padding: 0 2; }
     .home-actions { height: auto; }
@@ -304,6 +308,13 @@ class ManagerTui(App[int]):
     #settings-danger-title { height: 1; color: #f85149; text-style: bold; }
     #settings-danger-note { height: 1; color: #a8b2c0; }
     #deleteall { width: auto; min-width: 20; height: 2; margin: 0 1; padding: 0 1; }
+    #task-page, #opencode-setup-page, #opencode-task-page, #interactive-page,
+    #settings-page, #rag-page, #model-page, #downloads-page, #connection-page,
+    #library-page, #web-search-page, #web-task-page, #cleanup-confirm-page,
+    #cleanup-page {
+        overflow-x: auto;
+        overflow-y: auto;
+    }
     """
     BINDINGS = [
         Binding("q", "quit", "Quit", show=True),
@@ -413,6 +424,14 @@ class ManagerTui(App[int]):
     def _apply_layout(self, width: int) -> None:
         status_columns = 1 if width < 60 else 2 if width < 128 else 4
         self._dashboard_query_one("#status-grid", Grid).styles.grid_size_columns = status_columns
+        compact = width < 88
+        self._dashboard_query_one("#overview-actions", Grid).styles.grid_size_columns = 1 if compact else 2
+        self._dashboard_query_one("#models-secondary-actions", Horizontal).styles.layout = "vertical" if compact else "horizontal"
+        for selector in (".home-actions", "#settings-danger"):
+            self._dashboard_query_one(selector, Horizontal).styles.layout = "vertical" if compact else "horizontal"
+        # If the terminal is shorter than the header/footer, keep dashboard
+        # content scrollable so controls are never silently clipped.
+        self._dashboard_query_one("#home-tabs", TabbedContent).styles.overflow_y = "auto"
 
     def action_next_section(self) -> None:
         tabs = self._dashboard_query_one("#home-tabs", TabbedContent)
