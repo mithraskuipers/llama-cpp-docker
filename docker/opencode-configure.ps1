@@ -309,16 +309,16 @@ Write-Host ('llama.cpp connection: ' + $(if ($selectedTarget.Configured) { 'Conf
 Write-Host ''
 Write-Host '  1. Configure or update llama.cpp model discovery'
 Write-Host '  2. Undo this app''s OpenCode changes in this environment'
-if ($Action) { $action = if($Action -eq 'undo'){'2'}else{'1'} }
+if ($Action) { $actionChoice = if($Action -eq 'undo'){'2'}else{'1'} }
 else {
     while ($true) {
-        $action = Read-Host 'Choose [1/2], or Q to go back'
-        if ($action -match '^(?i:q)$') { Write-Host 'No changes made.'; exit 0 }
-        if ($action -in @('1','2')) { break }
+        $actionChoice = Read-Host 'Choose [1/2], or Q to go back'
+        if ($actionChoice -match '^(?i:q)$') { Write-Host 'No changes made.'; exit 0 }
+        if ($actionChoice -in @('1','2')) { break }
         Write-Host 'Choose 1, 2, or Q.' -ForegroundColor Yellow
     }
 }
-if ($action -eq '2') {
+if ($actionChoice -eq '2') {
     $removed = $false
     if ($selectedTarget.Id -eq 'windows') { $removed = Undo-WindowsPlugin $windowsPluginDirectory }
     else { $removed = Undo-WslPlugin $null $selectedTarget.Distro }
