@@ -15,22 +15,44 @@ if [[ -x "$HOME/.opencode/bin/opencode" ]]; then
   export PATH
 fi
 
+opencode_bin="$(command -v opencode 2>/dev/null || true)"
+resolved_opencode_bin="$(readlink -f "$opencode_bin" 2>/dev/null || printf '%s' "$opencode_bin")"
+if [[ -z "$opencode_bin" ]]; then
+  echo 'OpenCode CLI is unavailable in this WSL profile.' >&2
+  exit 1
+fi
+case "$resolved_opencode_bin" in
+  /mnt/*|*.exe)
+    echo "The OpenCode command resolves to a Windows executable ($resolved_opencode_bin). Install the Linux OpenCode CLI in this WSL distro, then run setup again; otherwise it writes the Windows profile instead of the WSL profile." >&2
+    exit 1
+    ;;
+esac
+
 # OpenCode can relocate its profile through XDG or release-channel settings.
 # Ask the installed CLI for the canonical config directory so registration and
 # later /mcps lookups operate on the same profile.
 config_root="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
-if command -v opencode >/dev/null 2>&1; then
-  cli_config="$(opencode path config 2>/dev/null | tail -n 1 || true)"
-  case "$cli_config" in
-    /*)
-      if [[ -d "$cli_config" ]]; then config_root="$cli_config"; fi
-      ;;
-  esac
+cli_config="$(opencode debug paths config 2>/dev/null | tail -n 1 | tr -d '\r' || true)"
+# Keep compatibility with older OpenCode builds that exposed the shorter
+# selector before `debug paths` was documented.
+if [[ -z "$cli_config" ]]; then
+  cli_config="$(opencode path config 2>/dev/null | tail -n 1 | tr -d '\r' || true)"
 fi
+case "$cli_config" in
+  /*)
+    if [[ -d "$cli_config" ]]; then
+      config_root="$cli_config"
+    elif [[ -f "$cli_config" ]]; then
+      config_root="$(dirname "$cli_config")"
+    fi
+    ;;
+esac
 config_json="$config_root/opencode.json"
 config_jsonc="$config_root/opencode.jsonc"
 command_file="$config_root/commands/llama-search.md"
 state_file="$config_root/.llama-cpp-docker-websearch.state"
+echo "OpenCode CLI: $opencode_bin"
+echo "OpenCode global config: $config_root"
 
 file_hash() { sha256sum -- "$1" | awk '{print $1}'; }
 set_legacy_protocol() {
@@ -105,9 +127,7 @@ check_managed_config() {
   return 0
 }
 configure_search() {
-  local opencode_bin current_list f before after changed=0
-  opencode_bin="$(command -v opencode 2>/dev/null || true)"
-  if [[ -z "$opencode_bin" ]]; then echo 'OpenCode CLI is unavailable in this profile.' >&2; return 1; fi
+  local current_list f before after changed=0
   if [[ -f "$state_file" ]]; then
     if check_managed_config; then
       if ! set_legacy_protocol; then
