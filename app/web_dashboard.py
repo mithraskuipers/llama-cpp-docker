@@ -38,15 +38,15 @@ header{padding:24px clamp(18px,4vw,56px) 18px;border-bottom:1px solid var(--line
 h1{font-size:23px;margin:0 0 3px}header p{margin:0;color:var(--muted)}main{max-width:1450px;margin:auto;padding:22px clamp(18px,4vw,56px) 50px}
 .grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}.two{grid-template-columns:repeat(2,minmax(0,1fr))}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:17px;box-shadow:0 12px 30px #0002}.card h2{font-size:14px;letter-spacing:.08em;margin:0 0 10px;color:#c9d5e5}.value{font-size:18px;font-weight:650}.muted{color:var(--muted)}.good{color:var(--green)}.warn{color:var(--yellow)}.bad{color:var(--red)}
 section{margin-top:16px}.actions{display:flex;flex-wrap:wrap;gap:9px}button,.button{border:1px solid #53627a;border-radius:8px;background:#2c3545;color:var(--text);padding:10px 14px;font-weight:650;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;min-height:40px}button:hover,.button:hover{background:#3a465b;border-color:#7892bc}button.primary,.button.primary{background:#3d79c9;border-color:#6ea8fe}button.danger{background:#7d3042;border-color:#d6637b}button:disabled{opacity:.5;cursor:wait}
-label{display:block;color:var(--muted);font-size:13px;margin:10px 0 5px}input,select{width:100%;background:#10141b;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:10px;font:inherit}form{max-width:600px}.row{display:flex;gap:9px;align-items:end}.row>*{flex:1}.row button{flex:0 0 auto}.links{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.links a{color:var(--blue)}#log{height:250px;overflow:auto;background:#0a0d12;border:1px solid var(--line);border-radius:8px;padding:12px;white-space:pre-wrap;font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:#d7e0eb}.op{padding:10px 12px;border-radius:8px;background:#202938;margin-bottom:12px;color:var(--muted)}.op.running{color:var(--yellow)}.op.done{color:var(--green)}.op.failed{color:var(--red)}.small{font-size:13px}.split{display:flex;justify-content:space-between;gap:12px;align-items:center}.hidden{display:none}@media(max-width:1050px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:650px){.grid,.two{grid-template-columns:1fr}.row{display:block}.row button{width:100%;margin-top:8px}.split{display:block}.split button{margin-top:8px;width:100%}}
+label{display:block;color:var(--muted);font-size:13px;margin:10px 0 5px}input,select{width:100%;background:#10141b;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:10px;font:inherit}form{max-width:600px}.row{display:flex;gap:9px;align-items:end}.row>*{flex:1}.row button{flex:0 0 auto}.links{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.links a{color:var(--blue)}#log{height:250px;overflow:auto;background:#0a0d12;border:1px solid var(--line);border-radius:8px;padding:12px;white-space:pre-wrap;font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:#d7e0eb}.op{padding:10px 12px;border-radius:8px;background:#202938;margin-bottom:12px;color:var(--muted)}.op.running{color:var(--yellow)}.op.done{color:var(--green)}.op.failed{color:var(--red)}.small{font-size:13px}.split{display:flex;justify-content:space-between;gap:12px;align-items:center}.hidden{display:none}.examples{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}.examples button{min-height:34px;padding:7px 10px;background:#25334a;border-color:#46658d}.file-row{padding:8px 0;border-bottom:1px solid #293241;display:flex;justify-content:space-between;gap:12px;align-items:center}.file-row.downloaded{border-left:3px solid var(--green);padding-left:9px}.file-row.manual{border-left:3px solid var(--blue);padding-left:9px}.file-row .file-meta{min-width:0;overflow-wrap:anywhere}.file-row .file-delete{min-height:30px;padding:5px 9px;background:#612b3a;border-color:#a34e63;font-size:12px;flex:0 0 auto}@media(max-width:1050px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:650px){.grid,.two{grid-template-columns:1fr}.row{display:block}.row button{width:100%;margin-top:8px}.split{display:block}.split button{margin-top:8px;width:100%}.file-row{display:block}.file-row .file-delete{margin-top:7px;width:100%}}
 </style></head>
 <body><header><h1>llama.cpp manager</h1><p>Local AI setup, service controls, models, integrations, and logs in one browser dashboard.</p></header>
 <main><div id="operation" class="op">Ready.</div>
 <section class="grid" id="status"></section>
-<section class="card"><div class="split"><h2>LIVE ACTIVITY</h2><button id="clear-log">Clear log</button></div><pre id="log">Waiting for activity…</pre></section>
+<section class="card"><div class="split"><h2>LIVE ACTIVITY</h2><div class="actions"><button id="copy-log">Copy log</button><button id="clear-log">Clear log</button></div></div><pre id="log">Waiting for activity…</pre></section>
 <section class="grid two">
 <article class="card"><h2>SERVICE</h2><div class="actions"><button class="primary" data-action="start">Start service</button><button data-action="stop">Stop service</button><button data-action="restart">Restart service</button></div><div class="links" id="service-links"></div></article>
-<article class="card"><h2>MODEL</h2><p class="muted small">Enter a Hugging Face repository or select the configured model. Download progress appears in the live log.</p><form id="model-form"><label for="model">Model repository</label><div class="row"><input id="model" placeholder="owner/repository:quantization"><button class="primary" type="submit">Download &amp; start</button></div></form></article>
+<article class="card"><h2>MODEL</h2><p class="muted small">Enter a Hugging Face repository or choose one of the tested examples below. Download progress appears in the live log.</p><form id="model-form"><label for="model">Model repository</label><div class="row"><input id="model" placeholder="owner/repository:quantization"><button class="primary" type="submit">Download &amp; start</button></div></form><div class="muted small" style="margin-top:12px">EXAMPLES</div><div id="model-examples" class="examples">Loading examples…</div></article>
 </section>
 <section class="grid two">
 <article class="card"><h2>SERVER IMAGE</h2><form id="image-form"><div class="row"><div><label for="profile">Backend</label><select id="profile"><option value="cpu">CPU</option><option value="cuda">CUDA GPU</option></select></div><div><label for="mode">Image</label><select id="mode"><option value="prebuilt">Official prebuilt</option><option value="source">Build from source</option></select></div></div><div class="actions" style="margin-top:12px"><button class="primary" type="submit">Install server image</button></div></form><p class="muted small">CUDA checks the Windows driver and Docker GPU pass-through before building.</p></article>
@@ -61,9 +61,10 @@ function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&l
 async function get(path){let r=await fetch(path);return r.json()}
 async function post(path,data){let r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data||{})});return r.json()}
 function status(s){let cls=s.service_state==='RUNNING'?'good':(s.service_state==='FAILED'?'bad':'warn');$('#status').innerHTML=`<article class="card"><h2>SERVICE</h2><div class="value ${cls}">${esc(s.service_state)}</div><div class="muted small">${esc(s.service_detail)}</div></article><article class="card"><h2>BACKEND</h2><div class="value">${esc(s.backend)}</div><div class="muted small">${esc(s.image||'No image selected')}</div></article><article class="card"><h2>MODEL</h2><div class="value">${esc(s.model||'Not selected')}</div><div class="muted small">${esc(s.port?'Host port '+s.port:'Choose a model to start')}</div></article><article class="card"><h2>DOCKER / GPU</h2><div class="value">${esc(s.docker)}</div><div class="muted small">${esc(s.gpu)}</div></article>`;let links=[];if(s.port){links.push(`<a href="http://localhost:${s.port}/" target="_blank">Open llama.cpp chat</a>`,`<a href="http://localhost:${s.port}/v1/models" target="_blank">Model API</a>`)}$('#service-links').innerHTML=links.join(' · ')||'<span class="muted small">Start the service to see its browser links.</span>';let states=Object.entries(s.integrations||{});$('#integration-status').innerHTML=states.length?states.map(([k,v])=>`<div class="${v.ok?'good':'bad'}"><b>${esc(k)}</b>: ${esc(v.message)}</div>`).join(''):'No integration operation has run in this session.'}
-function operation(o){busy=!!o.running;let e=$('#operation');e.className='op '+(o.running?'running':o.success===true?'done':o.success===false?'failed':'');let detail=o.latest?` — ${o.latest}`:'';let elapsed=o.elapsed?` (${Math.floor(o.elapsed)}s)`:'';e.textContent=o.running?`Working: ${o.name}${elapsed}${detail}`:o.success===true?`${o.name}: completed successfully${detail}`:o.success===false?`${o.name}: failed${detail}`:o.name||'Ready.';$$('button').forEach(b=>b.disabled=busy)}
-function models(items){$('#model-files').innerHTML=items.length?items.map(m=>`<div class="split" style="padding:7px 0;border-bottom:1px solid #293241"><span>${esc(m.name)} <span class="muted">(${esc(m.category)})</span></span><span class="muted">${esc(m.size)}</span></div>`).join(''):'No model files found yet.'}
-async function refresh(){try{let [s,o,l,m]=await Promise.all([get('/api/status'),get('/api/operation'),get('/api/logs'),get('/api/models')]);status(s);operation(o);models(m.items||[]);$('#log').textContent=l.lines||'Waiting for activity…';$('#log').scrollTop=$('#log').scrollHeight}catch(e){$('#operation').textContent='Dashboard connection lost. Refresh the page.'}}
+function operation(o){busy=!!o.running;let e=$('#operation');e.className='op '+(o.running?'running':o.success===true?'done':o.success===false?'failed':'');let detail=o.latest?` — ${o.latest}`:'';let elapsed=o.elapsed?` (${Math.floor(o.elapsed)}s)`:'';e.textContent=o.running?`Working: ${o.name}${elapsed}${detail}`:o.success===true?`${o.name}: completed successfully${detail}`:o.success===false?`${o.name}: failed${detail}`:o.name||'Ready.';$$('button').forEach(b=>{if(b.id!=='copy-log'&&b.id!=='clear-log')b.disabled=busy})}
+function models(items){$('#model-files').innerHTML=items.length?items.map(m=>`<div class="file-row ${m.downloaded?'downloaded':'manual'}"><span class="file-meta"><b>${m.downloaded?'DOWNLOADED':'MANUAL'}</b> · ${esc(m.name)} <span class="muted">(${esc(m.category)} · ${esc(m.size)})</span></span>${m.downloaded?`<button class="file-delete" data-delete-model="${esc(m.name)}" data-delete-category="${esc(m.category)}">Delete file</button>`:''}</div>`).join(''):'No model files found yet.';$$('[data-delete-model]').forEach(b=>b.onclick=()=>{if(confirm('Delete this downloaded model file?'))action('delete-model',{name:b.dataset.deleteModel,category:b.dataset.deleteCategory})})}
+function suggestions(items){$('#model-examples').innerHTML=items.length?items.map(m=>`<button type="button" data-example-model="${esc(m.model)}">${esc(m.title)} <span class="muted">· ${esc(m.size)}</span></button>`).join(''):'No examples available.';$$('[data-example-model]').forEach(b=>b.onclick=()=>{$('#model').value=b.dataset.exampleModel;$('#model').focus()})}
+async function refresh(){try{let [s,o,l,m,x]=await Promise.all([get('/api/status'),get('/api/operation'),get('/api/logs'),get('/api/models'),get('/api/suggestions')]);status(s);models(m.items||[]);suggestions(x.items||[]);operation(o);$('#log').textContent=l.lines||'Waiting for activity…';$('#log').scrollTop=$('#log').scrollHeight}catch(e){$('#operation').textContent='Dashboard connection lost. Refresh the page.'}}
 async function action(name,data){if(busy)return;let r=await post('/api/action',Object.assign({action:name},data||{}));if(r.error)alert(r.error);refresh()}
 $$('[data-action]').forEach(b=>b.onclick=()=>action(b.dataset.action));
 $('#model-form').onsubmit=e=>{e.preventDefault();let model=$('#model').value.trim();if(!model)return alert('Enter a model repository first.');action('model',{model})};
@@ -71,6 +72,7 @@ $('#image-form').onsubmit=e=>{e.preventDefault();action('install',{profile:$('#p
 $('#context-preset').onchange=()=>{$('#context').classList.toggle('hidden',$('#context-preset').value!=='custom')};
 $('#settings-form').onsubmit=e=>{e.preventDefault();let value=$('#context-preset').value==='custom'?$('#context').value:$('#context-preset').value;if(!value)return alert('Enter a custom context value first.');action('context',{context:value})};
 $('#clear-cache').onclick=()=>{if(confirm('Remove downloaded model files? Manual models are kept.'))action('clear-cache')};
+$('#copy-log').onclick=async()=>{let text=$('#log').textContent||'';try{await navigator.clipboard.writeText(text);alert('The complete activity log was copied.')}catch(e){let area=document.createElement('textarea');area.value=text;document.body.appendChild(area);area.select();document.execCommand('copy');area.remove();alert('The complete activity log was copied.')}};
 $$('[data-integration]').forEach(b=>b.onclick=()=>action(b.dataset.integration,{target:$('#target').value.trim(),discovery:$('#discovery').value}));
 $('#reset').onclick=()=>{if(confirm('This removes project resources. Continue?'))action('reset',{remove_models:$('#remove-models').checked})};$('#clear-log').onclick=()=>post('/api/logs/clear').then(refresh);refresh();setInterval(refresh,2000);
 </script></body></html>'''
@@ -180,8 +182,36 @@ class Dashboard:
                     size = path.stat().st_size
                 except OSError:
                     continue
-                entries.append({"name": str(path.relative_to(root)), "category": category, "size": self.manager.format_size(size)})
+                entries.append({"name": str(path.relative_to(root)), "category": category, "size": self.manager.format_size(size), "downloaded": category != "Manual"})
         return sorted(entries, key=lambda item: (item["category"], item["name"].lower()))[:200]
+
+    def suggestions(self) -> list[dict[str, str]]:
+        return [{"title": title, "model": model, "size": self.manager.format_size(size)} for title, model, size in self.manager.suggestions]
+
+    def delete_model_file(self, category: str, name: str) -> bool:
+        if category == "Downloaded":
+            root = ROOT / "models" / "downloaded"
+        elif category == "Legacy cache":
+            root = ROOT / "cache"
+        else:
+            self.log("Refused to delete a manual model file from the downloaded-cache action.")
+            return False
+        try:
+            target = (root / name).resolve()
+            target.relative_to(root.resolve())
+        except (OSError, ValueError):
+            self.log("Refused to delete a model path outside the managed download folder.")
+            return False
+        if not target.is_file() or target.suffix.lower() not in (".gguf", ".safetensors"):
+            self.log("Select one downloaded GGUF or safetensors file to delete.")
+            return False
+        try:
+            target.unlink()
+        except OSError as exc:
+            self.log(f"Could not delete {target.name}: {exc}")
+            return False
+        self.log(f"Deleted downloaded model file: {target}")
+        return True
 
     def operation_snapshot(self) -> dict[str, Any]:
         with self.operation_lock:
@@ -276,6 +306,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status": self.send_json(self.dashboard.snapshot()); return
         if path == "/api/operation": self.send_json(self.dashboard.operation_snapshot()); return
         if path == "/api/models": self.send_json({"items": self.dashboard.models()}); return
+        if path == "/api/suggestions": self.send_json({"items": self.dashboard.suggestions()}); return
         if path == "/api/logs":
             with self.dashboard.log_lock: lines = "\n".join(self.dashboard.log_lines)
             self.send_json({"lines": lines}); return
@@ -314,6 +345,10 @@ class Handler(BaseHTTPRequestHandler):
             if (manager.inspect() or {}).get("State", {}).get("Running"):
                 self.send_json({"error": "Stop the service before removing downloaded model files."}, 400); return
             start("Removing downloaded model cache", manager.clear_downloaded_models); return
+        if action == "delete-model":
+            category = str(data.get("category", ""))
+            name = str(data.get("name", ""))
+            start("Deleting downloaded model file", lambda: self.dashboard.delete_model_file(category, name)); return
         if action in ("opencode", "web-search", "rag"):
             start(f"Configuring {action}", lambda: self.dashboard.run_integration(action, str(data.get("target", "")), str(data.get("discovery", "current")))); return
         if action == "reset":
