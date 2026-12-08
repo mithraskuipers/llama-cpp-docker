@@ -43,32 +43,33 @@ label{display:block;color:var(--muted);font-size:13px;margin:10px 0 5px}input,se
 <body><header><h1>llama.cpp manager</h1><p>Local AI setup, service controls, models, integrations, and logs in one browser dashboard.</p></header>
 <main><div id="operation" class="op">Ready.</div>
 <section class="grid" id="status"></section>
+<section class="card"><div class="split"><h2>LIVE ACTIVITY</h2><button id="clear-log">Clear log</button></div><pre id="log">Waiting for activity…</pre></section>
 <section class="grid two">
 <article class="card"><h2>SERVICE</h2><div class="actions"><button class="primary" data-action="start">Start service</button><button data-action="stop">Stop service</button><button data-action="restart">Restart service</button></div><div class="links" id="service-links"></div></article>
 <article class="card"><h2>MODEL</h2><p class="muted small">Enter a Hugging Face repository or select the configured model. Download progress appears in the live log.</p><form id="model-form"><label for="model">Model repository</label><div class="row"><input id="model" placeholder="owner/repository:quantization"><button class="primary" type="submit">Download &amp; start</button></div></form></article>
 </section>
 <section class="grid two">
 <article class="card"><h2>SERVER IMAGE</h2><form id="image-form"><div class="row"><div><label for="profile">Backend</label><select id="profile"><option value="cpu">CPU</option><option value="cuda">CUDA GPU</option></select></div><div><label for="mode">Image</label><select id="mode"><option value="prebuilt">Official prebuilt</option><option value="source">Build from source</option></select></div></div><div class="actions" style="margin-top:12px"><button class="primary" type="submit">Install server image</button></div></form><p class="muted small">CUDA checks the Windows driver and Docker GPU pass-through before building.</p></article>
-<article class="card"><h2>SETTINGS</h2><form id="settings-form"><label for="context">Context window</label><div class="row"><input id="context" type="number" min="512" max="1048576" step="512" value="8192"><button type="submit">Save context</button></div></form><div class="actions" style="margin-top:14px"><button data-action="uninstall">Remove server image</button></div></article>
+<article class="card"><h2>SETTINGS</h2><form id="settings-form"><label for="context-preset">Context window</label><div class="row"><select id="context-preset"><option value="4096">4,096 tokens</option><option value="8192" selected>8,192 tokens</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option><option value="65536">65,536 tokens</option><option value="custom">Custom value…</option></select><input id="context" class="hidden" type="number" min="512" max="1048576" step="512" placeholder="512–1,048,576"><button type="submit">Save context</button></div></form><div class="actions" style="margin-top:14px"><button data-action="uninstall">Remove server image</button></div></article>
 </section>
 <section class="card"><div class="split"><h2>MODEL FILES</h2><button id="clear-cache">Remove downloaded cache</button></div><div id="model-files" class="muted small">Loading model files…</div><p class="muted small">Manual files are kept. The cache action only removes tool-downloaded files and requires the service to be stopped.</p></section>
-<section class="card"><h2>OPENCODE INTEGRATIONS</h2><div class="grid two"><div><label for="target">OpenCode target</label><input id="target" placeholder="wsl:kali-linux" value="wsl:kali-linux"></div><div><label for="discovery">Model discovery</label><select id="discovery"><option value="current">Current model</option><option value="router">All cached models (router)</option></select></div></div><div class="actions" style="margin-top:12px"><button data-integration="opencode">Connect llama.cpp models</button><button data-integration="web-search">Install web search</button><button data-integration="rag">Connect local RAG</button></div></section>
+<section class="card"><h2>OPENCODE INTEGRATIONS</h2><div id="integration-status" class="muted small">No integration operation has run in this session.</div><div class="grid two"><div><label for="target">OpenCode target</label><input id="target" placeholder="wsl:kali-linux" value="wsl:kali-linux"></div><div><label for="discovery">Model discovery</label><select id="discovery"><option value="current">Current model</option><option value="router">All cached models (router)</option></select></div></div><div class="actions" style="margin-top:12px"><button data-integration="opencode">Connect llama.cpp models</button><button data-integration="web-search">Install web search</button><button data-integration="rag">Connect local RAG</button></div></section>
 <section class="card"><div class="split"><div><h2 style="margin-bottom:3px">FULL RESET</h2><div class="muted small">Remove containers, images, settings, downloads, and integrations.</div></div><button class="danger" id="reset">Review full reset</button></div><label class="small"><input id="remove-models" type="checkbox" style="width:auto;margin-right:6px"> Also delete manual and downloaded models</label></section>
-<section class="card"><div class="split"><h2>LIVE ACTIVITY</h2><button id="clear-log">Clear log</button></div><pre id="log">Waiting for activity…</pre></section>
 </main><script>
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)]; let busy=false;
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 async function get(path){let r=await fetch(path);return r.json()}
 async function post(path,data){let r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data||{})});return r.json()}
-function status(s){let cls=s.service_state==='RUNNING'?'good':(s.service_state==='FAILED'?'bad':'warn');$('#status').innerHTML=`<article class="card"><h2>SERVICE</h2><div class="value ${cls}">${esc(s.service_state)}</div><div class="muted small">${esc(s.service_detail)}</div></article><article class="card"><h2>BACKEND</h2><div class="value">${esc(s.backend)}</div><div class="muted small">${esc(s.image||'No image selected')}</div></article><article class="card"><h2>MODEL</h2><div class="value">${esc(s.model||'Not selected')}</div><div class="muted small">${esc(s.port?'Host port '+s.port:'Choose a model to start')}</div></article><article class="card"><h2>DOCKER / GPU</h2><div class="value">${esc(s.docker)}</div><div class="muted small">${esc(s.gpu)}</div></article>`;let links=[];if(s.port){links.push(`<a href="http://localhost:${s.port}/" target="_blank">Open llama.cpp chat</a>`,`<a href="http://localhost:${s.port}/v1/models" target="_blank">Model API</a>`)}$('#service-links').innerHTML=links.join(' · ')||'<span class="muted small">Start the service to see its browser links.</span>'}
-function operation(o){busy=!!o.running;let e=$('#operation');e.className='op '+(o.running?'running':o.success===true?'done':o.success===false?'failed':'');e.textContent=o.running?`Working: ${o.name}…`:o.name||'Ready.';$$('button').forEach(b=>b.disabled=busy)}
+function status(s){let cls=s.service_state==='RUNNING'?'good':(s.service_state==='FAILED'?'bad':'warn');$('#status').innerHTML=`<article class="card"><h2>SERVICE</h2><div class="value ${cls}">${esc(s.service_state)}</div><div class="muted small">${esc(s.service_detail)}</div></article><article class="card"><h2>BACKEND</h2><div class="value">${esc(s.backend)}</div><div class="muted small">${esc(s.image||'No image selected')}</div></article><article class="card"><h2>MODEL</h2><div class="value">${esc(s.model||'Not selected')}</div><div class="muted small">${esc(s.port?'Host port '+s.port:'Choose a model to start')}</div></article><article class="card"><h2>DOCKER / GPU</h2><div class="value">${esc(s.docker)}</div><div class="muted small">${esc(s.gpu)}</div></article>`;let links=[];if(s.port){links.push(`<a href="http://localhost:${s.port}/" target="_blank">Open llama.cpp chat</a>`,`<a href="http://localhost:${s.port}/v1/models" target="_blank">Model API</a>`)}$('#service-links').innerHTML=links.join(' · ')||'<span class="muted small">Start the service to see its browser links.</span>';let states=Object.entries(s.integrations||{});$('#integration-status').innerHTML=states.length?states.map(([k,v])=>`<div class="${v.ok?'good':'bad'}"><b>${esc(k)}</b>: ${esc(v.message)}</div>`).join(''):'No integration operation has run in this session.'}
+function operation(o){busy=!!o.running;let e=$('#operation');e.className='op '+(o.running?'running':o.success===true?'done':o.success===false?'failed':'');let detail=o.latest?` — ${o.latest}`:'';let elapsed=o.elapsed?` (${Math.floor(o.elapsed)}s)`:'';e.textContent=o.running?`Working: ${o.name}${elapsed}${detail}`:o.success===true?`${o.name}: completed successfully${detail}`:o.success===false?`${o.name}: failed${detail}`:o.name||'Ready.';$$('button').forEach(b=>b.disabled=busy)}
 function models(items){$('#model-files').innerHTML=items.length?items.map(m=>`<div class="split" style="padding:7px 0;border-bottom:1px solid #293241"><span>${esc(m.name)} <span class="muted">(${esc(m.category)})</span></span><span class="muted">${esc(m.size)}</span></div>`).join(''):'No model files found yet.'}
 async function refresh(){try{let [s,o,l,m]=await Promise.all([get('/api/status'),get('/api/operation'),get('/api/logs'),get('/api/models')]);status(s);operation(o);models(m.items||[]);$('#log').textContent=l.lines||'Waiting for activity…';$('#log').scrollTop=$('#log').scrollHeight}catch(e){$('#operation').textContent='Dashboard connection lost. Refresh the page.'}}
 async function action(name,data){if(busy)return;let r=await post('/api/action',Object.assign({action:name},data||{}));if(r.error)alert(r.error);refresh()}
 $$('[data-action]').forEach(b=>b.onclick=()=>action(b.dataset.action));
 $('#model-form').onsubmit=e=>{e.preventDefault();let model=$('#model').value.trim();if(!model)return alert('Enter a model repository first.');action('model',{model})};
 $('#image-form').onsubmit=e=>{e.preventDefault();action('install',{profile:$('#profile').value,mode:$('#mode').value})};
-$('#settings-form').onsubmit=e=>{e.preventDefault();action('context',{context:$('#context').value})};
+$('#context-preset').onchange=()=>{$('#context').classList.toggle('hidden',$('#context-preset').value!=='custom')};
+$('#settings-form').onsubmit=e=>{e.preventDefault();let value=$('#context-preset').value==='custom'?$('#context').value:$('#context-preset').value;if(!value)return alert('Enter a custom context value first.');action('context',{context:value})};
 $('#clear-cache').onclick=()=>{if(confirm('Remove downloaded model files? Manual models are kept.'))action('clear-cache')};
 $$('[data-integration]').forEach(b=>b.onclick=()=>action(b.dataset.integration,{target:$('#target').value.trim(),discovery:$('#discovery').value}));
 $('#reset').onclick=()=>{if(confirm('This removes project resources. Continue?'))action('reset',{remove_models:$('#remove-models').checked})};$('#clear-log').onclick=()=>post('/api/logs/clear').then(refresh);refresh();setInterval(refresh,2000);
@@ -121,7 +122,8 @@ class Dashboard:
         self.log_lines: list[str] = []
         self.log_lock = threading.RLock()
         self.operation_lock = threading.Lock()
-        self.operation: dict[str, Any] = {"running": False, "name": "Ready.", "success": None}
+        self.operation: dict[str, Any] = {"running": False, "name": "Ready.", "success": None, "latest": "", "started": 0.0, "finished": 0.0}
+        self.integration_state: dict[str, dict[str, Any]] = {}
         self.manager = WebManager(self.log)
 
     def log(self, value: str) -> None:
@@ -132,6 +134,10 @@ class Dashboard:
             for line in text.splitlines():
                 self.log_lines.append(line)
             self.log_lines = self.log_lines[-600:]
+        with self.operation_lock:
+            if self.operation.get("running"):
+                self.operation["latest"] = text.splitlines()[-1]
+                self.operation["updated"] = time.time()
 
     def snapshot(self) -> dict[str, Any]:
         container = self.manager.inspect()
@@ -151,6 +157,7 @@ class Dashboard:
             "port": port or env.get("LLAMA_PORT", ""),
             "docker": "Available" if self.manager.docker("info", quiet=True).returncode == 0 else "Unavailable",
             "gpu": gpu[0].get("name", "GPU available") if gpu else gpu_status,
+            "integrations": dict(self.integration_state),
         }
 
     def models(self) -> list[dict[str, str]]:
@@ -178,31 +185,43 @@ class Dashboard:
 
     def operation_snapshot(self) -> dict[str, Any]:
         with self.operation_lock:
-            return dict(self.operation)
+            snapshot = dict(self.operation)
+        started = float(snapshot.get("started") or 0)
+        if started:
+            snapshot["elapsed"] = max(0.0, (time.time() if snapshot.get("running") else float(snapshot.get("finished") or time.time())) - started)
+        return snapshot
 
     def start_operation(self, name: str, fn: Callable[[], Any]) -> bool:
         with self.operation_lock:
             if self.operation.get("running"):
                 return False
-            self.operation = {"running": True, "name": name, "success": None}
+            self.operation = {"running": True, "name": name, "success": None, "latest": "Starting…", "started": time.time(), "finished": 0.0}
         def worker() -> None:
             self.log(f"--- {name} ---")
             try:
                 result = fn()
-                success = result is not False and (not isinstance(result, int) or result == 0)
+                if isinstance(result, bool):
+                    success = result
+                elif isinstance(result, int):
+                    success = result == 0
+                else:
+                    success = result is not False
                 self.log(f"{name}: {'completed successfully' if success else 'failed'}")
             except Exception as exc:  # Keep the web server alive and show the actual error.
                 success = False
                 self.log(f"{name}: {type(exc).__name__}: {exc}")
             with self.operation_lock:
-                self.operation = {"running": False, "name": name, "success": success}
+                self.operation = {"running": False, "name": name, "success": success, "latest": self.operation.get("latest", ""), "started": self.operation.get("started", 0.0), "finished": time.time()}
         threading.Thread(target=worker, name="llama-web-operation", daemon=True).start()
         return True
 
     def run_integration(self, kind: str, target: str, discovery: str) -> Any:
         if kind == "web-search":
             helper = ROOT / "docker" / ("web-search.ps1" if self.manager.windows else "web-search.sh")
-            args = (["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper), "-Action", "configure", "-Target", target] if self.manager.windows else ["bash", str(helper), "--action", "configure"])
+            # web-search.ps1 matches WSL profiles by the distro name, while
+            # the dashboard displays them as ``wsl:<distro>``.
+            web_target = target.removeprefix("wsl:")
+            args = (["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper), "-Action", "configure", "-Target", web_target] if self.manager.windows else ["bash", str(helper), "--action", "configure"])
         elif kind == "opencode":
             helper = ROOT / "docker" / ("opencode-configure.ps1" if self.manager.windows else "opencode-configure.sh")
             args = (["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper), "-Action", "configure", "-Target", target, "-DiscoveryMode", discovery] if self.manager.windows else ["bash", str(helper), "--action", "configure", "--mode", discovery, "--target", target])
@@ -210,9 +229,21 @@ class Dashboard:
             from rag import RagManager
             rag = RagManager(self.manager)
             if target.startswith("wsl:"):
-                return rag.connect_opencode(target="wsl", distro=target.removeprefix("wsl:"))
-            return rag.connect_opencode(target=target or "wsl")
+                result = rag.connect_opencode(target="wsl", distro=target.removeprefix("wsl:"))
+            else:
+                result = rag.connect_opencode(target=target or "wsl")
+            self.integration_state[kind] = {"ok": bool(result), "message": "Connected successfully." if result else "Could not connect. Check the live activity details."}
+            return result
+        self.log(f"Target: {target or 'current profile'}")
         result = self.manager.run(args, capture=True)
+        self.integration_state[kind] = {
+            "ok": result.returncode == 0,
+            "message": "Configured successfully. Restart OpenCode, then verify its MCP/model command." if result.returncode == 0 else f"Failed with exit code {result.returncode}. See live activity for details.",
+        }
+        if result.returncode == 0:
+            self.log(f"{kind} setup reported success. Restart OpenCode and verify its MCP/model commands.")
+        else:
+            self.log(f"{kind} setup exited with code {result.returncode}.")
         return result.returncode == 0
 
 
