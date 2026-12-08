@@ -106,13 +106,17 @@ class WebManager(Manager):
             assert process.stdout is not None
             for line in process.stdout:
                 lines.append(line)
-                if not quiet:
+                # ``capture=True`` is used by status/probe calls such as
+                # docker inspect. Do not dump those internal JSON responses
+                # into the user's activity log. Long-running operations use
+                # capture=False and remain streamed line by line.
+                if not quiet and not capture:
                     self._sink(line.rstrip())
             process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             process.kill(); process.wait()
             lines.append("Command timed out")
-            if not quiet:
+            if not quiet and not capture:
                 self._sink("Command timed out")
             return subprocess.CompletedProcess(args, 124, "".join(lines), "")
         return subprocess.CompletedProcess(args, process.returncode or 0, "".join(lines), "")
@@ -265,7 +269,9 @@ class Dashboard:
             self.integration_state[kind] = {"ok": bool(result), "message": "Connected successfully." if result else "Could not connect. Check the live activity details."}
             return result
         self.log(f"Target: {target or 'current profile'}")
-        result = self.manager.run(args, capture=True)
+        # Capture is still performed by WebManager internally, but capture=False
+        # marks this as a user operation whose output should be streamed.
+        result = self.manager.run(args, capture=False)
         self.integration_state[kind] = {
             "ok": result.returncode == 0,
             "message": "Configured successfully. Restart OpenCode, then verify its MCP/model command." if result.returncode == 0 else f"Failed with exit code {result.returncode}. See live activity for details.",
