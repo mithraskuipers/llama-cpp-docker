@@ -58,7 +58,11 @@ function Invoke-WslTarget([string]$Action, [string]$Distro) {
     # Keep the WSL command line short. Passing both complete files as base64
     # arguments exceeds Windows' process command-line limit and makes wsl.exe
     # fail before the distro is started. The payload is streamed over stdin.
-    $command = 'printf "%s" "$script64" | base64 -d | bash -s -- ' + $Action + ' "$patcher64"'
+    # ``bash -s`` consumes the first argument after ``--`` as $0. Supply a
+    # dummy script name so the target action is received as $1; otherwise the
+    # target script sees the patcher payload as its action and exits with its
+    # usage code (2).
+    $command = 'printf "%s" "$script64" | base64 -d | bash -s -- web-search-target ' + $Action + ' "$patcher64"'
     $payload = "script64='$script64'`npatcher64='$patcher64'`n$command`n"
     Write-Host "Updating web search in WSL profile '$Distro'..." -ForegroundColor Cyan
     Invoke-WslStream $command $Distro $payload
