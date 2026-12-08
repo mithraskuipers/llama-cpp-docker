@@ -1,0 +1,353 @@
+"""Small browser dashboard for the llama.cpp manager.
+
+This intentionally uses only the Python standard library so a fresh install can
+open the manager in a browser before any optional UI packages are involved.
+The terminal UI and this dashboard share the same Manager methods and .env
+settings; the browser is another presentation of the same workflow.
+"""
+
+from __future__ import annotations
+
+import html
+import io
+import json
+import re
+import socket
+import subprocess
+import threading
+import time
+import webbrowser
+from contextlib import redirect_stderr, redirect_stdout
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import urlparse
+
+from llama_manager import Manager, ROOT
+
+
+PAGE = r'''<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>llama.cpp manager</title>
+<style>
+:root{color-scheme:dark;--bg:#11131a;--panel:#1a1e27;--panel2:#222936;--line:#364052;--text:#edf2f7;--muted:#a9b4c3;--blue:#6ea8fe;--green:#57d38c;--yellow:#f0c674;--red:#f0788f}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(145deg,#11131a,#171b25);color:var(--text);font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}
+header{padding:24px clamp(18px,4vw,56px) 18px;border-bottom:1px solid var(--line);background:#151922cc;position:sticky;top:0;z-index:2;backdrop-filter:blur(12px)}
+h1{font-size:23px;margin:0 0 3px}header p{margin:0;color:var(--muted)}main{max-width:1450px;margin:auto;padding:22px clamp(18px,4vw,56px) 50px}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}.two{grid-template-columns:repeat(2,minmax(0,1fr))}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:17px;box-shadow:0 12px 30px #0002}.card h2{font-size:14px;letter-spacing:.08em;margin:0 0 10px;color:#c9d5e5}.value{font-size:18px;font-weight:650}.muted{color:var(--muted)}.good{color:var(--green)}.warn{color:var(--yellow)}.bad{color:var(--red)}
+section{margin-top:16px}.actions{display:flex;flex-wrap:wrap;gap:9px}button,.button{border:1px solid #53627a;border-radius:8px;background:#2c3545;color:var(--text);padding:10px 14px;font-weight:650;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;min-height:40px}button:hover,.button:hover{background:#3a465b;border-color:#7892bc}button.primary,.button.primary{background:#3d79c9;border-color:#6ea8fe}button.danger{background:#7d3042;border-color:#d6637b}button:disabled{opacity:.5;cursor:wait}
+label{display:block;color:var(--muted);font-size:13px;margin:10px 0 5px}input,select{width:100%;background:#10141b;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:10px;font:inherit}form{max-width:600px}.row{display:flex;gap:9px;align-items:end}.row>*{flex:1}.row button{flex:0 0 auto}.links{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.links a{color:var(--blue)}#log{height:250px;overflow:auto;background:#0a0d12;border:1px solid var(--line);border-radius:8px;padding:12px;white-space:pre-wrap;font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:#d7e0eb}.op{padding:10px 12px;border-radius:8px;background:#202938;margin-bottom:12px;color:var(--muted)}.op.running{color:var(--yellow)}.op.done{color:var(--green)}.op.failed{color:var(--red)}.small{font-size:13px}.split{display:flex;justify-content:space-between;gap:12px;align-items:center}.hidden{display:none}@media(max-width:1050px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:650px){.grid,.two{grid-template-columns:1fr}.row{display:block}.row button{width:100%;margin-top:8px}.split{display:block}.split button{margin-top:8px;width:100%}}
+</style></head>
+<body><header><h1>llama.cpp manager</h1><p>Local AI setup, service controls, models, integrations, and logs in one browser dashboard.</p></header>
+<main><div id="operation" class="op">Ready.</div>
+<section class="grid" id="status"></section>
+<section class="grid two">
+<article class="card"><h2>SERVICE</h2><div class="actions"><button class="primary" data-action="start">Start service</button><button data-action="stop">Stop service</button><button data-action="restart">Restart service</button></div><div class="links" id="service-links"></div></article>
+<article class="card"><h2>MODEL</h2><p class="muted small">Enter a Hugging Face repository or select the configured model. Download progress appears in the live log.</p><form id="model-form"><label for="model">Model repository</label><div class="row"><input id="model" placeholder="owner/repository:quantization"><button class="primary" type="submit">Download &amp; start</button></div></form></article>
+</section>
+<section class="grid two">
+<article class="card"><h2>SERVER IMAGE</h2><form id="image-form"><div class="row"><div><label for="profile">Backend</label><select id="profile"><option value="cpu">CPU</option><option value="cuda">CUDA GPU</option></select></div><div><label for="mode">Image</label><select id="mode"><option value="prebuilt">Official prebuilt</option><option value="source">Build from source</option></select></div></div><div class="actions" style="margin-top:12px"><button class="primary" type="submit">Install server image</button></div></form><p class="muted small">CUDA checks the Windows driver and Docker GPU pass-through before building.</p></article>
+<article class="card"><h2>SETTINGS</h2><form id="settings-form"><label for="context">Context window</label><div class="row"><input id="context" type="number" min="512" max="1048576" step="512" value="8192"><button type="submit">Save context</button></div></form><div class="actions" style="margin-top:14px"><button data-action="uninstall">Remove server image</button></div></article>
+</section>
+<section class="card"><div class="split"><h2>MODEL FILES</h2><button id="clear-cache">Remove downloaded cache</button></div><div id="model-files" class="muted small">Loading model files…</div><p class="muted small">Manual files are kept. The cache action only removes tool-downloaded files and requires the service to be stopped.</p></section>
+<section class="card"><h2>OPENCODE INTEGRATIONS</h2><div class="grid two"><div><label for="target">OpenCode target</label><input id="target" placeholder="wsl:kali-linux" value="wsl:kali-linux"></div><div><label for="discovery">Model discovery</label><select id="discovery"><option value="current">Current model</option><option value="router">All cached models (router)</option></select></div></div><div class="actions" style="margin-top:12px"><button data-integration="opencode">Connect llama.cpp models</button><button data-integration="web-search">Install web search</button><button data-integration="rag">Connect local RAG</button></div></section>
+<section class="card"><div class="split"><div><h2 style="margin-bottom:3px">FULL RESET</h2><div class="muted small">Remove containers, images, settings, downloads, and integrations.</div></div><button class="danger" id="reset">Review full reset</button></div><label class="small"><input id="remove-models" type="checkbox" style="width:auto;margin-right:6px"> Also delete manual and downloaded models</label></section>
+<section class="card"><div class="split"><h2>LIVE ACTIVITY</h2><button id="clear-log">Clear log</button></div><pre id="log">Waiting for activity…</pre></section>
+</main><script>
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)]; let busy=false;
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+async function get(path){let r=await fetch(path);return r.json()}
+async function post(path,data){let r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data||{})});return r.json()}
+function status(s){let cls=s.service_state==='RUNNING'?'good':(s.service_state==='FAILED'?'bad':'warn');$('#status').innerHTML=`<article class="card"><h2>SERVICE</h2><div class="value ${cls}">${esc(s.service_state)}</div><div class="muted small">${esc(s.service_detail)}</div></article><article class="card"><h2>BACKEND</h2><div class="value">${esc(s.backend)}</div><div class="muted small">${esc(s.image||'No image selected')}</div></article><article class="card"><h2>MODEL</h2><div class="value">${esc(s.model||'Not selected')}</div><div class="muted small">${esc(s.port?'Host port '+s.port:'Choose a model to start')}</div></article><article class="card"><h2>DOCKER / GPU</h2><div class="value">${esc(s.docker)}</div><div class="muted small">${esc(s.gpu)}</div></article>`;let links=[];if(s.port){links.push(`<a href="http://localhost:${s.port}/" target="_blank">Open llama.cpp chat</a>`,`<a href="http://localhost:${s.port}/v1/models" target="_blank">Model API</a>`)}$('#service-links').innerHTML=links.join(' · ')||'<span class="muted small">Start the service to see its browser links.</span>'}
+function operation(o){busy=!!o.running;let e=$('#operation');e.className='op '+(o.running?'running':o.success===true?'done':o.success===false?'failed':'');e.textContent=o.running?`Working: ${o.name}…`:o.name||'Ready.';$$('button').forEach(b=>b.disabled=busy)}
+function models(items){$('#model-files').innerHTML=items.length?items.map(m=>`<div class="split" style="padding:7px 0;border-bottom:1px solid #293241"><span>${esc(m.name)} <span class="muted">(${esc(m.category)})</span></span><span class="muted">${esc(m.size)}</span></div>`).join(''):'No model files found yet.'}
+async function refresh(){try{let [s,o,l,m]=await Promise.all([get('/api/status'),get('/api/operation'),get('/api/logs'),get('/api/models')]);status(s);operation(o);models(m.items||[]);$('#log').textContent=l.lines||'Waiting for activity…';$('#log').scrollTop=$('#log').scrollHeight}catch(e){$('#operation').textContent='Dashboard connection lost. Refresh the page.'}}
+async function action(name,data){if(busy)return;let r=await post('/api/action',Object.assign({action:name},data||{}));if(r.error)alert(r.error);refresh()}
+$$('[data-action]').forEach(b=>b.onclick=()=>action(b.dataset.action));
+$('#model-form').onsubmit=e=>{e.preventDefault();let model=$('#model').value.trim();if(!model)return alert('Enter a model repository first.');action('model',{model})};
+$('#image-form').onsubmit=e=>{e.preventDefault();action('install',{profile:$('#profile').value,mode:$('#mode').value})};
+$('#settings-form').onsubmit=e=>{e.preventDefault();action('context',{context:$('#context').value})};
+$('#clear-cache').onclick=()=>{if(confirm('Remove downloaded model files? Manual models are kept.'))action('clear-cache')};
+$$('[data-integration]').forEach(b=>b.onclick=()=>action(b.dataset.integration,{target:$('#target').value.trim(),discovery:$('#discovery').value}));
+$('#reset').onclick=()=>{if(confirm('This removes project resources. Continue?'))action('reset',{remove_models:$('#remove-models').checked})};$('#clear-log').onclick=()=>post('/api/logs/clear').then(refresh);refresh();setInterval(refresh,2000);
+</script></body></html>'''
+
+
+class WebManager(Manager):
+    """Manager variant that turns command output into dashboard log lines."""
+
+    def __init__(self, sink: Callable[[str], None]) -> None:
+        super().__init__()
+        self._sink = sink
+
+    def say(self, value: str = "", color: str | None = None) -> None:
+        self._sink(value)
+
+    def run(self, args: list[str], *, capture: bool = False, quiet: bool = False, timeout: int | None = None):  # type: ignore[override]
+        try:
+            process = subprocess.Popen(
+                args,
+                cwd=ROOT,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                bufsize=1,
+            )
+        except FileNotFoundError:
+            return subprocess.CompletedProcess(args, 127, "Command not found: " + args[0], "")
+        lines: list[str] = []
+        try:
+            assert process.stdout is not None
+            for line in process.stdout:
+                lines.append(line)
+                if not quiet:
+                    self._sink(line.rstrip())
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill(); process.wait()
+            lines.append("Command timed out")
+            if not quiet:
+                self._sink("Command timed out")
+            return subprocess.CompletedProcess(args, 124, "".join(lines), "")
+        return subprocess.CompletedProcess(args, process.returncode or 0, "".join(lines), "")
+
+
+class Dashboard:
+    def __init__(self, network: bool) -> None:
+        self.network = network
+        self.log_lines: list[str] = []
+        self.log_lock = threading.RLock()
+        self.operation_lock = threading.Lock()
+        self.operation: dict[str, Any] = {"running": False, "name": "Ready.", "success": None}
+        self.manager = WebManager(self.log)
+
+    def log(self, value: str) -> None:
+        text = str(value).rstrip()
+        if not text:
+            return
+        with self.log_lock:
+            for line in text.splitlines():
+                self.log_lines.append(line)
+            self.log_lines = self.log_lines[-600:]
+
+    def snapshot(self) -> dict[str, Any]:
+        container = self.manager.inspect()
+        state = (container or {}).get("State", {})
+        status, _ = self.manager.container_status(state) if container else ("NOT INSTALLED", "gray")
+        port = self.manager.container_port(container) if container else ""
+        profile, mode = self.manager.selected_backend(container)
+        images = self.manager.installed_images()
+        env = self.manager.env()
+        gpu, gpu_status = self.manager.nvidia(check_docker=False)
+        return {
+            "service_state": "RUNNING" if state.get("Running") else ("FAILED" if status == "FAILED" else status),
+            "service_detail": f"{status} · port {port}" if port else "Start the service from this dashboard.",
+            "backend": f"{profile.upper()} · {mode}",
+            "image": ((container or {}).get("Config") or {}).get("Image", "") or (images[0] if images else ""),
+            "model": env.get("LLAMA_MODEL", ""),
+            "port": port or env.get("LLAMA_PORT", ""),
+            "docker": "Available" if self.manager.docker("info", quiet=True).returncode == 0 else "Unavailable",
+            "gpu": gpu[0].get("name", "GPU available") if gpu else gpu_status,
+        }
+
+    def models(self) -> list[dict[str, str]]:
+        entries: list[dict[str, str]] = []
+        roots = ((ROOT / "models" / "manual", "Manual"), (ROOT / "models" / "downloaded", "Downloaded"), (ROOT / "cache", "Legacy cache"))
+        seen: set[str] = set()
+        for root, category in roots:
+            if not root.is_dir():
+                continue
+            try:
+                candidates = [p for p in root.rglob("*") if p.is_file() and (p.suffix.lower() == ".gguf" or p.name.endswith(".safetensors"))]
+            except OSError:
+                candidates = []
+            for path in candidates:
+                try:
+                    key = str(path.resolve())
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    size = path.stat().st_size
+                except OSError:
+                    continue
+                entries.append({"name": str(path.relative_to(root)), "category": category, "size": self.manager.format_size(size)})
+        return sorted(entries, key=lambda item: (item["category"], item["name"].lower()))[:200]
+
+    def operation_snapshot(self) -> dict[str, Any]:
+        with self.operation_lock:
+            return dict(self.operation)
+
+    def start_operation(self, name: str, fn: Callable[[], Any]) -> bool:
+        with self.operation_lock:
+            if self.operation.get("running"):
+                return False
+            self.operation = {"running": True, "name": name, "success": None}
+        def worker() -> None:
+            self.log(f"--- {name} ---")
+            try:
+                result = fn()
+                success = result is not False and (not isinstance(result, int) or result == 0)
+                self.log(f"{name}: {'completed successfully' if success else 'failed'}")
+            except Exception as exc:  # Keep the web server alive and show the actual error.
+                success = False
+                self.log(f"{name}: {type(exc).__name__}: {exc}")
+            with self.operation_lock:
+                self.operation = {"running": False, "name": name, "success": success}
+        threading.Thread(target=worker, name="llama-web-operation", daemon=True).start()
+        return True
+
+    def run_integration(self, kind: str, target: str, discovery: str) -> Any:
+        if kind == "web-search":
+            helper = ROOT / "docker" / ("web-search.ps1" if self.manager.windows else "web-search.sh")
+            args = (["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper), "-Action", "configure", "-Target", target] if self.manager.windows else ["bash", str(helper), "--action", "configure"])
+        elif kind == "opencode":
+            helper = ROOT / "docker" / ("opencode-configure.ps1" if self.manager.windows else "opencode-configure.sh")
+            args = (["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper), "-Action", "configure", "-Target", target, "-DiscoveryMode", discovery] if self.manager.windows else ["bash", str(helper), "--action", "configure", "--mode", discovery, "--target", target])
+        else:
+            from rag import RagManager
+            rag = RagManager(self.manager)
+            if target.startswith("wsl:"):
+                return rag.connect_opencode(target="wsl", distro=target.removeprefix("wsl:"))
+            return rag.connect_opencode(target=target or "wsl")
+        result = self.manager.run(args, capture=True)
+        return result.returncode == 0
+
+
+class Handler(BaseHTTPRequestHandler):
+    dashboard: Dashboard
+
+    def log_message(self, _format: str, *_args: Any) -> None:
+        return
+
+    def send_json(self, payload: Any, code: int = 200) -> None:
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers(); self.wfile.write(raw)
+
+    def body(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0"))
+        try:
+            value = json.loads(self.rfile.read(length) or b"{}")
+            return value if isinstance(value, dict) else {}
+        except (ValueError, UnicodeDecodeError):
+            return {}
+
+    def do_GET(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path
+        if path == "/":
+            raw = PAGE.encode("utf-8")
+            self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw); return
+        if path == "/api/status": self.send_json(self.dashboard.snapshot()); return
+        if path == "/api/operation": self.send_json(self.dashboard.operation_snapshot()); return
+        if path == "/api/models": self.send_json({"items": self.dashboard.models()}); return
+        if path == "/api/logs":
+            with self.dashboard.log_lock: lines = "\n".join(self.dashboard.log_lines)
+            self.send_json({"lines": lines}); return
+        self.send_json({"error": "Not found"}, 404)
+
+    def do_POST(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path
+        if path == "/api/logs/clear":
+            with self.dashboard.log_lock: self.dashboard.log_lines.clear()
+            self.send_json({"ok": True}); return
+        if path != "/api/action": self.send_json({"error": "Not found"}, 404); return
+        data = self.body(); action = str(data.get("action", "")).strip()
+        manager = self.dashboard.manager
+        def start(name: str, fn: Callable[[], Any]) -> None:
+            if not self.dashboard.start_operation(name, fn): self.send_json({"error": "Another operation is already running."}, 409)
+            else: self.send_json({"ok": True})
+        if action in ("start", "restart"):
+            if not manager.env().get("LLAMA_MODEL") and manager.env().get("LLAMA_ROUTER_MODE", "false").lower() not in ("true", "1", "yes", "on"):
+                self.send_json({"error": "Choose a model first. Enter it in the Model card, then choose Download & start."}, 400); return
+            start("Starting service" if action == "start" else "Restarting service", lambda: manager.start_service(restart=action == "restart", force=action == "restart")); return
+        if action == "stop": start("Stopping service", manager.stop_service); return
+        if action == "install": start("Installing server image", lambda: manager.install(str(data.get("profile", "cpu")), str(data.get("mode", "prebuilt")))); return
+        if action == "uninstall": start("Removing server image", lambda: manager.uninstall(confirmed=True)); return
+        if action == "model":
+            model = str(data.get("model", "")).strip()
+            if not re.fullmatch(r"[^/\s]+/[^/\s]+(?::[^/\s]+)?", model): self.send_json({"error": "Use owner/repository or owner/repository:quantization."}, 400); return
+            def choose_model() -> Any:
+                manager.set_env({"LLAMA_MODEL": model, "LLAMA_ROUTER_MODE": "false", "LLAMA_ARG_HF_FILE": ""})
+                return manager.start_service(force=True)
+            start(f"Downloading and starting {model}", choose_model); return
+        if action == "context":
+            value = str(data.get("context", ""))
+            if not value.isdigit() or not 512 <= int(value) <= 1048576: self.send_json({"error": "Context must be between 512 and 1,048,576."}, 400); return
+            start("Saving context window", lambda: manager.set_env({"LLAMA_CTX": value}) or True); return
+        if action == "clear-cache":
+            if (manager.inspect() or {}).get("State", {}).get("Running"):
+                self.send_json({"error": "Stop the service before removing downloaded model files."}, 400); return
+            start("Removing downloaded model cache", manager.clear_downloaded_models); return
+        if action in ("opencode", "web-search", "rag"):
+            start(f"Configuring {action}", lambda: self.dashboard.run_integration(action, str(data.get("target", "")), str(data.get("discovery", "current")))); return
+        if action == "reset":
+            remove_models = bool(data.get("remove_models"))
+            def reset() -> int:
+                from delete_all import Cleanup
+                return Cleanup(output=manager.say).run(confirmed=True, remove_models=remove_models)
+            start("Running full reset", reset); return
+        self.send_json({"error": "Unknown action"}, 400)
+
+
+def _free_port(preferred: int, bind: str) -> int:
+    for port in range(preferred, preferred + 100):
+        try:
+            with socket.socket() as sock:
+                sock.bind((bind, port)); return port
+        except OSError:
+            continue
+    raise OSError("Could not find a free web dashboard port")
+
+
+def run(manager: Manager, *, network: bool = False) -> int:
+    dashboard = Dashboard(network)
+    bind = "0.0.0.0" if network else "127.0.0.1"
+    container = manager.inspect()
+    if (container or {}).get("State", {}).get("Running"):
+        bindings = (((container.get("HostConfig") or {}).get("PortBindings") or {}).get("8080/tcp") or [])
+        current_bind = str(bindings[0].get("HostIp", "")) if bindings else ""
+        if current_bind and current_bind != bind:
+            manager.say("Updating the llama.cpp service binding for the selected browser mode...", "cyan")
+            profile, mode = manager.selected_backend(container)
+            if not manager.start_compose(profile, mode, build=False):
+                manager.say("The browser manager will still open, but the existing llama.cpp binding could not be changed.", "yellow")
+    try:
+        preferred = int(manager.env().get("LLAMA_MANAGER_PORT", "8765"))
+    except ValueError:
+        preferred = 8765
+    port = _free_port(preferred, bind)
+    server = ThreadingHTTPServer((bind, port), Handler)
+    Handler.dashboard = dashboard
+    url = f"http://localhost:{port}/"
+    manager.say(f"Browser manager ready at {url}", "green")
+    if network:
+        manager.say(f"LAN manager address: http://{_lan_address()}:{port}/", "green")
+        manager.say("Allow the dashboard port through Windows Firewall if another device cannot connect.", "yellow")
+    manager.set_env({"LLAMA_MANAGER_PORT": str(port)})
+    try:
+        webbrowser.open(url)
+    except OSError:
+        pass
+    manager.say("The dashboard stays available until you stop this launcher with Ctrl+C.", "cyan")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        manager.say("Browser manager stopped.", "gray")
+    finally:
+        server.server_close()
+    return 0
+
+
+def _lan_address() -> str:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("8.8.8.8", 80)); value = sock.getsockname()[0]
+            if value and not value.startswith("127."): return value
+    except OSError:
+        pass
+    return socket.gethostbyname(socket.gethostname())
