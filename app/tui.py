@@ -172,10 +172,10 @@ class ManagerTui(App[int]):
     }
     .status-card {
         height: auto;
-        min-height: 5;
+        min-height: 4;
         border: round #45475a;
         background: #181825;
-        padding: 1 2;
+        padding: 0 1;
     }
     .card-label {
         color: #a6adc8;
@@ -199,7 +199,7 @@ class ManagerTui(App[int]):
         height: auto;
         border: round #45475a;
         background: #181825;
-        padding: 1 2 1 2;
+        padding: 0 2 1 2;
         margin-bottom: 2;
     }
     .section-title {
@@ -212,7 +212,7 @@ class ManagerTui(App[int]):
     }
     .action-description {
         height: auto;
-        padding: 1 2 1 2;
+        padding: 0 2 1 2;
         color: #a6adc8;
     }
     Button {
@@ -314,7 +314,7 @@ class ManagerTui(App[int]):
     .quick-title { height: 2; color: #cdd6f4; text-style: bold; }
     .quick-note { height: auto; color: #a6adc8; padding: 0 0 1 0; }
     .quick-state { height: auto; color: #a6adc8; padding-top: 1; }
-    #integration-actions { grid-size: 3; grid-gutter: 1 1; height: auto; }
+    #integration-actions { grid-size: 3; grid-rows: 4; grid-gutter: 1 1; height: auto; }
     #integration-actions Button { width: 1fr; margin: 0 0 1 0; }
     .home-actions { height: auto; }
     .home-actions Button { width: 1fr; height: 3; margin: 0 1 1 0; padding: 0 2; }
@@ -328,7 +328,7 @@ class ManagerTui(App[int]):
     .dashboard-settings-card { width: 1fr; height: auto; border: round #45475a; background: #181825; padding: 1 2; margin: 0 1 1 0; }
     .dashboard-settings-title { height: 2; color: #ffffff; text-style: bold; }
     .dashboard-settings-note { height: auto; color: #a6adc8; padding: 0 0 1 0; }
-    .dashboard-settings-actions { grid-size: 2; grid-gutter: 1 1; height: auto; }
+    .dashboard-settings-actions { grid-size: 2; grid-rows: 4; grid-gutter: 1 1; height: auto; }
     .dashboard-settings-actions Button { width: 1fr; height: 3; padding: 0 2; margin: 0 0 1 0; }
     #hf-token-state { height: 1; padding: 0; color: #d29922; }
     #settings-danger { height: auto; border: round #f38ba8; background: #30202a; padding: 2 2; margin: 1 1 2 0; }
@@ -492,7 +492,7 @@ class ManagerTui(App[int]):
                             yield Static("Checking NVIDIA hardware...", id="gpu-value", classes="card-value")
                     with Vertical(classes="action-group"):
                         yield Static("GETTING STARTED", classes="section-title")
-                        yield Static("Recommended flow: install the server image, choose a model, then start the service. A model downloads automatically when needed.", classes="action-description")
+                        yield Static("Install the image → choose a model → start the service. Downloads run automatically when needed.", classes="action-description")
                         with Grid(id="overview-actions"):
                             yield Button("Start service", id="start", variant="primary")
                             yield Button("Stop service", id="stop")
@@ -512,9 +512,9 @@ class ManagerTui(App[int]):
                             yield Static("OPENCODE INTEGRATIONS", classes="quick-title")
                             yield Static("Connect the local model, web search, and private notes.", classes="quick-note")
                             with Grid(id="integration-actions"):
-                                yield Button("Model connection", id="opencode")
+                                yield Button("OpenCode", id="opencode")
                                 yield Button("Web search", id="websearch")
-                                yield Button("Local knowledge (RAG)", id="rag")
+                                yield Button("Local RAG", id="rag")
                     with Vertical(id="maintenance-actions"):
                         with Horizontal(id="settings-primary"):
                             with Vertical(classes="dashboard-settings-card"):
@@ -2114,7 +2114,7 @@ class RagScreen(Screen[None]):
     .rag-actions { height: auto; }
     .rag-actions Button { width: auto; min-width: 13; margin: 0 1 0 0; }
     #rag-log { height: 1fr; min-height: 8; border: round #2b3445; background: #0d1016; margin: 1 0; }
-    #rag-actions { grid-size: 3; grid-gutter: 0 1; height: auto; margin: 0 0 1 0; }
+    #rag-actions { grid-size: 3; grid-rows: 4; grid-gutter: 0 1; height: auto; margin: 0 0 1 0; }
     #rag-actions Button { width: 1fr; height: 2; margin: 0 1 0 0; padding: 0 2; }
     .rag-actions Button { height: 2; padding: 0 2; margin: 0 1 1 0; }
     #rag-backups { width: 1fr; margin-bottom: 1; }
@@ -2522,7 +2522,7 @@ class ModelDownloadsScreen(Screen[None]):
     #job-page-nav { height: 2; }
     #job-page-nav Button { height: 2; min-width: 12; padding: 0 2; margin: 0 1 0 0; }
     #job-page-state { width: 1fr; text-align: center; }
-    #download-actions-grid, #download-cleanup-grid { grid-size: 2; grid-gutter: 0 1; height: auto; }
+    #download-actions-grid, #download-cleanup-grid { grid-size: 2; grid-rows: 4; grid-gutter: 0 1; height: auto; }
     #download-actions-grid Button, #download-cleanup-grid Button { width: 1fr; height: 2; padding: 0 2; margin: 0 1 1 0; }
     #download-tabs { height: 1fr; }
     #download-tabs > TabPane { padding: 0; }
