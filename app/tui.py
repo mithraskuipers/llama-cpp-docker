@@ -148,34 +148,34 @@ class ManagerTui(App[int]):
     #page {
         width: 100%;
         height: 1fr;
-        padding: 2 3;
+        padding: 1 2;
         min-width: 0;
         overflow-x: hidden;
         overflow-y: auto;
     }
     #welcome {
         height: auto;
-        padding: 0 1 2 1;
+        padding: 0 1 0 1;
         color: #a6adc8;
     }
     #welcome-title {
         color: #f5e0ff;
         text-style: bold;
-        height: 2;
+        height: 1;
         content-align: left middle;
     }
     #status-grid {
         grid-size: 4;
         grid-gutter: 2 2;
         height: auto;
-        margin: 0 0 3 0;
+        margin: 0;
     }
     .status-card {
         height: auto;
-        min-height: 7;
+        min-height: 5;
         border: round #45475a;
         background: #181825;
-        padding: 2 2;
+        padding: 1 2;
     }
     .card-label {
         color: #a6adc8;
@@ -186,8 +186,9 @@ class ManagerTui(App[int]):
         color: #cdd6f4;
         text-style: bold;
         padding-top: 1;
+        height: 1;
     }
-    .chat-url { height: auto; color: #72a7ff; padding-top: 1; }
+    .chat-url { height: 1; color: #89b4fa; padding-top: 0; }
     #section-grid {
         grid-size: 2;
         grid-rows: auto;
@@ -198,11 +199,11 @@ class ManagerTui(App[int]):
         height: auto;
         border: round #45475a;
         background: #181825;
-        padding: 2 2 2 2;
-        margin-bottom: 3;
+        padding: 1 2 1 2;
+        margin-bottom: 2;
     }
     .section-title {
-        height: 3;
+        height: 2;
         padding: 0 2;
         background: #313244;
         color: #f5e0ff;
@@ -211,7 +212,7 @@ class ManagerTui(App[int]):
     }
     .action-description {
         height: auto;
-        padding: 1 2 2 2;
+        padding: 1 2 1 2;
         color: #a6adc8;
     }
     Button {
@@ -224,6 +225,7 @@ class ManagerTui(App[int]):
         background: #313244;
         color: #cdd6f4;
         content-align: center middle;
+        text-style: bold;
     }
     Button:hover {
         background: #45475a;
@@ -236,12 +238,13 @@ class ManagerTui(App[int]):
     }
     Button:disabled {
         background: #1b202b;
-        color: #6e7681;
-        text-style: none;
+        color: #a6adc8;
+        text-opacity: 1;
+        text-style: bold;
     }
     Button.-primary {
         background: #89b4fa;
-        color: #ffffff;
+        color: #1e1e2e;
     }
     Button.-primary:hover, Button.-primary:focus {
         background: #b4befe;
@@ -249,7 +252,7 @@ class ManagerTui(App[int]):
     }
     Button.-error {
         background: #f38ba8;
-        color: #ffffff;
+        color: #1e1e2e;
     }
     Button.-error:hover, Button.-error:focus {
         background: #eba0ac;
@@ -303,9 +306,16 @@ class ManagerTui(App[int]):
     #home-tabs > Tabs { height: 3; background: #181825; border: round #45475a; }
     #home-tabs Tab { height: 3; padding: 0 3; color: #a6adc8; }
     #home-tabs Tab.-active { color: #1e1e2e; background: #cba6f7; text-style: bold; }
-    #home-tabs > TabPane { padding: 2 1 0 1; min-width: 0; overflow-x: hidden; overflow-y: auto; }
-    #overview-actions { grid-size: 2; grid-gutter: 2 2; height: auto; margin-top: 1; }
-    #overview-actions Button { width: 1fr; height: 3; padding: 0 2; }
+    #home-tabs > TabPane { padding: 1 1 0 1; min-width: 0; overflow-x: hidden; overflow-y: auto; }
+    #overview-actions { grid-size: 2; grid-rows: 4; grid-gutter: 2 2; height: auto; margin-top: 1; }
+    #overview-actions Button { width: 1fr; height: 4; padding: 0 2; }
+    #overview-secondary-grid { grid-size: 2; grid-gutter: 1 1; height: auto; margin-bottom: 1; }
+    .quick-card { height: auto; border: round #45475a; background: #181825; padding: 1 2; }
+    .quick-title { height: 2; color: #cdd6f4; text-style: bold; }
+    .quick-note { height: auto; color: #a6adc8; padding: 0 0 1 0; }
+    .quick-state { height: auto; color: #a6adc8; padding-top: 1; }
+    #integration-actions { grid-size: 3; grid-gutter: 1 1; height: auto; }
+    #integration-actions Button { width: 1fr; margin: 0 0 1 0; }
     .home-actions { height: auto; }
     .home-actions Button { width: 1fr; height: 3; margin: 0 1 1 0; padding: 0 2; }
     #models-actions { height: auto; margin: 0 1; }
@@ -315,10 +325,10 @@ class ManagerTui(App[int]):
     #maintenance-actions { height: auto; }
     #maintenance-actions { width: 100%; padding: 0 1; }
     #settings-primary { height: auto; }
-    .dashboard-settings-card { width: 1fr; height: auto; border: round #45475a; background: #181825; padding: 2 2; margin: 0 1 2 0; }
+    .dashboard-settings-card { width: 1fr; height: auto; border: round #45475a; background: #181825; padding: 1 2; margin: 0 1 1 0; }
     .dashboard-settings-title { height: 2; color: #ffffff; text-style: bold; }
-    .dashboard-settings-note { height: auto; color: #a6adc8; padding: 1 0 2 0; }
-    .dashboard-settings-actions { height: auto; }
+    .dashboard-settings-note { height: auto; color: #a6adc8; padding: 0 0 1 0; }
+    .dashboard-settings-actions { grid-size: 2; grid-gutter: 1 1; height: auto; }
     .dashboard-settings-actions Button { width: 1fr; height: 3; padding: 0 2; margin: 0 0 1 0; }
     #hf-token-state { height: 1; padding: 0; color: #d29922; }
     #settings-danger { height: auto; border: round #f38ba8; background: #30202a; padding: 2 2; margin: 1 1 2 0; }
@@ -463,14 +473,14 @@ class ManagerTui(App[int]):
         with Vertical(id="page"):
             with Vertical(id="welcome"):
                 yield Static("Local AI manager", id="welcome-title")
-                yield Static("Use the tabs to manage your server, models, integrations, and preferences.")
+                yield Static("Start on Home: the complete setup flow and everyday controls are visible together. Tabs open focused detail views.")
             with TabbedContent(initial="overview-tab", id="home-tabs"):
                 with TabPane("Overview", id="overview-tab"):
                     with Grid(id="status-grid"):
                         with Vertical(classes="status-card"):
                             yield Static("SERVICE", classes="card-label")
                             yield Static("Checking status...", id="service-value", classes="card-value")
-                            yield Static("Chat interface: http://localhost:8080/", id="chat-url", classes="chat-url")
+                            yield Static("Web UI: http://localhost:8080/", id="chat-url", classes="chat-url")
                         with Vertical(classes="status-card"):
                             yield Static("BACKEND", classes="card-label")
                             yield Static("Checking installation...", id="backend-value", classes="card-value")
@@ -482,31 +492,29 @@ class ManagerTui(App[int]):
                             yield Static("Checking NVIDIA hardware...", id="gpu-value", classes="card-value")
                     with Vertical(classes="action-group"):
                         yield Static("GETTING STARTED", classes="section-title")
-                        yield Static("1. Settings → Install server image.  2. Models → Choose model & start. The model downloads if needed, then the service starts.", classes="action-description")
+                        yield Static("Recommended flow: install the server image, choose a model, then start the service. A model downloads automatically when needed.", classes="action-description")
                         with Grid(id="overview-actions"):
                             yield Button("Start service", id="start", variant="primary")
                             yield Button("Stop service", id="stop")
                             yield Button("Restart service", id="restart")
                             yield Button("Connection details", id="details")
-                with TabPane("Models", id="models-tab"):
-                    with Vertical(classes="action-group"):
-                        yield Static("MODEL LIBRARY", classes="section-title")
-                        yield Static("Choose, download, and manage models.", classes="action-description")
-                        with Vertical(id="models-actions"):
-                            yield Button("Choose model & start", id="models", variant="primary")
-                            with Horizontal(id="models-secondary-actions"):
-                                yield Button("Browse model files", id="cache")
-                                yield Button("Downloads", id="downloads")
-                        yield Static("No model downloads running", id="download-summary", classes="action-description")
-                with TabPane("OpenCode", id="opencode-tab"):
-                    with Vertical(classes="action-group"):
-                        yield Static("OPEN CODE INTEGRATIONS", classes="section-title")
-                        yield Static("Connect your model, web search, and local notes to an OpenCode profile.", classes="action-description")
-                        with Horizontal(classes="home-actions"):
-                            yield Button("Model connection", id="opencode")
-                            yield Button("Web search", id="websearch")
-                            yield Button("Local knowledge", id="rag")
-                with TabPane("Settings", id="settings-tab"):
+                    with Grid(id="overview-secondary-grid"):
+                        with Vertical(classes="quick-card"):
+                            yield Static("MODELS", classes="quick-title")
+                            yield Static("Choose a model, browse local files, or watch downloads.", classes="quick-note")
+                            with Vertical(id="models-actions"):
+                                yield Button("Choose model & start", id="models", variant="primary")
+                                with Horizontal(id="models-secondary-actions"):
+                                    yield Button("Browse model files", id="cache")
+                                    yield Button("Downloads", id="downloads")
+                            yield Static("No model downloads running", id="download-summary", classes="quick-state")
+                        with Vertical(classes="quick-card"):
+                            yield Static("OPENCODE INTEGRATIONS", classes="quick-title")
+                            yield Static("Connect the local model, web search, and private notes.", classes="quick-note")
+                            with Grid(id="integration-actions"):
+                                yield Button("Model connection", id="opencode")
+                                yield Button("Web search", id="websearch")
+                                yield Button("Local knowledge (RAG)", id="rag")
                     with Vertical(id="maintenance-actions"):
                         with Horizontal(id="settings-primary"):
                             with Vertical(classes="dashboard-settings-card"):
@@ -526,7 +534,19 @@ class ManagerTui(App[int]):
                             with Vertical(id="settings-danger-copy"):
                                 yield Static("FULL RESET", id="settings-danger-title")
                                 yield Static("Remove app settings, generated data, containers, and images.", id="settings-danger-note")
-                            yield Button("Review reset…", id="deleteall", variant="error")
+                            yield Button("Review full reset", id="deleteall", variant="error")
+                with TabPane("Models", id="models-tab"):
+                    with Vertical(classes="action-group"):
+                        yield Static("MODEL LIBRARY", classes="section-title")
+                        yield Static("The primary model actions are always available on Home. Use this section for model status and the detailed library screens.", classes="action-description")
+                with TabPane("OpenCode", id="opencode-tab"):
+                    with Vertical(classes="action-group"):
+                        yield Static("OPEN CODE INTEGRATIONS", classes="section-title")
+                        yield Static("Model connection, Web Search, and Local Knowledge are available from the Home control center so the setup flow stays visible.", classes="action-description")
+                with TabPane("Settings", id="settings-tab"):
+                    with Vertical(classes="action-group"):
+                        yield Static("SETTINGS & MAINTENANCE", classes="section-title")
+                        yield Static("Installation, preferences, and full reset are available on Home. This tab is reserved for detailed settings screens opened from those controls.", classes="action-description")
             yield Static("Ctrl + ← / → switch sections · Tab moves between controls · Enter selects · R refreshes · Q quits", id="footer-note")
         yield Footer()
 
@@ -545,10 +565,14 @@ class ManagerTui(App[int]):
     def _apply_layout(self, width: int) -> None:
         status_columns = 1 if width < 60 else 2 if width < 128 else 4
         self._dashboard_query_one("#status-grid", Grid).styles.grid_size_columns = status_columns
-        compact = width < 88
-        self._dashboard_query_one("#overview-actions", Grid).styles.grid_size_columns = 1 if compact else 2
+        compact = width < 110
+        self._dashboard_query_one("#overview-actions", Grid).styles.grid_size_columns = 1 if width < 88 else 2 if width < 128 else 4
+        self._dashboard_query_one("#overview-secondary-grid", Grid).styles.grid_size_columns = 1 if width < 100 else 2
+        self._dashboard_query_one("#integration-actions", Grid).styles.grid_size_columns = 1 if width < 100 else 2 if width < 128 else 3
+        for actions in self._dashboard_query_one("#maintenance-actions", Vertical).query(".dashboard-settings-actions"):
+            actions.styles.grid_size_columns = 1 if compact else 2
         self._dashboard_query_one("#models-secondary-actions", Horizontal).styles.layout = "vertical" if compact else "horizontal"
-        for selector in (".home-actions", "#settings-danger", "#settings-primary"):
+        for selector in ("#settings-danger", "#settings-primary"):
             self._dashboard_query_one(selector, Horizontal).styles.layout = "vertical" if compact else "horizontal"
         # If the terminal is shorter than the header/footer, keep dashboard
         # content scrollable so controls are never silently clipped.
