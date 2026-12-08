@@ -15,6 +15,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import webbrowser
 from getpass import getpass
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,78 @@ SUGGESTIONS = [
     ("DeepSeek R1 Distill Qwen 1.5B Abliterated, basic chat, Q4_K_M", "mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF:Q4_K_M", 1_200_000_000),
     ("Huihui Qwen3 VL 8B Abliterated, image + text, Q4_K_M", "noctrex/Huihui-Qwen3-VL-8B-Instruct-abliterated-GGUF:Q4_K_M", 5_800_000_000),
 ]
+
+
+def choose_frontend(manager: "Manager") -> str:
+    """Ask how the user wants to access llama.cpp for this launch."""
+    manager.ensure_env()
+    saved = manager.env().get("LLAMA_FRONTEND", "ui").strip().lower()
+    default = {"ui": "1", "web": "2", "network": "3"}.get(saved, "1")
+    manager.say("\nHow do you want to use llama.cpp?", "cyan")
+    manager.say("  1. UI based", "green")
+    manager.say("     Manage setup, models, and integrations in this terminal UI.")
+    manager.say("  2. Web based", "green")
+    manager.say("     Open llama.cpp's browser interface on this computer only.")
+    manager.say("  3. Web based + network availability", "green")
+    manager.say("     Open the browser interface and allow other devices on your LAN.")
+    choice = manager.ask(f"Choose 1, 2, or 3 [{default}]: ", default)
+    if choice not in ("1", "2", "3"):
+        manager.say(f"Unknown choice '{choice}'. Using option {default}.", "yellow")
+        choice = default
+    mode = {"1": "ui", "2": "web", "3": "network"}[choice]
+    manager.set_env({"LLAMA_FRONTEND": mode, "LLAMA_BIND": "0.0.0.0" if mode == "network" else "127.0.0.1"})
+    return mode
+
+
+def _lan_address() -> str:
+    """Best-effort LAN address for the network-accessible web mode."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("8.8.8.8", 80))
+            address = sock.getsockname()[0]
+            if address and not address.startswith("127."):
+                return address
+    except OSError:
+        pass
+    try:
+        address = socket.gethostbyname(socket.gethostname())
+        if address and not address.startswith("127."):
+            return address
+    except OSError:
+        pass
+    return "<this-computer-ip>"
+
+
+def launch_web_frontend(manager: "Manager", *, network: bool) -> int:
+    """Open llama.cpp's built-in browser UI, falling back to setup when needed."""
+    container = manager.inspect()
+    if not (container or {}).get("State", {}).get("Running"):
+        manager.say("\nThe web frontend is selected, but llama.cpp is not running yet.", "yellow")
+        manager.say("Opening the UI-based setup so you can install an image and choose a model.", "cyan")
+        return manager.menu()
+    desired_bind = "0.0.0.0" if network else "127.0.0.1"
+    bindings = (((container.get("HostConfig") or {}).get("PortBindings") or {}).get("8080/tcp") or [])
+    current_bind = str(bindings[0].get("HostIp", "")) if bindings else ""
+    if current_bind and current_bind != desired_bind:
+        manager.say("Updating the running service binding for the selected frontend...", "cyan")
+        profile, build_mode = manager.selected_backend(container)
+        if not manager.start_compose(profile, build_mode, build=False):
+            manager.say("Could not update the web binding. The existing service was left in place.", "red")
+            return 1
+        container = manager.inspect()
+    port = manager.container_port(container) or manager.env().get("LLAMA_PORT", "8080")
+    local_url = f"http://localhost:{port}/"
+    manager.say(f"\nllama.cpp web interface: {local_url}", "green")
+    if network:
+        manager.say(f"LAN address: http://{_lan_address()}:{port}/", "green")
+        manager.say("If another device cannot connect, allow this port through the Windows firewall.", "yellow")
+    try:
+        webbrowser.open(local_url)
+        manager.say("Browser opened. Leave this window running while you use the web interface.", "cyan")
+    except OSError as exc:
+        manager.say(f"Could not open a browser automatically: {exc}", "yellow")
+    manager.ask("Press Enter to close the manager: ", "")
+    return 0
 
 
 def _hub_cache_file_available(path: Path) -> bool:
@@ -1598,7 +1671,10 @@ def main() -> int:
     requested = args.cpu or args.cuda or args.prebuilt or args.source
     manager.cli_args = (("cuda" if args.cuda else "cpu" if args.cpu else None), ("prebuilt" if args.prebuilt else "source" if args.source else None)) if requested else None
     try:
-        return manager.menu()
+        frontend = choose_frontend(manager) if sys.stdin.isatty() and sys.stdout.isatty() else "ui"
+        if frontend == "ui":
+            return manager.menu()
+        return launch_web_frontend(manager, network=frontend == "network")
     except KeyboardInterrupt:
         container = manager.inspect()
         state = (container or {}).get("State", {})

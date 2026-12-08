@@ -148,14 +148,14 @@ class ManagerTui(App[int]):
     #page {
         width: 100%;
         height: 1fr;
-        padding: 1 2;
+        padding: 0 1;
         min-width: 0;
         overflow-x: hidden;
         overflow-y: auto;
     }
     #welcome {
         height: auto;
-        padding: 0 1 0 1;
+        padding: 0;
         color: #a6adc8;
     }
     #welcome-title {
@@ -172,7 +172,7 @@ class ManagerTui(App[int]):
     }
     .status-card {
         height: auto;
-        min-height: 4;
+        min-height: 3;
         border: round #45475a;
         background: #181825;
         padding: 0 1;
@@ -199,12 +199,12 @@ class ManagerTui(App[int]):
         height: auto;
         border: round #45475a;
         background: #181825;
-        padding: 0 2 1 2;
-        margin-bottom: 2;
+        padding: 0 1 0 1;
+        margin-bottom: 1;
     }
     .section-title {
-        height: 2;
-        padding: 0 2;
+        height: 1;
+        padding: 0 1;
         background: #313244;
         color: #f5e0ff;
         text-style: bold;
@@ -212,7 +212,7 @@ class ManagerTui(App[int]):
     }
     .action-description {
         height: auto;
-        padding: 0 2 1 2;
+        padding: 0 1 0 1;
         color: #a6adc8;
     }
     Button {
@@ -307,7 +307,7 @@ class ManagerTui(App[int]):
     #home-tabs Tab { height: 3; padding: 0 3; color: #a6adc8; }
     #home-tabs Tab.-active { color: #1e1e2e; background: #cba6f7; text-style: bold; }
     #home-tabs > TabPane { padding: 1 1 0 1; min-width: 0; overflow-x: hidden; overflow-y: auto; }
-    #overview-actions { grid-size: 2; grid-rows: 4; grid-gutter: 2 2; height: auto; margin-top: 1; }
+    #overview-actions { grid-size: 5; grid-rows: 4; grid-gutter: 1 1; height: auto; margin-top: 1; }
     #overview-actions Button { width: 1fr; height: 4; padding: 0 2; }
     #overview-secondary-grid { grid-size: 2; grid-gutter: 1 1; height: auto; margin-bottom: 1; }
     .quick-card { height: auto; border: round #45475a; background: #181825; padding: 1 2; }
@@ -322,9 +322,8 @@ class ManagerTui(App[int]):
     #models-actions > Button { width: 100%; height: 3; margin-bottom: 1; }
     #models-secondary-actions { height: auto; }
     #models-secondary-actions Button { width: 1fr; height: 3; margin: 0 1 1 0; }
-    #maintenance-actions { height: auto; }
-    #maintenance-actions { width: 100%; padding: 0 1; }
-    #settings-primary { height: auto; }
+    #maintenance-actions { height: auto; width: 100%; padding: 0 1; }
+    #settings-primary { height: auto; grid-size: 3; grid-gutter: 1 1; }
     .dashboard-settings-card { width: 1fr; height: auto; border: round #45475a; background: #181825; padding: 1 2; margin: 0 1 1 0; }
     .dashboard-settings-title { height: 2; color: #ffffff; text-style: bold; }
     .dashboard-settings-note { height: auto; color: #a6adc8; padding: 0 0 1 0; }
@@ -420,7 +419,7 @@ class ManagerTui(App[int]):
     Screen .settings-actions Button, Screen .model-actions Button,
     Screen .download-actions Button {
         min-width: 18;
-        height: 3;
+        height: 4;
         margin: 0 1 1 0;
     }
     Screen #rag-actions Button, Screen .rag-actions Button,
@@ -429,8 +428,8 @@ class ManagerTui(App[int]):
     Screen #library-page-nav Button, Screen .library-actions Button,
     Screen .connection-actions Button, Screen .web-actions Button {
         min-width: 16;
-        height: 3;
-        margin: 0 1 1 0;
+        height: 4;
+        margin: 0 1 0 0;
     }
     Screen #web-log, Screen #rag-log, Screen #cleanup-log,
     Screen #task-log, Screen #opencode-task-log, Screen #web-task-log,
@@ -497,44 +496,24 @@ class ManagerTui(App[int]):
                             yield Button("Start service", id="start", variant="primary")
                             yield Button("Stop service", id="stop")
                             yield Button("Restart service", id="restart")
-                            yield Button("Connection details", id="details")
-                    with Grid(id="overview-secondary-grid"):
-                        with Vertical(classes="quick-card"):
-                            yield Static("MODELS", classes="quick-title")
-                            yield Static("Choose a model, browse local files, or watch downloads.", classes="quick-note")
-                            with Vertical(id="models-actions"):
-                                yield Button("Choose model & start", id="models", variant="primary")
-                                with Horizontal(id="models-secondary-actions"):
-                                    yield Button("Browse model files", id="cache")
-                                    yield Button("Downloads", id="downloads")
-                            yield Static("No model downloads running", id="download-summary", classes="quick-state")
-                        with Vertical(classes="quick-card"):
-                            yield Static("OPENCODE INTEGRATIONS", classes="quick-title")
-                            yield Static("Connect the local model, web search, and private notes.", classes="quick-note")
-                            with Grid(id="integration-actions"):
-                                yield Button("OpenCode", id="opencode")
-                                yield Button("Web search", id="websearch")
-                                yield Button("Local RAG", id="rag")
+                            yield Button("Details", id="details")
+                            yield Button("Choose model", id="models", variant="primary")
+                            yield Button("Browse files", id="cache")
+                            yield Button("Downloads", id="downloads")
+                            yield Button("OpenCode", id="opencode")
+                            yield Button("Web search", id="websearch")
+                            yield Button("Local RAG", id="rag")
+                        yield Static("No model downloads running", id="download-summary", classes="quick-state")
                     with Vertical(id="maintenance-actions"):
-                        with Horizontal(id="settings-primary"):
-                            with Vertical(classes="dashboard-settings-card"):
-                                yield Static("SERVER", classes="dashboard-settings-title")
-                                yield Static("Install or remove the llama.cpp image.", classes="dashboard-settings-note")
-                                with Vertical(classes="dashboard-settings-actions"):
-                                    yield Button("Install server image", id="install", variant="primary")
-                                    yield Button("Remove server image", id="uninstall")
-                            with Vertical(classes="dashboard-settings-card"):
-                                yield Static("PREFERENCES", classes="dashboard-settings-title")
-                                yield Static("Adjust local model settings and access.", classes="dashboard-settings-note")
-                                with Vertical(classes="dashboard-settings-actions"):
-                                    yield Button("Context window", id="context")
-                                    yield Button("Hugging Face token", id="token")
-                                yield Static("Checking token status...", id="hf-token-state")
-                        with Horizontal(id="settings-danger"):
-                            with Vertical(id="settings-danger-copy"):
-                                yield Static("FULL RESET", id="settings-danger-title")
-                                yield Static("Remove app settings, generated data, containers, and images.", id="settings-danger-note")
+                        yield Static("SETUP & SETTINGS", classes="section-title")
+                        yield Static("Install the server, adjust preferences, or review a full reset.", classes="action-description")
+                        with Grid(id="settings-primary"):
+                            yield Button("Install image", id="install", variant="primary")
+                            yield Button("Remove image", id="uninstall")
+                            yield Button("Context window", id="context")
+                            yield Button("HF token", id="token")
                             yield Button("Review full reset", id="deleteall", variant="error")
+                        yield Static("Checking token status...", id="hf-token-state")
                 with TabPane("Models", id="models-tab"):
                     with Vertical(classes="action-group"):
                         yield Static("MODEL LIBRARY", classes="section-title")
@@ -563,17 +542,10 @@ class ManagerTui(App[int]):
             self._apply_layout(event.size.width)
 
     def _apply_layout(self, width: int) -> None:
-        status_columns = 1 if width < 60 else 2 if width < 128 else 4
+        status_columns = 1 if width < 60 else 2 if width < 96 else 4
         self._dashboard_query_one("#status-grid", Grid).styles.grid_size_columns = status_columns
-        compact = width < 110
-        self._dashboard_query_one("#overview-actions", Grid).styles.grid_size_columns = 1 if width < 88 else 2 if width < 128 else 4
-        self._dashboard_query_one("#overview-secondary-grid", Grid).styles.grid_size_columns = 1 if width < 100 else 2
-        self._dashboard_query_one("#integration-actions", Grid).styles.grid_size_columns = 1 if width < 100 else 2 if width < 128 else 3
-        for actions in self._dashboard_query_one("#maintenance-actions", Vertical).query(".dashboard-settings-actions"):
-            actions.styles.grid_size_columns = 1 if compact else 2
-        self._dashboard_query_one("#models-secondary-actions", Horizontal).styles.layout = "vertical" if compact else "horizontal"
-        for selector in ("#settings-danger", "#settings-primary"):
-            self._dashboard_query_one(selector, Horizontal).styles.layout = "vertical" if compact else "horizontal"
+        self._dashboard_query_one("#overview-actions", Grid).styles.grid_size_columns = 2 if width < 90 else 4 if width < 128 else 5
+        self._dashboard_query_one("#settings-primary", Grid).styles.grid_size_columns = 1 if width < 90 else 5
         # If the terminal is shorter than the header/footer, keep dashboard
         # content scrollable so controls are never silently clipped.
         self._dashboard_query_one("#home-tabs", TabbedContent).styles.overflow_y = "auto"
@@ -2110,13 +2082,13 @@ class RagScreen(Screen[None]):
     .rag-note { height: auto; color: #8b949e; padding: 0 0 1 0; }
     .rag-row { height: auto; }
     .rag-row Input, .rag-row Select { width: 1fr; margin-right: 1; }
-    .rag-card Button { height: 2; padding: 0 2; margin: 0 1 1 0; }
+    .rag-card Button { height: 4; padding: 0 2; margin: 0 1 1 0; }
     .rag-actions { height: auto; }
     .rag-actions Button { width: auto; min-width: 13; margin: 0 1 0 0; }
     #rag-log { height: 1fr; min-height: 8; border: round #2b3445; background: #0d1016; margin: 1 0; }
     #rag-actions { grid-size: 3; grid-rows: 4; grid-gutter: 0 1; height: auto; margin: 0 0 1 0; }
-    #rag-actions Button { width: 1fr; height: 2; margin: 0 1 0 0; padding: 0 2; }
-    .rag-actions Button { height: 2; padding: 0 2; margin: 0 1 1 0; }
+    #rag-actions Button { width: 1fr; height: 4; margin: 0 1 0 0; padding: 0 2; }
+    .rag-actions Button { height: 4; padding: 0 2; margin: 0 1 1 0; }
     #rag-backups { width: 1fr; margin-bottom: 1; }
     #rag-tabs { height: 1fr; }
     #rag-tabs > TabPane { padding: 0; }
@@ -2386,8 +2358,8 @@ class ModelDownloadScreen(Screen[None]):
     .model-actions { height: auto; }
     .model-actions { margin-top: 1; }
     .model-actions Button { width: auto; min-width: 14; height: 3; padding: 0 2; margin: 0 1 1 0; }
-    #model-page-nav { height: 2; }
-    #model-page-nav Button { height: 2; min-width: 12; padding: 0 2; margin: 0 1 0 0; }
+    #model-page-nav { height: 4; }
+    #model-page-nav Button { height: 4; min-width: 12; padding: 0 2; margin: 0 1 0 0; }
     #model-page-state { width: 1fr; text-align: center; }
     """
 
@@ -2519,15 +2491,15 @@ class ModelDownloadsScreen(Screen[None]):
     #download-list { height: 1; color: #e6edf3; margin-bottom: 1; }
     #download-progress { height: 2; color: #58a6ff; margin-bottom: 1; }
     #job-list { height: 8; margin: 1 0; }
-    #job-page-nav { height: 2; }
-    #job-page-nav Button { height: 2; min-width: 12; padding: 0 2; margin: 0 1 0 0; }
+    #job-page-nav { height: 4; }
+    #job-page-nav Button { height: 4; min-width: 12; padding: 0 2; margin: 0 1 0 0; }
     #job-page-state { width: 1fr; text-align: center; }
     #download-actions-grid, #download-cleanup-grid { grid-size: 2; grid-rows: 4; grid-gutter: 0 1; height: auto; }
-    #download-actions-grid Button, #download-cleanup-grid Button { width: 1fr; height: 2; padding: 0 2; margin: 0 1 1 0; }
+    #download-actions-grid Button, #download-cleanup-grid Button { width: 1fr; height: 4; padding: 0 2; margin: 0 1 0 0; }
     #download-tabs { height: 1fr; }
     #download-tabs > TabPane { padding: 0; }
     .download-actions { height: auto; }
-    .download-actions Button { width: auto; min-width: 10; height: 3; padding: 0 2; margin: 0 1 1 0; }
+    .download-actions Button { width: auto; min-width: 10; height: 4; padding: 0 2; margin: 0 1 1 0; }
     """
 
     def __init__(self, manager_app: ManagerTui) -> None:
@@ -2721,7 +2693,7 @@ class ConnectionDetailsScreen(Screen[None]):
     #connection-info { height: 8; color: #eef1f6; padding: 1 2; border: round #2b3445; background: #151922; }
     #connection-logs { height: 8; color: #c6cdd9; padding: 1 2; border: round #2b3445; background: #151922; }
     .connection-actions { height: auto; }
-    .connection-actions Button { width: auto; min-width: 10; height: 2; padding: 0 2; margin: 0 1 1 0; }
+    .connection-actions Button { width: auto; min-width: 10; height: 4; padding: 0 2; margin: 0 1 1 0; }
     """
 
     def __init__(self, manager: Any) -> None:
@@ -2825,11 +2797,11 @@ class ModelLibraryScreen(Screen[None]):
     #library-selected { height: 3; color: #eef1f6; padding: 0 1; border: round #2b3039; background: #151923; }
     #library-state { height: 1; color: #d29922; }
     #library-model-select { width: 1fr; height: 8; margin: 1 0; }
-    #library-page-nav { height: 2; }
-    #library-page-nav Button { height: 2; min-width: 12; margin: 0 1 0 0; padding: 0 2; }
+    #library-page-nav { height: 4; }
+    #library-page-nav Button { height: 4; min-width: 12; margin: 0 1 0 0; padding: 0 2; }
     #library-page-state { width: 1fr; text-align: center; }
     .library-actions { height: auto; margin-top: 1; }
-    .library-actions Button { width: auto; min-width: 10; height: 2; padding: 0 2; margin: 0 1 1 0; }
+    .library-actions Button { width: auto; min-width: 10; height: 4; padding: 0 2; margin: 0 1 1 0; }
     """
 
     def __init__(self, manager_app: ManagerTui) -> None:
@@ -3199,8 +3171,8 @@ class WebSearchScreen(Screen[None]):
     #profile-select { width: 1fr; height: 3; margin: 0; }
     #profile-note { height: 1; color: #a8b2c0; padding: 0; }
     .web-actions { height: auto; }
-    .web-actions Button { width: auto; min-width: 10; height: 2; padding: 0 2; margin: 0 1 1 0; }
-    #back { margin: 1 0; height: 2; min-width: 18; padding: 0 2; }
+    .web-actions Button { width: auto; min-width: 10; height: 4; padding: 0 2; margin: 0 1 1 0; }
+    #back { margin: 1 0; height: 4; min-width: 18; padding: 0 2; }
     #web-log { height: 8; min-height: 8; border: round #2b3445; background: #0d1016; margin: 1 0 2 0; }
     ModalScreen { align: center middle; background: #000000 70%; }
     #confirm-box { width: 64; max-width: 90%; height: auto; border: round #6c86ad; background: #1d222b; padding: 1 1; }
