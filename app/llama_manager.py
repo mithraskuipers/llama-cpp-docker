@@ -1850,7 +1850,8 @@ class Manager:
             self.say(f"Configured model: {env.get('LLAMA_MODEL') or 'none'}")
             self.say(f"Context window: {env.get('LLAMA_CTX', '8192')} tokens | Context shifting: {env.get('LLAMA_CONTEXT_SHIFT', 'false')}")
             self.say("\nSERVICE AND ACCESS", "cyan")
-            self.say("  1. Start service / show its address\n  2. Stop service\n  3. Restart service\n  4. Show status and connection instructions")
+            start_action = "Show service status and address (already running)" if state.get("Running") else "Start service / show its address"
+            self.say(f"  1. {start_action}\n  2. Stop service\n  3. Restart service\n  4. Show status and connection instructions")
             self.say("\nINSTALLATION", "cyan")
             self.say("  5. Install or reinstall llama.cpp image (no model download)\n  6. Uninstall llama.cpp images and container (keeps models)")
             self.say("\nMODELS", "cyan")

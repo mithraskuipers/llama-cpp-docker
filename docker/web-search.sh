@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-cd -- "$(dirname -- "$(readlink -f -- "$0")")/.."
+script_dir="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+cd "$script_dir/.."
 
-mcp_image='isokoliuk/mcp-searxng:2.11.0'
+mcp_image='isokoliuk/mcp-searxng:2.14.0'
+mcp_server='llama-cpp-web-search'
 env_value() {
   local key="$1" fallback="$2" value
   value="$(sed -n "s/^[[:space:]]*${key}[[:space:]]*=[[:space:]]*//p" .env 2>/dev/null | tail -n 1)"
@@ -11,7 +13,7 @@ env_value() {
 }
 save_env_value() {
   local key="$1" value="$2" tmp=".env.websearch-$$.tmp"
-  awk -v key="$key" -v value="$value" 'BEGIN { pattern="^[[:space:]]*" key "[[:space:]]*="; written=0 } $0 ~ pattern { if (!written) { print key "=" value; written=1 } next } { print } END { if (!written) print key "=" value }' .env > "$tmp" && mv -- "$tmp" .env
+  awk -v key="$key" -v value="$value" 'BEGIN { pattern="^[[:space:]]*" key "[[:space:]]*="; written=0 } $0 ~ pattern { if (!written) { print key "=" value; written=1 } next } { print } END { if (!written) print key "=" value }' .env > "$tmp" && mv "$tmp" .env
 }
 service_running() { [[ "$(docker inspect --format='{{.State.Status}}' llama-cpp-searxng 2>/dev/null || true)" == running ]]; }
 service_port() {
@@ -32,6 +34,9 @@ port_in_use() {
     python3 -c 'import socket,sys; s=socket.socket(); s.bind(("0.0.0.0",int(sys.argv[1]))); s.close()' "$port" >/dev/null 2>&1 || return 0
   fi
   return 1
+}
+json_has_results() {
+  python3 -c 'import json,sys; value=json.load(sys.stdin).get("results"); sys.exit(0 if isinstance(value,list) and value else 1)' <<< "$1" >/dev/null 2>&1
 }
 select_available_port() {
   local port="$1" checked=0
@@ -83,6 +88,9 @@ EOF
 compose() { docker compose --project-name llama-cpp-websearch --env-file .env -f docker/docker-compose.searxng.yml "$@"; }
 start_service() {
   [[ -f .env ]] || cp .env.example .env
+  command -v docker >/dev/null 2>&1 || { echo 'Docker CLI is required to start SearXNG.' >&2; return 1; }
+  command -v curl >/dev/null 2>&1 || { echo 'curl is required to verify SearXNG search readiness.' >&2; return 1; }
+  command -v python3 >/dev/null 2>&1 || { echo 'Python 3 is required to verify SearXNG search results.' >&2; return 1; }
   ensure_service_config || return 1
   docker network inspect llama-cpp-docker-websearch >/dev/null 2>&1 || docker network create llama-cpp-docker-websearch >/dev/null || return 1
   echo 'Starting the private SearXNG container...'
@@ -110,7 +118,7 @@ start_service() {
   port="$(service_port)"
   for ((attempt=1; attempt<=45; attempt++)); do
     payload="$(curl -fsS --max-time 3 "http://127.0.0.1:$port/search?q=llama.cpp&format=json" 2>/dev/null || true)"
-    if [[ "$payload" == *'"results"'* ]]; then
+    if json_has_results "$payload"; then
       printf '\nSearXNG is ready at http://localhost:%s\n' "$port"
       printf 'OpenCode MCP connects through a private Docker network.\n'
       return 0
@@ -118,19 +126,76 @@ start_service() {
     (( attempt % 5 == 0 )) && printf 'Waiting for SearXNG to become ready (%s seconds)...\n' "$((attempt * 2))"
     sleep 2
   done
-  echo 'SearXNG did not return JSON search results within 90 seconds. Recent container logs:' >&2
+  echo 'SearXNG did not return any JSON search results within 90 seconds. Recent container logs:' >&2
+  echo 'If JSON format is disabled, update .data/searxng/config/settings.yml so search.formats includes json, then restart SearXNG.' >&2
   docker logs --tail 60 llama-cpp-searxng >&2 || true
   return 1
 }
 uninstall_service() {
   local answer
   read -r -p 'Remove the SearXNG container? Its config, data, and image will be kept. [y/N] ' answer
-  [[ "${answer,,}" == y || "${answer,,}" == yes ]] || { echo 'Cancelled.'; return 0; }
+  answer="$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')"
+  [[ "$answer" == y || "$answer" == yes ]] || { echo 'Cancelled.'; return 0; }
   docker rm -f llama-cpp-searxng >/dev/null 2>&1 || true
   echo 'SearXNG container removed. Configuration and data remain under .data/searxng.'
 }
+wait_for_service() {
+  local port attempt payload
+  command -v curl >/dev/null 2>&1 || { echo 'curl is required to verify SearXNG search readiness.' >&2; return 1; }
+  command -v python3 >/dev/null 2>&1 || { echo 'Python 3 is required to verify SearXNG search results.' >&2; return 1; }
+  port="$(service_port)"
+  for ((attempt=1; attempt<=45; attempt++)); do
+    payload="$(curl -fsS --max-time 3 "http://127.0.0.1:$port/search?q=llama.cpp&format=json" 2>/dev/null || true)"
+    if json_has_results "$payload"; then
+      printf '\nSearXNG is ready at http://localhost:%s\n' "$port"
+      return 0
+    fi
+    (( attempt % 5 == 0 )) && printf 'Waiting for SearXNG to become ready (%s seconds)...\n' "$((attempt * 2))"
+    sleep 2
+  done
+  echo 'SearXNG did not return any JSON search results within 90 seconds. Recent container logs:' >&2
+  echo 'If JSON format is disabled, update .data/searxng/config/settings.yml so search.formats includes json, then restart SearXNG.' >&2
+  docker logs --tail 60 llama-cpp-searxng >&2 || true
+  return 1
+}
+restart_service() {
+  compose restart searxng || return $?
+  wait_for_service
+}
+configure_search() {
+  if ! docker info >/dev/null 2>&1; then
+    echo 'Docker is unavailable on this computer. Start Docker Desktop or the Docker service, then verify with docker info before setup.' >&2
+    return 1
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo 'Python 3 is required to safely update OpenCode JSONC config. Install Python 3, then retry.' >&2
+    return 1
+  fi
+  if [[ ! -f "$config_root/.llama-cpp-docker-websearch.state" ]]; then
+    local check_status
+    if python3 docker/set-opencode-mcp-protocol.py --check "$config_root" "$mcp_server"; then :
+    else
+      check_status=$?
+      if (( check_status == 3 )); then
+        echo "An MCP server named $mcp_server already exists outside this manager. Rename or remove that entry before setup; its config was left untouched." >&2
+        return 1
+      fi
+      echo 'OpenCode config could not be inspected safely; no images or containers were changed.' >&2
+      return 1
+    fi
+  fi
+  start_service || return $?
+  echo "Downloading the OpenCode search connector image ($mcp_image)..."
+  docker pull "$mcp_image" || { echo 'Docker could not download the OpenCode search connector image.' >&2; return 1; }
+  local patcher_b64
+  patcher_b64="$(base64 < docker/set-opencode-mcp-protocol.py | tr -d '\r\n')"
+  bash docker/web-search-target.sh configure "$patcher_b64"
+}
 
-[[ -f .env ]] || cp .env.example .env
+case "${1:-}:${2:-}" in
+  --status-json:*|--action:undo) ;;
+  *) [[ -f .env ]] || cp .env.example .env ;;
+esac
 if command -v docker >/dev/null 2>&1; then
   service_state="$(docker inspect --format='{{.State.Status}}' llama-cpp-searxng 2>/dev/null || echo not installed)"
 else
@@ -138,24 +203,39 @@ else
 fi
 config_root="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
 open_code_status='not detected'
-command -v opencode >/dev/null 2>&1 && open_code_status='available'
-[[ -d "$config_root" && "$open_code_status" == not\ detected ]] && open_code_status='config found'
+if command -v opencode >/dev/null 2>&1; then
+  open_code_status='available'
+  cli_config="$(opencode debug paths config 2>/dev/null | tail -n 1 | tr -d '\r' || true)"
+  if [[ -z "$cli_config" ]]; then cli_config="$(opencode path config 2>/dev/null | tail -n 1 | tr -d '\r' || true)"; fi
+  case "$cli_config" in
+    /*) if [[ -d "$cli_config" ]]; then config_root="$cli_config"; elif [[ -f "$cli_config" ]]; then config_root="$(dirname -- "$cli_config")"; fi ;;
+  esac
+elif [[ -d "$config_root" ]]; then
+  open_code_status='desktop profile found'
+elif [[ "$(uname -s 2>/dev/null || true)" == Darwin && ( -d /Applications/OpenCode.app || -d "$HOME/Applications/OpenCode.app" ) ]]; then
+  open_code_status='desktop profile found'
+fi
 configured='not configured'
 [[ -f "$config_root/.llama-cpp-docker-websearch.state" ]] && configured='configured'
+mcp_conflict='false'
+if [[ "$configured" != configured ]] && command -v python3 >/dev/null 2>&1; then
+  python3 docker/set-opencode-mcp-protocol.py --check "$config_root" "$mcp_server" >/dev/null 2>&1 || { check_status=$?; [[ "$check_status" == 3 ]] && mcp_conflict='true'; }
+fi
 if [[ "${1:-}" == --status-json ]]; then
-  python3 - "$service_state" "$(service_port)" "$open_code_status" "$configured" "$(command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && echo Available || echo Unavailable)" <<'PY'
+  python3 - "$service_state" "$(service_port)" "$open_code_status" "$configured" "$(command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && echo Available || echo Unavailable)" "$(command -v python3 >/dev/null 2>&1 && echo Available || echo Unavailable)" "$mcp_conflict" <<'PY'
 import json, sys
-service, port, opencode, configured, docker = sys.argv[1:]
-print(json.dumps({"Service": service, "Port": port, "Profiles": [{"Label": "This Linux profile", "Distro": "", "OpenCode": "CLI available" if opencode == "available" else opencode, "Docker": docker, "Configured": configured == "configured"}]}))
+service, port, opencode, configured, docker, python, conflict = sys.argv[1:]
+print(json.dumps({"Service": service, "Port": port, "Profiles": [{"Label": "This Linux profile", "Distro": "", "OpenCode": "CLI available" if opencode == "available" else opencode, "Docker": docker, "Python": python, "Configured": configured == "configured", "Conflict": conflict == "true"}]}))
 PY
   exit 0
 fi
 if [[ "${1:-}" == --action ]]; then
   action="${2:-}"
   case "$action" in
-    configure) start_service && docker pull "$mcp_image" && bash docker/web-search-target.sh configure ;;
+    configure) configure_search ;;
     undo) bash docker/web-search-target.sh undo ;;
     start) start_service ;;
+    restart) restart_service ;;
     stop) compose stop searxng && printf 'SearXNG stopped. Settings and data are preserved.\n' ;;
     remove) docker rm -f llama-cpp-searxng >/dev/null 2>&1 || true; printf 'SearXNG container removed. Configuration and data remain under .data/searxng.\n' ;;
     *) printf 'Unknown web search action.\n' >&2; exit 2 ;;
@@ -183,19 +263,27 @@ printf '\n%sOPENCODE%s\n' "$cyan" "$reset"
 printf '  1. Configure or repair this profile\n'
 printf '  2. Remove web search from this profile\n'
 printf '\n%sSEARXNG SERVICE%s\n' "$cyan" "$reset"
-printf '  3. Start or repair SearXNG\n'
-printf '  4. Stop SearXNG\n'
-printf '  5. Remove the container (keeps settings and data)\n'
+if [[ "$service_state" == running ]]; then
+  printf '  3. Stop SearXNG\n'
+  printf '  4. Restart SearXNG\n'
+  printf '  5. Remove the container (keeps settings and data)\n'
+  choice_prompt='Select an option [1-5, Q]: '
+else
+  printf '  3. Start or repair SearXNG\n'
+  printf '  4. Remove the container (keeps settings and data)\n'
+  choice_prompt='Select an option [1-4, Q]: '
+fi
 printf '\n  Q. Back to the main menu\n\n'
 while true; do
-  read -r -p 'Select an option [1-5, Q]: ' choice || exit 0
-  case "${choice,,}" in
-    1) start_service && docker pull "$mcp_image" && bash docker/web-search-target.sh configure; break ;;
+  read -r -p "$choice_prompt" choice || exit 0
+  choice_lower="$(printf '%s' "$choice" | tr '[:upper:]' '[:lower:]')"
+  case "$choice_lower" in
+    1) configure_search; break ;;
     2) bash docker/web-search-target.sh undo; break ;;
-    3) start_service; break ;;
-    4) compose stop searxng; printf 'SearXNG stopped. Settings and data are preserved.\n'; break ;;
-    5) uninstall_service; break ;;
+    3) if [[ "$service_state" == running ]]; then compose stop searxng && printf 'SearXNG stopped. Settings and data are preserved.\n'; else start_service; fi; break ;;
+    4) if [[ "$service_state" == running ]]; then restart_service; else uninstall_service; fi; break ;;
+    5) [[ "$service_state" == running ]] || { echo 'Choose one of the listed options, or Q to go back.'; continue; }; uninstall_service; break ;;
     q) echo 'Returning to the main menu.'; break ;;
-    *) echo 'Enter a number from 1 to 5, or Q to go back.' ;;
+    *) echo 'Choose one of the listed options, or Q to go back.' ;;
   esac
 done

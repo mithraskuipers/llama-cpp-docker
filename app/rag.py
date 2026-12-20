@@ -26,6 +26,7 @@ PIPELINE = Path(__file__).resolve().parent / "rag_pipeline.py"
 CONFIG_DIR = ROOT / ".rag"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 WORKSPACE_ROOT_DEFAULT = ROOT / "rag-workspace"
+RAG_PYTHON_OWNERSHIP = ROOT / ".rag-python-installed.json"
 
 RAG_REQUIREMENTS = [
     "sentence-transformers",
@@ -183,6 +184,10 @@ class RagManager:
             return candidates[0]
         # Offer to install Python 3.12 with winget.
         if self.windows and shutil.which("winget"):
+            installed = self.parent.run(["winget", "list", "--id", "Python.Python.3.12", "--exact"], capture=True, quiet=True)
+            if installed.returncode == 0 and "python.python.3.12" in installed.stdout.lower():
+                self.parent.say("Winget already reports Python 3.12 installed, but its executable was not found in the usual locations. Locate or repair that install before retrying; the manager will not install a second copy.", "yellow")
+                return None
             if self.parent.ask("RAG needs Python 3.12 (chromadb has no wheels for your newer Python). Install it with winget now? [Y/n] ", "Y").lower() in ("n", "no"):
                 return None
             self.parent.say("Installing Python 3.12 via winget (this may take a minute)...", "gray")
@@ -193,6 +198,14 @@ class RagManager:
             if result.returncode == 0:
                 py312 = Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\Python\Python312\python.exe"))
                 if py312.is_file():
+                    try:
+                        RAG_PYTHON_OWNERSHIP.write_text(json.dumps({"package": "Python.Python.3.12", "path": str(py312)}, indent=2) + "\n", encoding="utf-8")
+                    except OSError as exc:
+                        self.parent.say(f"Python 3.12 was installed, but its ownership record could not be saved ({exc}). RAG setup stopped so cleanup can remain safe.", "red")
+                        rollback = self.parent.run(["winget", "uninstall", "--id", "Python.Python.3.12", "--exact", "--scope", "user", "--silent", "--accept-source-agreements"], capture=False)
+                        if rollback.returncode:
+                            self.parent.say("Automatic rollback failed. Remove Python 3.12 from Windows Settings > Apps > Installed apps if it was installed only for RAG.", "yellow")
+                        return None
                     return py312
             self.parent.say("Could not install Python 3.12. Install it from python.org, then retry.", "red")
         return None
@@ -339,26 +352,27 @@ class RagManager:
         ]
 
     def _register_windows(self, source: str, paths: dict[str, Path], python: Path, settings_path: Path) -> bool:
-        config_dir = Path(os.path.expanduser("~/.config/opencode"))
-        config_dir.mkdir(parents=True, exist_ok=True)
-        config_file = config_dir / "opencode.json"
-        data: dict[str, Any] = {"mcp": {"servers": {}}}
-        if config_file.exists():
-            try:
-                loaded = json.loads(config_file.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    data = loaded
-            except Exception:
-                pass
-        servers = data.setdefault("mcp", {}).setdefault("servers", {})
-        servers["localrag"] = {
+        config_base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser()
+        config_dir = config_base / "opencode"
+        entry = {
             "type": "local",
             "command": self._server_command(source, paths, python, settings_path, wsl=False),
             "environment": {},
         }
-        config_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        helper = Path(__file__).resolve().parent.parent / "docker" / "set-opencode-mcp-protocol.py"
+        result = subprocess.run(
+            [sys.executable, str(helper), "--add-entry", str(config_dir), "localrag", "-"],
+            input=json.dumps(entry, ensure_ascii=False), text=True, capture_output=True, check=False,
+        )
+        if result.stdout.strip():
+            self.parent.say(result.stdout.strip(), "gray" if result.returncode == 0 else "yellow")
+        if result.stderr.strip():
+            self.parent.say(result.stderr.strip(), "red")
+        if result.returncode:
+            self.parent.say("The existing OpenCode MCP entry was left unchanged. Choose another name or remove the conflicting entry, then retry.", "red")
+            return False
         profile = "Windows" if self.windows else "Linux"
-        self.parent.say(f"Registered or updated 'localrag' MCP server in {profile} OpenCode.", "green")
+        self.parent.say(f"Registered 'localrag' MCP server in the {profile} OpenCode global profile.", "green")
         self.parent.say("Restart OpenCode, then run /mcps to confirm it is connected.", "cyan")
         return True
 
@@ -369,31 +383,27 @@ class RagManager:
         if not distro:
             return False
         server = self._server_command(source, paths, python, settings_path, wsl=True)
-        payload = json.dumps({"mcp": {"servers": {"localrag": {"type": "local", "command": server, "environment": {}}}}})
-        payload_b64 = base64.b64encode(payload.encode("utf-8")).decode("ascii")
+        entry = json.dumps({"type": "local", "command": server, "environment": {}}, ensure_ascii=False)
+        payload_b64 = base64.b64encode(entry.encode("utf-8")).decode("ascii")
+        helper = Path(__file__).resolve().parent.parent / "docker" / "set-opencode-mcp-protocol.py"
+        helper_b64 = base64.b64encode(helper.read_bytes()).decode("ascii")
         script = (
             "config=\"${XDG_CONFIG_HOME:-$HOME/.config}/opencode\"\n"
             "mkdir -p \"$config\"\n"
-            "file=\"$config/opencode.json\"\n"
             "command -v python3 >/dev/null 2>&1 || { echo 'Python 3 is required to safely update the WSL OpenCode config.' >&2; exit 1; }\n"
-            "LLAMA_RAG_PAYLOAD_B64=" + payload_b64 + " python3 - \"$file\" <<'PYEOF'\n"
-            "import base64, json, os, sys\n"
-            "from pathlib import Path\n"
-            "p = json.loads(base64.b64decode(os.environ['LLAMA_RAG_PAYLOAD_B64']))\n"
-            "f = Path(sys.argv[1])\n"
-            "d = json.loads(f.read_text()) if f.exists() else {'mcp': {'servers': {}}}\n"
-            "d.setdefault('mcp', {}).setdefault('servers', {})['localrag'] = p['mcp']['servers']['localrag']\n"
-            "tmp = f.with_suffix(f.suffix + '.tmp')\n"
-            "tmp.write_text(json.dumps(d, indent=2, ensure_ascii=False), encoding='utf-8')\n"
-            "tmp.replace(f)\n"
-            "PYEOF\n"
-            "echo 'localrag registered or updated in WSL OpenCode config'\n"
+            "helper=\"$(mktemp)\"; trap 'rm -f \"$helper\"' EXIT\n"
+            "printf %s " + helper_b64 + " | base64 -d > \"$helper\"\n"
+            "printf %s " + payload_b64 + " | base64 -d | python3 \"$helper\" --add-entry \"$config\" localrag -\n"
         )
         result = self._run_wsl(script, distro)
         if result.returncode != 0:
             self.parent.say(f"Could not register localrag in WSL distro '{distro}'.", "red")
+            if result.stdout.strip():
+                self.parent.say(result.stdout.strip(), "red")
             return False
-        self.parent.say(f"Registered or updated 'localrag' MCP server in WSL: {distro}", "green")
+        if result.stdout.strip():
+            self.parent.say(result.stdout.strip(), "gray")
+        self.parent.say(f"Registered 'localrag' MCP server in the WSL OpenCode profile: {distro}", "green")
         self.parent.say("Restart OpenCode in that distro, then run /mcps to confirm it is connected.", "cyan")
         return True
 
@@ -420,47 +430,48 @@ class RagManager:
         return None
 
     def _run_wsl(self, script: str, distro: str) -> subprocess.CompletedProcess[str]:
-        encoded = _base64(script)
-        wrapper = f"printf %s {encoded} | base64 -d | sh"
-        return self.parent.run(["wsl.exe", "-d", distro, "--", "sh", "-c", wrapper], capture=True)
+        args = ["wsl.exe", "--distribution", distro, "--exec", "sh", "-s"]
+        try:
+            return subprocess.run(args, cwd=ROOT, input=script, text=True, capture_output=True, check=False)
+        except OSError as exc:
+            return subprocess.CompletedProcess(args, 127, "", str(exc))
 
     def disconnect_opencode(self, *, target: str = "wsl", distro: str | None = None) -> bool:
         if target in ("windows", "linux"):
-            config_file = Path(os.path.expanduser("~/.config/opencode/opencode.json"))
-            if config_file.exists():
-                try:
-                    data = json.loads(config_file.read_text(encoding="utf-8"))
-                    servers = data.get("mcp", {}).get("servers", {})
-                    if "localrag" in servers:
-                        del servers["localrag"]
-                        config_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
-                        profile = "Windows" if self.windows else "Linux"
-                        self.parent.say(f"Removed 'localrag' from {profile} OpenCode config.", "green")
-                        return True
-                except Exception:
-                    pass
+            config_base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser()
+            helper = Path(__file__).resolve().parent.parent / "docker" / "set-opencode-mcp-protocol.py"
+            result = subprocess.run(
+                [sys.executable, str(helper), "--remove", str(config_base / "opencode"), "localrag", "rag_pipeline.py"],
+                text=True, capture_output=True, check=False,
+            )
+            if result.stdout.strip():
+                self.parent.say(result.stdout.strip(), "gray" if result.returncode == 0 else "yellow")
+            if result.stderr.strip():
+                self.parent.say(result.stderr.strip(), "red")
+            if result.returncode == 0 and "Removed 'localrag'" in result.stdout:
+                profile = "Windows" if self.windows else "Linux"
+                self.parent.say(f"Removed the app-managed 'localrag' entry from {profile} OpenCode.", "green")
+                return True
             profile = "Windows" if self.windows else "Linux"
-            self.parent.say(f"No 'localrag' entry found in {profile} OpenCode config.", "yellow")
+            self.parent.say(f"No app-managed 'localrag' entry was found in {profile} OpenCode config; unrelated entries were left untouched.", "yellow")
             return False
         distro = distro or self._choose_wsl_distro()
         if not distro:
             return False
+        helper = Path(__file__).resolve().parent.parent / "docker" / "set-opencode-mcp-protocol.py"
+        helper_b64 = base64.b64encode(helper.read_bytes()).decode("ascii")
         script = (
             "config=\"${XDG_CONFIG_HOME:-$HOME/.config}/opencode\"\n"
-            "file=\"$config/opencode.json\"\n"
-            "if [ -f \"$file\" ] && command -v python3 >/dev/null 2>&1; then\n"
-            "  python3 -c 'import json,sys; from pathlib import Path; f=Path(sys.argv[1]); d=json.loads(f.read_text()); s=d.get(\"mcp\",{{}}).get(\"servers\",{{}}); s.pop(\"localrag\",None); f.write_text(json.dumps(d,indent=2))' \"$file\" && echo removed\n"
-            "else echo absent\n"
-            "fi\n"
+            "if ! command -v python3 >/dev/null 2>&1; then echo 'Python 3 unavailable; WSL OpenCode config was left untouched.' >&2; exit 1; fi\n"
+            "helper=\"$(mktemp)\"; trap 'rm -f \"$helper\"' EXIT\n"
+            "printf %s " + helper_b64 + " | base64 -d > \"$helper\"\n"
+            "python3 \"$helper\" --remove \"$config\" localrag rag_pipeline.py\n"
         )
         result = self._run_wsl(script, distro)
-        if result.returncode == 0 and "removed" in result.stdout:
-            self.parent.say(f"Removed 'localrag' from WSL: {distro}", "green")
+        if result.stdout.strip():
+            self.parent.say(result.stdout.strip(), "gray" if result.returncode == 0 else "red")
+        if result.returncode == 0 and "Removed 'localrag'" in result.stdout:
+            self.parent.say(f"Removed the app-managed 'localrag' entry from WSL: {distro}", "green")
             return True
-        self.parent.say("No 'localrag' entry found in that WSL OpenCode config.", "yellow")
+        self.parent.say("No app-managed 'localrag' entry was found in that WSL OpenCode config; unrelated entries were left untouched.", "yellow")
         return False
-
-
-def _base64(text: str) -> str:
-    import base64
-    return base64.b64encode(text.encode("utf-8")).decode("ascii")

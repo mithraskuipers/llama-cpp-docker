@@ -9,6 +9,7 @@ __pycache__/
 .image-mode
 .llama-cpp-docker-opencode.state
 .rag-venv/
+.rag-python-installed.json
 .rag/
 /rag-workspace/
 /cache/

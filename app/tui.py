@@ -496,8 +496,8 @@ class ManagerTui(App[int]):
                             yield Button("Step 1: Install server image", id="install", variant="primary")
                             yield Button("Step 2: Choose model", id="models")
                             yield Button("Step 3: Start service", id="start")
-                            yield Button("Stop service", id="stop")
-                            yield Button("Restart service", id="restart")
+                            yield Button("Stop service", id="stop", disabled=True)
+                            yield Button("Restart service", id="restart", disabled=True)
                             yield Button("Details", id="details")
                             yield Button("Browse files", id="cache")
                             yield Button("Downloads", id="downloads")
@@ -507,12 +507,12 @@ class ManagerTui(App[int]):
                         yield Static("No model downloads running", id="download-summary", classes="quick-state")
                     with Vertical(id="maintenance-actions"):
                         yield Static("SETUP & SETTINGS", classes="section-title")
-                        yield Static("Install the server, adjust preferences, or review a full reset.", classes="action-description")
+                        yield Static("Install the server, adjust preferences, or review removal of all tool-managed resources.", classes="action-description")
                         with Grid(id="settings-primary"):
                             yield Button("Remove image", id="uninstall")
                             yield Button("Context window", id="context")
                             yield Button("HF token", id="token")
-                            yield Button("Review full reset", id="deleteall", variant="error")
+                            yield Button("Review full uninstall", id="deleteall", variant="error")
                         yield Static("Checking token status...", id="hf-token-state")
                 with TabPane("Models", id="models-tab"):
                     with Vertical(classes="action-group"):
@@ -539,7 +539,7 @@ class ManagerTui(App[int]):
                             yield Button("Remove server image", id="uninstall-tab-open")
                             yield Button("Context window", id="context-tab-open")
                             yield Button("Hugging Face token", id="token-tab-open")
-                            yield Button("Review full reset", id="deleteall-tab-open", variant="error")
+                            yield Button("Review full uninstall", id="deleteall-tab-open", variant="error")
             yield Static("Ctrl+Left/Right: switch sections   Tab: move between controls   Enter: select   R: refresh   Q: quit", id="footer-note")
         yield Footer()
 
@@ -741,9 +741,17 @@ class ManagerTui(App[int]):
         self._backend_label = backend
         self._docker_label = docker
         start_button = self._dashboard_query_one("#start", Button)
+        stop_button = self._dashboard_query_one("#stop", Button)
+        restart_button = self._dashboard_query_one("#restart", Button)
         models_button = self._dashboard_query_one("#models", Button)
         details_button = self._dashboard_query_one("#details", Button)
         install_button = self._dashboard_query_one("#install", Button)
+        service_lower = service.lower()
+        service_running = "running" in service_lower or "starting" in service_lower
+        start_button.disabled = self._busy or service_running
+        stop_button.disabled = self._busy or not service_running
+        restart_button.disabled = self._busy or not service_running
+        start_button.label = "Service is starting" if "starting" in service_lower else "Service already running" if service_running else "Step 3: Start service"
         install_button.label = "Step 1: Install server image" if backend.startswith("Not installed") else "Reinstall or change image"
         models_button.variant = "default"
         start_button.variant = "default"
@@ -793,6 +801,10 @@ class ManagerTui(App[int]):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         action = event.button.id
+        service_state = self._service_label.lower()
+        if action == "start" and ("running" in service_state or "starting" in service_state):
+            self.notify("The service is already running. Use Stop or Restart instead.", title="Service already running", severity="warning", timeout=6)
+            return
         if not action:
             return
         action = {
@@ -1146,7 +1158,8 @@ class ManagerTui(App[int]):
         if job.get("state") == "Complete":
             self._pending_start_model = None
             self.manager.set_env({"LLAMA_MODEL": pending_model, "LLAMA_ROUTER_MODE": "false", "LLAMA_ARG_HF_FILE": ""})
-            self._run_flow("start", lambda: self.manager.start_service(force=True))
+            flow = "switch_model" if any(state in self._service_label.lower() for state in ("running", "starting")) else "start"
+            self._run_flow(flow, lambda: self.manager.start_service(force=True))
         elif job.get("state") in ("Failed", "Cancelled"):
             self._pending_start_model = None
             self.notify(f"The model download {str(job.get('state')).lower()}. Review its message and retry from Downloads.", title="Service was not started", severity="warning", timeout=8)
@@ -1498,7 +1511,7 @@ class OpenCodeSetupScreen(Screen[None]):
         with Vertical(id="opencode-setup-page"):
             with Vertical(id="opencode-setup-card"):
                 yield Static("Connect llama.cpp models to OpenCode", id="opencode-setup-title")
-                yield Static("Checking Windows and WSL OpenCode profiles…", id="opencode-setup-note")
+                yield Static("Checking available OpenCode Desktop and CLI profiles.", id="opencode-setup-note")
                 yield LoadingIndicator(id="opencode-profile-spinner")
                 yield Select([], prompt="Choose an OpenCode profile", id="opencode-profile", disabled=True)
                 yield Select([("Current model · simplest setup", "current"), ("All cached models · router mode", "router")], value="current", id="opencode-discovery", disabled=True)
@@ -1551,7 +1564,7 @@ class OpenCodeSetupScreen(Screen[None]):
             self.query_one("#opencode-discovery", Select).disabled = False
             self.query_one("#opencode-setup-note", Static).update("You can save this connection before llama.cpp is running. Start the service and load a model afterward; it will appear in /models. OpenCode tools are enabled only when the model's llama.cpp chat template supports them.")
         else:
-            self.query_one("#opencode-setup-note", Static).update("No OpenCode profile was detected. Install OpenCode in Windows or WSL, then return here.")
+            self.query_one("#opencode-setup-note", Static).update("No OpenCode profile was detected. Install or open OpenCode Desktop or CLI on this computer, or in a WSL distro, then refresh profiles.")
         self._update_actions()
 
     def _show_profile_error(self, message: str) -> None:
@@ -1566,7 +1579,9 @@ class OpenCodeSetupScreen(Screen[None]):
     def _update_actions(self) -> None:
         target = str(self.query_one("#opencode-profile", Select).value)
         profile = next((item for item in self.profiles if str(item.get("Id", item.get("Label", ""))) == target), None)
-        self.query_one("#opencode-configure", Button).disabled = self.loading or not profile or profile.get("OpenCode") != "CLI available"
+        open_code_state = str(profile.get("OpenCode", "")).lower() if profile else ""
+        open_code_ready = open_code_state in ("cli available", "desktop available", "config found")
+        self.query_one("#opencode-configure", Button).disabled = self.loading or not profile or not open_code_ready
         self.query_one("#opencode-undo", Button).disabled = self.loading or not profile or not bool(profile.get("Configured"))
         self.query_one("#opencode-reset-profile", Button).disabled = self.loading or not profile
 
@@ -2486,6 +2501,8 @@ class ModelDownloadScreen(Screen[None]):
         super().__init__()
         self.manager_app = manager_app
         self.purpose = purpose
+        service_state = manager_app._service_label.lower()
+        self.service_running = "running" in service_state or "starting" in service_state
         self.model_page = 0
         self.model_page_size = 5
         self.model_option_count = 0
@@ -2509,6 +2526,8 @@ class ModelDownloadScreen(Screen[None]):
             with Vertical(classes="model-card"):
                 yield Static("STEP 2 - CHOOSE MODEL" if self.purpose == "start" else "CHOOSE A MODEL", classes="model-title")
                 yield Static(
+                    "Select a suggestion to fill the field only. Then choose Download and switch model to fetch it and restart llama.cpp."
+                    if self.purpose == "start" and self.service_running else
                     "Select a suggestion to fill the field only. Then choose Download and start service to fetch it and start llama.cpp."
                     if self.purpose == "start" else
                     "Select a suggestion to fill the field only. Choose Download to begin fetching it.",
@@ -2527,10 +2546,10 @@ class ModelDownloadScreen(Screen[None]):
                     yield Button("Next", id="model-next")
                 yield Static("MODEL REPOSITORY - selecting a suggestion fills this field; it does not start a download.", classes="model-note")
                 yield Input(placeholder="owner/repository:Q4_K_M", id="model-input")
-                yield Static("Selecting a suggestion fills the field only. Press Download to begin, or Download and start service on this setup screen.", id="model-selection-note")
+                yield Static("Selecting a suggestion fills the field only. Press Download to begin, or choose Download and switch model to restart the running service." if self.service_running else "Selecting a suggestion fills the field only. Press Download to begin, or Download and start service on this setup screen.", id="model-selection-note")
                 yield Static("For OpenCode tool use, choose a capable instruction model.", id="opencode-model-tip")
                 with Horizontal(classes="model-actions"):
-                    yield Button("Download and start service" if self.purpose == "start" else "Download", id="download", variant="primary")
+                    yield Button("Download and switch model" if self.purpose == "start" and self.service_running else "Download and start service" if self.purpose == "start" else "Download", id="download", variant="primary")
                     yield Button("Back", id="back")
         yield Footer()
 
@@ -2556,7 +2575,7 @@ class ModelDownloadScreen(Screen[None]):
             self.query_one("#model-selection-note", Static).update("This local GGUF is already on disk. Selecting it fills the choice only; press the action button to use it.")
         else:
             self.query_one("#model-input", Input).value = value
-            self.query_one("#model-selection-note", Static).update("Selecting a suggestion fills the field only. Press Download to begin, or Download and start service on this setup screen.")
+            self.query_one("#model-selection-note", Static).update("Selecting a suggestion fills the field only. Press Download to begin, or choose Download and switch model to restart the running service." if self.service_running else "Selecting a suggestion fills the field only. Press Download to begin, or Download and start service on this setup screen.")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "back":
@@ -2582,7 +2601,8 @@ class ModelDownloadScreen(Screen[None]):
             if choice.startswith("local:"):
                 self.manager_app.use_local_model(choice.removeprefix("local:"))
                 self.app.pop_screen()
-                self.manager_app.call_after_refresh(lambda: self.manager_app._run_flow("start", lambda: self.manager_app.manager.start_service(force=True)))
+                flow = "switch_model" if self.service_running else "start"
+                self.manager_app.call_after_refresh(lambda: self.manager_app._run_flow(flow, lambda: self.manager_app.manager.start_service(force=True)))
                 return
             if not choice:
                 self.notify("Pick a model from the list or type a repository.", title="No model chosen", severity="warning")
@@ -2593,7 +2613,8 @@ class ModelDownloadScreen(Screen[None]):
                     # Already downloaded: select it and start the service now.
                     self.manager_app.manager.set_env({"LLAMA_MODEL": choice, "LLAMA_ROUTER_MODE": "false", "LLAMA_ARG_HF_FILE": ""})
                     self.app.pop_screen()
-                    self.manager_app.call_after_refresh(lambda: self.manager_app._run_flow("start", lambda: self.manager_app.manager.start_service(force=True)))
+                    flow = "switch_model" if self.service_running else "start"
+                    self.manager_app.call_after_refresh(lambda: self.manager_app._run_flow(flow, lambda: self.manager_app.manager.start_service(force=True)))
                     return
                 self.app.pop_screen()
                 # Not on disk: close the chooser, then show the live download screen.
@@ -3296,7 +3317,7 @@ class WebSearchScreen(Screen[None]):
     .web-muted { color: #a8b2c0; }
     .web-select-hint { height: 1; color: #d3dae5; text-style: bold; }
     #profile-select { width: 1fr; height: 3; margin: 0; }
-    #profile-note { height: 1; color: #a8b2c0; padding: 0; }
+    #profile-note { height: auto; color: #a8b2c0; padding: 0; }
     .web-actions { height: auto; }
     .web-actions Button { width: auto; min-width: 10; height: 4; padding: 0 2; margin: 0 1 1 0; }
     #back { margin: 1 0; height: 4; min-width: 18; padding: 0 2; }
@@ -3326,19 +3347,21 @@ class WebSearchScreen(Screen[None]):
                 yield Static("Search page: http://localhost:8888", id="searxng-address", classes="web-muted")
                 yield LoadingIndicator(id="profile-loading")
             with Vertical(classes="web-card"):
+                yield Static("SEARXNG SERVICE", classes="web-title")
+                yield Static("SearXNG is optional and separate from the llama.cpp model service. Start it here, or use Set up & connect below to start it and configure OpenCode in one guided action.", classes="web-muted")
+                with Horizontal(classes="web-actions"):
+                    yield Button("Start SearXNG", id="start-searxng", disabled=True)
+                    yield Button("Stop", id="stop-searxng", disabled=True)
+                    yield Button("Restart", id="restart-searxng", disabled=True)
+                    yield Button("Remove container", id="remove-searxng", disabled=True)
+            with Vertical(classes="web-card"):
                 yield Static("OPENCODE PROFILE", classes="web-title")
                 yield Static("Loading profiles...", id="profile-select-hint", classes="web-select-hint")
                 yield Select([], prompt="Choose an OpenCode profile", id="profile-select", disabled=True)
-                yield Static("Each Windows or WSL profile has its own OpenCode configuration.", id="profile-note")
+                yield Static("Set up & connect starts SearXNG, downloads the OpenCode connector, and adds web search to the selected Desktop or CLI profile. Windows, macOS, Linux, and every WSL distro use their own global configuration.", id="profile-note")
                 with Horizontal(classes="web-actions"):
-                    yield Button("Configure or repair", id="configure", variant="primary", disabled=True)
+                    yield Button("Set up & connect", id="configure", variant="primary", disabled=True)
                     yield Button("Remove setup", id="undo", disabled=True)
-            with Vertical(classes="web-card"):
-                yield Static("SEARXNG SERVICE", classes="web-title")
-                with Horizontal(classes="web-actions"):
-                    yield Button("Start or repair", id="start-searxng", disabled=True)
-                    yield Button("Stop", id="stop-searxng", disabled=True)
-                    yield Button("Remove container", id="remove-searxng", disabled=True)
             yield RichLog(id="web-log", markup=False, wrap=True, highlight=False)
             yield Button("Back to dashboard", id="back")
         yield Footer()
@@ -3433,25 +3456,35 @@ class WebSearchScreen(Screen[None]):
         else:
             hint.update(f"Selected profile: {label}")
         configured = bool(profile.get("Configured"))
-        opencode_ready = profile.get("OpenCode") == "CLI available"
+        opencode_state = str(profile.get("OpenCode", "")).lower()
+        opencode_ready = opencode_state in ("cli available", "desktop available", "config found", "desktop profile found")
         docker_ready = profile.get("Docker") == "Available"
+        python_ready = profile.get("Python") == "Available"
+        mcp_conflict = bool(profile.get("Conflict"))
         state = "Web search is configured" if configured else "Web search is not configured"
-        readiness = "Ready to configure" if opencode_ready and docker_ready else "Setup requirements are missing"
+        readiness = "Ready to configure" if opencode_ready and docker_ready and python_ready and not mcp_conflict else "Setup requirements are missing"
         guidance = []
         if not self._host_docker_ready:
             readiness = "SearXNG needs Docker on this computer"
             guidance.append("Start Docker Desktop on Windows before configuring search")
         if not opencode_ready:
             if str(profile.get("Label", "")) == "Windows":
-                guidance.append("In Git Bash, run: curl -fsSL https://opencode.ai/v2/install | bash. A config folder alone is not enough")
+                guidance.append("Install or open OpenCode Desktop, or install the CLI. Desktop does not need the CLI on PATH")
             else:
-                guidance.append("Install the OpenCode CLI inside this Linux profile and verify with command -v opencode")
+                guidance.append("Install or open OpenCode in this profile. Desktop setup does not require the CLI")
         if not docker_ready:
             if str(profile.get("Label", "")).startswith("WSL:"):
                 distro = str(profile.get("Distro") or "this distro")
                 guidance.append(f"In Docker Desktop Settings > Resources > WSL Integration, enable {distro}, Apply & Restart, then run docker info inside it")
             else:
                 guidance.append("Start Docker Desktop and verify with docker info")
+        if not python_ready:
+            if str(profile.get("Label", "")) == "Windows":
+                guidance.append("Restart the manager from start.bat so its Python environment can be created")
+            else:
+                guidance.append("Install Python 3 inside this Linux profile and verify with python3 --version")
+        if mcp_conflict:
+            guidance.append("An unmanaged OpenCode MCP entry already uses llama-cpp-web-search. Rename or remove it before setup")
         details = f"{state}. {readiness}."
         if guidance:
             details += " " + ". ".join(guidance) + "."
@@ -3460,15 +3493,21 @@ class WebSearchScreen(Screen[None]):
         self.query_one("#profile-note", Static).update(details)
 
     def _set_profile_actions(self, profile: dict[str, Any] | None) -> None:
-        ready = bool(self._host_docker_ready and profile and profile.get("OpenCode") == "CLI available" and profile.get("Docker") == "Available")
+        open_code_state = str(profile.get("OpenCode", "")).lower() if profile else ""
+        open_code_ready = open_code_state in ("cli available", "desktop available", "config found", "desktop profile found")
+        ready = bool(self._host_docker_ready and profile and open_code_ready and profile.get("Docker") == "Available" and profile.get("Python") == "Available" and not profile.get("Conflict"))
         configured = bool(profile and profile.get("Configured"))
         self.query_one("#configure", Button).disabled = not ready or self._busy
         self.query_one("#undo", Button).disabled = not configured or self._busy
 
     def _set_service_actions(self) -> None:
         exists = self._service.lower() not in ("not installed", "unavailable")
-        self.query_one("#start-searxng", Button).disabled = self._busy or not self._host_docker_ready
-        self.query_one("#stop-searxng", Button).disabled = self._busy or not self._host_docker_ready or self._service.lower() != "running"
+        running = self._service.lower() == "running"
+        start = self.query_one("#start-searxng", Button)
+        start.label = "SearXNG already running" if running else "Install & start SearXNG" if self._service.lower() == "not installed" else "Start SearXNG"
+        start.disabled = self._busy or not self._host_docker_ready or running
+        self.query_one("#stop-searxng", Button).disabled = self._busy or not self._host_docker_ready or not running
+        self.query_one("#restart-searxng", Button).disabled = self._busy or not self._host_docker_ready or not running
         self.query_one("#remove-searxng", Button).disabled = self._busy or not self._host_docker_ready or not exists
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -3477,6 +3516,9 @@ class WebSearchScreen(Screen[None]):
             self.app.pop_screen()
             return
         if self._busy or not action:
+            return
+        if action == "start-searxng" and self._service.lower() == "running":
+            self.notify("SearXNG is already running. Use Stop or Restart instead.", title="SearXNG already running", severity="warning")
             return
         if action == "remove-searxng":
             self.app.push_screen(ConfirmRemoveScreen(), self._remove_confirmed)
@@ -3493,6 +3535,8 @@ class WebSearchScreen(Screen[None]):
             self.run_action("start", "")
         elif action == "stop-searxng":
             self.run_action("stop", "")
+        elif action == "restart-searxng":
+            self.run_action("restart", "")
 
     def _remove_confirmed(self, confirmed: bool | None) -> None:
         if confirmed:
@@ -3601,7 +3645,7 @@ class WebSearchActionScreen(Screen[bool]):
             heading = {"configure": "Web Search is installed and configured.", "start": "SearXNG is running and ready.", "stop": "SearXNG stopped. Its data is preserved.", "remove": "The SearXNG container was removed. Its data is preserved.", "undo": "Web Search was removed from the selected OpenCode profile."}.get(self.action_name, "The action completed successfully.")
             url_match = next((re.search(r"SearXNG is ready at (https?://\S+)", line) for line in reversed(self.output_lines) if "SearXNG is ready at " in line), None)
             url = url_match.group(1).rstrip(".,") if url_match else ""
-            next_step = "Restart OpenCode to load its updated settings." if self.action_name == "configure" else "Choose Configure or repair to connect an OpenCode profile." if self.action_name == "start" else ""
+            next_step = "Restart OpenCode to load its updated settings." if self.action_name == "configure" else "Choose Set up & connect to add search tools to an OpenCode profile." if self.action_name == "start" else ""
             result.update("✓  " + heading + (f"\nSearch page: {url}" if url else "") + (f"\n{next_step}" if next_step else ""))
         else:
             state.update("✕  SETUP NEEDS ATTENTION")
@@ -3698,10 +3742,10 @@ class ConfirmDeleteAllScreen(Screen[tuple[bool, bool] | None]):
         yield Header(show_clock=False)
         with Vertical(id="cleanup-confirm-page"):
             with Vertical(id="cleanup-confirm-card"):
-                yield Static("Full reset · remove app data and Docker resources", id="cleanup-confirm-title")
-                yield Static("Will remove: llama.cpp and SearXNG containers, their project images and network, saved settings and tokens, RAG and search data, the Python environment, app-managed OpenCode setup, and download history.")
-                yield Static("Downloaded and manually added model files are kept by default. Choose below to remove them too. Project source files and Git history stay.")
-                yield Checkbox("Also delete all model files (downloads, partial downloads, and manual GGUFs)", id="cleanup-remove-models")
+                yield Static("Full uninstall - remove tool-managed data and Docker resources", id="cleanup-confirm-title")
+                yield Static("The uninstall removes llama.cpp and SearXNG containers, their project images and networks, saved settings and tokens, RAG and search data, app virtual environments, download history, and app-managed OpenCode connections in Windows, the current macOS/Linux profile, and every registered WSL profile. A RAG-installed Python 3.12 package is removed only when its ownership record confirms the app installed it.")
+                yield Static("All downloaded models and partial downloads are removed. Manually added model files are kept unless you choose to remove them. Unrelated or modified OpenCode settings are left untouched. Project source files and Git history stay.")
+                yield Checkbox("Also delete manually added model files", id="cleanup-remove-models")
                 yield Static("This cannot be undone. Type DELETE to confirm.")
                 yield Input(placeholder="Type DELETE", id="cleanup-confirm-input")
                 with Horizontal(id="cleanup-confirm-actions"):

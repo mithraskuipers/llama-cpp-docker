@@ -11,9 +11,10 @@ $ErrorActionPreference = 'Stop'
 $root = (Get-Location).Path
 $envPath = Join-Path $root '.env'
 $statePath = Join-Path $root '.llama-cpp-docker-opencode.state'
-if (-not (Test-Path -LiteralPath $envPath)) { Copy-Item (Join-Path $root '.env.example') $envPath }
+if (-not $ListTargetsJson -and -not (Test-Path -LiteralPath $envPath)) { Copy-Item (Join-Path $root '.env.example') $envPath }
 
 function Get-EnvValue([string]$Name, [string]$Fallback) {
+    if (-not (Test-Path -LiteralPath $envPath)) { return $Fallback }
     $line = Get-Content -LiteralPath $envPath | Where-Object { $_ -match ('^\s*' + [regex]::Escape($Name) + '\s*=') } | Select-Object -Last 1
     if ($line -match ('^\s*' + [regex]::Escape($Name) + '\s*=\s*(.*)$')) {
         $value = $matches[1].Trim().Trim('"').Trim("'")
@@ -146,7 +147,7 @@ function Install-Manifest([string]$Directory) {
 }
 
 function Install-WindowsPlugin([string]$BaseURL, [int]$Context, [bool]$RouterMode) {
-    $pluginDirectory = Join-Path $env:USERPROFILE '.config/opencode/plugins'
+    $pluginDirectory = Join-Path $windowsConfig 'plugins'
     $null = New-Item -ItemType Directory -Force -Path $pluginDirectory
     if (-not (Test-ManagedFiles $pluginDirectory)) { throw 'Existing OpenCode plugin files were customized or are not owned by this app. They were left untouched.' }
     Copy-Item -LiteralPath (Join-Path $root 'docker/opencode-plugin/index.ts') -Destination (Join-Path $pluginDirectory 'llama-cpp-discovery.ts') -Force
@@ -214,10 +215,17 @@ $context = 8192
 [void][int]::TryParse((Get-EnvValue 'LLAMA_CTX' '8192'), [ref]$context)
 $routerMode = (Get-EnvValue 'LLAMA_ROUTER_MODE' 'false') -match '^(?i:true|yes|1|on)$'
 $windowsCommand = Get-Command opencode -ErrorAction SilentlyContinue
-$windowsConfig = Join-Path $env:USERPROFILE '.config/opencode'
+$windowsConfigBase = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $env:USERPROFILE '.config' }
+$windowsConfig = Join-Path $windowsConfigBase 'opencode'
+$desktopCandidates = @(
+    (Join-Path $env:LOCALAPPDATA 'Programs/opencode-desktop/opencode-desktop.exe'),
+    (Join-Path $env:LOCALAPPDATA 'Programs/opencode-desktop/OpenCode.exe'),
+    (Join-Path $env:LOCALAPPDATA 'Programs/OpenCode/OpenCode.exe')
+)
+$windowsDesktop = $desktopCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 $windowsPluginDirectory = Join-Path $windowsConfig 'plugins'
 $windowsPluginPresent = (Test-Path (Join-Path $windowsPluginDirectory 'llama-cpp-docker.manifest')) -or (Test-Path (Join-Path $windowsPluginDirectory 'llama-cpp-discovery.ts'))
-$windowsAvailable = [bool]$windowsCommand -or (Test-Path -LiteralPath $windowsConfig)
+$windowsAvailable = [bool]$windowsCommand -or [bool]$windowsDesktop -or (Test-Path -LiteralPath $windowsConfig)
 $script:wslCommand = Get-Command wsl.exe -ErrorAction SilentlyContinue
 $wslProfiles = @()
 $wslDefaultDistro = ''
@@ -270,8 +278,8 @@ if ($UndoAll) {
 }
 
 $targets = @()
-$windowsStatus = if ($windowsCommand) { 'Installed: ' + (& $windowsCommand.Source --version 2>$null | Select-Object -First 1) } elseif (Test-Path $windowsConfig) { 'Config found' } else { 'Not detected' }
-if ($windowsAvailable) { $targets += [pscustomobject]@{ Label = 'Windows'; Id = 'windows'; Distro = ''; Configured = $windowsPluginPresent; OpenCode = if($windowsCommand){'CLI available'}elseif(Test-Path $windowsConfig){'Config found'}else{'Not detected'} } }
+$windowsStatus = if ($windowsCommand) { 'CLI available: ' + (& $windowsCommand.Source --version 2>$null | Select-Object -First 1) } elseif ($windowsDesktop) { 'Desktop available' } elseif (Test-Path $windowsConfig) { 'Config found' } else { 'Not detected' }
+if ($windowsAvailable) { $targets += [pscustomobject]@{ Label = 'Windows'; Id = 'windows'; Distro = ''; Configured = $windowsPluginPresent; OpenCode = if($windowsCommand){'CLI available'}elseif($windowsDesktop){'Desktop available'}elseif(Test-Path $windowsConfig){'Config found'}else{'Not detected'} } }
 foreach ($profile in $wslProfiles) {
     if ($profile.Available) { $targets += [pscustomobject]@{ Label = "WSL: $($profile.Distro)"; Id = "wsl:$($profile.Distro)"; Distro = $profile.Distro; Configured = $profile.Configured; OpenCode = $profile.OpenCode } }
 }
@@ -314,7 +322,7 @@ if ($Target) {
 if ($Action -eq 'reset-profile') {
     if (-not $ConfirmReset) { throw 'Full OpenCode profile reset requires the explicit confirmation shown in the manager.' }
     if ($selectedTarget.Id -eq 'windows') {
-        $profileConfig = Join-Path $env:USERPROFILE '.config/opencode'
+        $profileConfig = $windowsConfig
         if (Test-Path -LiteralPath $profileConfig) { Remove-Item -LiteralPath $profileConfig -Recurse -Force }
         $null = New-Item -ItemType Directory -Force -Path $profileConfig
         Write-Host "Erased all OpenCode settings in $profileConfig and recreated an empty profile folder." -ForegroundColor Green

@@ -1,6 +1,6 @@
 param(
     [switch]$StatusJson,
-    [ValidateSet('configure','undo','start','stop','remove')][string]$Action,
+    [ValidateSet('configure','undo','start','restart','stop','remove')][string]$Action,
     [string]$Target
 )
 
@@ -14,10 +14,11 @@ if ($root -match '^\\\\wsl(?:\$|\.localhost)\\[^\\]+\\mnt\\([a-z])\\(.*)$') {
 }
 Set-Location $root
 $envPath = Join-Path $root '.env'
-$configRoot = Join-Path $env:USERPROFILE '.config/opencode'
+$configBase = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $env:USERPROFILE '.config' }
+$configRoot = Join-Path $configBase 'opencode'
 $statePath = Join-Path $configRoot '.llama-cpp-docker-websearch.state.json'
 $commandPath = Join-Path $configRoot 'commands/llama-search.md'
-$mcpImage = 'isokoliuk/mcp-searxng:2.11.0'
+$mcpImage = 'isokoliuk/mcp-searxng:2.14.0'
 $mcpServer = 'llama-cpp-web-search'
 $networkName = 'llama-cpp-docker-websearch'
 $marker = '<!-- managed-by: llama-cpp-docker -->'
@@ -64,7 +65,8 @@ function Invoke-WslTarget([string]$Action, [string]$Distro) {
     # usage code (2).
     $command = 'printf "%s" "$script64" | base64 -d | bash -s -- web-search-target ' + $Action + ' "$patcher64"'
     $payload = "script64='$script64'`npatcher64='$patcher64'`n$command`n"
-    Write-Host "Updating web search in WSL profile '$Distro'..." -ForegroundColor Cyan
+    if ($Action -eq 'check') { Write-Host "Checking the OpenCode MCP profile in WSL '$Distro'..." -ForegroundColor Cyan }
+    else { Write-Host "Updating web search in WSL profile '$Distro'..." -ForegroundColor Cyan }
     Invoke-WslStream $command $Distro $payload
     if ($script:wslStreamExitCode -ne 0) { throw "Web search setup failed in WSL '$Distro' with exit code $($script:wslStreamExitCode). Review the streamed output above." }
 }
@@ -225,21 +227,52 @@ function Start-Searxng {
     for ($attempt=0; $attempt -lt 45; $attempt++) {
         try {
             $reply = Invoke-RestMethod -Uri "http://127.0.0.1:$port/search?q=llama.cpp&format=json" -TimeoutSec 3
-            if ($null -ne $reply.results) { Write-Host "SearXNG is ready at http://localhost:$port" -ForegroundColor Green; return $true }
+            if ($null -ne $reply.results -and @($reply.results).Count -gt 0) { Write-Host "SearXNG is ready at http://localhost:$port" -ForegroundColor Green; return $true }
         } catch { }
         if (($attempt + 1) % 5 -eq 0) { Write-Host "Waiting for SearXNG to become ready ($((($attempt + 1) * 2)) seconds)..." -ForegroundColor Gray }
         Start-Sleep -Seconds 2
     }
-    Write-Host 'SearXNG did not return JSON search results within 90 seconds. Recent logs:' -ForegroundColor Red
+    Write-Host 'SearXNG did not return any JSON search results within 90 seconds. Recent logs:' -ForegroundColor Red
+    Write-Host 'If JSON format is disabled, update .data/searxng/config/settings.yml so search.formats includes json, then restart SearXNG.' -ForegroundColor Yellow
     docker logs --tail 60 llama-cpp-searxng
     return $false
+}
+function Wait-SearxngReady {
+    $port = Get-RunningSearxngPort
+    if (-not $port) { $port = Get-EnvValue 'SEARXNG_PORT' '8888' }
+    for ($attempt=0; $attempt -lt 45; $attempt++) {
+        try {
+            $reply = Invoke-RestMethod -Uri "http://127.0.0.1:$port/search?q=llama.cpp&format=json" -TimeoutSec 3
+            if ($null -ne $reply.results -and @($reply.results).Count -gt 0) { Write-Host "SearXNG is ready at http://localhost:$port" -ForegroundColor Green; return $true }
+        } catch { }
+        if (($attempt + 1) % 5 -eq 0) { Write-Host "Waiting for SearXNG to become ready ($((($attempt + 1) * 2)) seconds)..." -ForegroundColor Gray }
+        Start-Sleep -Seconds 2
+    }
+    Write-Host 'SearXNG did not return any JSON search results within 90 seconds. Recent logs:' -ForegroundColor Red
+    Write-Host 'If JSON format is disabled, update .data/searxng/config/settings.yml so search.formats includes json, then restart SearXNG.' -ForegroundColor Yellow
+    docker logs --tail 60 llama-cpp-searxng
+    return $false
+}
+function Restart-Searxng {
+    Invoke-NativeStream 'docker' @('compose','--project-name','llama-cpp-websearch','--env-file','.env','-f','docker/docker-compose.searxng.yml','restart','searxng')
+    if ($script:nativeStreamExitCode -ne 0) { throw 'Docker could not restart SearXNG.' }
+    if (-not (Wait-SearxngReady)) { throw 'SearXNG did not become ready after restart.' }
+    return $true
 }
 function Get-ProfileTargets {
     $targets = @(); $opencode = Get-Command opencode -ErrorAction SilentlyContinue
     $config = Test-Path -LiteralPath $configRoot
     $dockerAvailable = (Invoke-NativeCapture 'docker' @('info','--format={{.ServerVersion}}')).ExitCode -eq 0
+    $pythonAvailable = Test-Path -LiteralPath (Join-Path $root '.venv/Scripts/python.exe')
     $configured = Test-Path -LiteralPath $statePath
-    $targets += [pscustomobject]@{ Label='Windows'; Distro=''; OpenCode=if($opencode){'CLI available'}elseif($config){'Config found'}else{'Not detected'}; Docker=if($dockerAvailable){'Available'}else{'Unavailable'}; Configured=$configured; Command=$opencode }
+    $desktopCandidates = @(
+        (Join-Path $env:LOCALAPPDATA 'Programs/opencode-desktop/opencode-desktop.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs/opencode-desktop/OpenCode.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs/OpenCode/OpenCode.exe')
+    )
+    $desktop = $desktopCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    $openCodeState = if($opencode){'CLI available'}elseif($desktop){'Desktop available'}elseif($config){'Config found'}else{'Not detected'}
+    $targets += [pscustomobject]@{ Label='Windows'; Distro=''; OpenCode=$openCodeState; Docker=if($dockerAvailable){'Available'}else{'Unavailable'}; Python=if($pythonAvailable){'Available'}else{'Unavailable'}; Configured=$configured; Command=$opencode }
     if ($script:wslCommand) {
         $list = @(& $script:wslCommand.Source --list --quiet 2>$null)
         foreach ($raw in $list) {
@@ -248,17 +281,27 @@ function Get-ProfileTargets {
             $probe = Invoke-Wsl 'command -v opencode >/dev/null 2>&1 || test -x "$HOME/.opencode/bin/opencode"' $distro
             $configProbe = Invoke-Wsl 'test -d "${XDG_CONFIG_HOME:-$HOME/.config}/opencode"' $distro
             $dockerProbe = Invoke-Wsl 'docker info >/dev/null 2>&1' $distro
-            $pluginProbe = Invoke-Wsl 'test -f "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/.llama-cpp-docker-websearch.state"' $distro
+            $pythonProbe = Invoke-Wsl 'command -v python3 >/dev/null 2>&1' $distro
+            $pluginProbe = Invoke-Wsl 'cfg="$(opencode debug paths config 2>/dev/null | tail -n 1 | tr -d "\r")"; case "$cfg" in /*) [ -d "$cfg" ] || cfg="$(dirname -- "$cfg")" ;; *) cfg="${XDG_CONFIG_HOME:-$HOME/.config}/opencode" ;; esac; test -f "$cfg/.llama-cpp-docker-websearch.state"' $distro
             $available = ($probe.ExitCode -eq 0)
             $hasConfig = ($configProbe.ExitCode -eq 0)
-            $targets += [pscustomobject]@{ Label="WSL: $distro"; Distro=$distro; OpenCode=if($available){'CLI available'}elseif($hasConfig){'Config found'}else{'Not detected'}; Docker=if($dockerProbe.ExitCode -eq 0){'Available'}else{'Unavailable'}; Configured=($pluginProbe.ExitCode -eq 0); Command=$null; Available=$available }
+            $targets += [pscustomobject]@{ Label="WSL: $distro"; Distro=$distro; OpenCode=if($available){'CLI available'}elseif($hasConfig){'Config found'}else{'Not detected'}; Docker=if($dockerProbe.ExitCode -eq 0){'Available'}else{'Unavailable'}; Python=if($pythonProbe.ExitCode -eq 0){'Available'}else{'Unavailable'}; Configured=($pluginProbe.ExitCode -eq 0); Command=$null; Available=$available }
         }
     }
     return $targets
 }
+function Test-TargetMcpConflict($Profile) {
+    if ($Profile.Configured -or $Profile.OpenCode -eq 'Not detected') { return $false }
+    if ($Profile.Distro) {
+        $result = Invoke-Wsl 'opencode mcp list 2>&1 || true' $Profile.Distro
+        return $result.Output -like "*$mcpServer*"
+    }
+    $python = Join-Path $root '.venv/Scripts/python.exe'
+    if (-not (Test-Path -LiteralPath $python)) { return $false }
+    $result = Invoke-NativeCapture $python @((Join-Path $root 'docker/set-opencode-mcp-protocol.py'),'--check',$configRoot,$mcpServer)
+    return $result.ExitCode -eq 3 -or $result.ExitCode -eq 1
+}
 function Configure-WindowsTarget {
-    $opencode = $targets[0].Command
-    if (-not $opencode) { throw 'OpenCode CLI is not available in Windows. Install or add the opencode command to PATH, then retry.' }
     $python = Join-Path $root '.venv/Scripts/python.exe'
     if (-not (Test-Path -LiteralPath $python)) { throw 'The project Python environment is missing. Restart the manager from start.bat, then retry.' }
     $null = New-Item -ItemType Directory -Force -Path $configRoot,(Join-Path $configRoot 'commands')
@@ -274,15 +317,18 @@ function Configure-WindowsTarget {
         Write-Host 'Web search is configured for Windows OpenCode using the compatible legacy MCP handshake.' -ForegroundColor Green; return
     }
     if (Test-Path -LiteralPath $commandPath) { throw "The global command $commandPath already exists and was left untouched." }
-    $list = Invoke-NativeCapture $opencode.Source @('mcp','list')
-    if ($list.Output -like "*$mcpServer*") { throw "An MCP server named $mcpServer already exists but is not managed by this app. It was left untouched." }
+    $check = Invoke-NativeCapture $python @((Join-Path $root 'docker/set-opencode-mcp-protocol.py'),'--check',$configRoot,$mcpServer)
+    if ($check.ExitCode -eq 3) { throw "An MCP server named $mcpServer already exists but is not managed by this app. It was left untouched." }
+    if ($check.ExitCode -ne 0) { throw "OpenCode config could not be inspected safely: $($check.Output)" }
     $backups = @(); foreach ($name in @('opencode.json','opencode.jsonc')) {
         $path = Join-Path $configRoot $name; $exists = Test-Path -LiteralPath $path; $before = if($exists){Get-Hash $path}else{''}; $backupName = ".llama-cpp-docker-websearch.backup.$name"
         if ($exists) { Copy-Item -LiteralPath $path -Destination (Join-Path $configRoot $backupName) -Force }
         $backups += [pscustomobject]@{ Name=$name; BeforeExists=$exists; BeforeHash=$before; AfterHash=''; BackupName=$backupName }
     }
-    $opencodeArgs = @('mcp','add',$mcpServer,'--global','--env','SEARXNG_URL=http://searxng:8080','--','docker','run','--rm','-i','--network',$networkName,'-e','SEARXNG_URL',$mcpImage)
-    $add = Invoke-NativeCapture $opencode.Source $opencodeArgs
+    $dockerCommand = Get-Command docker -ErrorAction SilentlyContinue
+    if (-not $dockerCommand) { throw 'Docker CLI is unavailable on Windows. Start Docker Desktop and verify docker info before connecting OpenCode.' }
+    $opencodeArgs = @('--add',$configRoot,$mcpServer,$dockerCommand.Source,$networkName,$mcpImage)
+    $add = Invoke-NativeCapture $python @((Join-Path $root 'docker/set-opencode-mcp-protocol.py') + $opencodeArgs)
     if ($add.ExitCode -ne 0) {
         Write-Host $add.Output -ForegroundColor Red
         foreach ($item in $backups) { $path=Join-Path $configRoot $item.Name; if($item.BeforeExists){Copy-Item (Join-Path $configRoot $item.BackupName) $path -Force}else{Remove-Item $path -Force -ErrorAction SilentlyContinue}; Remove-Item (Join-Path $configRoot $item.BackupName) -Force -ErrorAction SilentlyContinue }
@@ -302,18 +348,29 @@ function Configure-WindowsTarget {
     [System.IO.File]::WriteAllText($statePath,($state | ConvertTo-Json -Depth 8),[System.Text.UTF8Encoding]::new($false))
     Write-Host $add.Output
     Write-Host $patch.Output
-    Write-Host 'Configured web search in Windows OpenCode. Restart OpenCode and use /llama-search <question>.' -ForegroundColor Green
+    Write-Host 'Configured web search in the Windows OpenCode global profile. This works with OpenCode Desktop or the CLI; restart OpenCode and use /llama-search <question>.' -ForegroundColor Green
 }
 function Undo-WindowsTarget {
     if (-not (Test-Path -LiteralPath $statePath)) { Write-Host 'No app-managed SearXNG setup was found for Windows OpenCode.' -ForegroundColor Yellow; return }
+    $python = Join-Path $root '.venv/Scripts/python.exe'
     $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json; $complete=$true
     if (Test-Path -LiteralPath $commandPath) {
-        if ((Get-Content -LiteralPath $commandPath -Raw).Contains($marker) -and (Get-Hash $commandPath) -eq $state.CommandHash) { Remove-Item -LiteralPath $commandPath -Force; Write-Host 'Removed /llama-search.' -ForegroundColor Green }
+        if ((Get-Content -LiteralPath $commandPath -Raw).Contains($marker)) { Remove-Item -LiteralPath $commandPath -Force; Write-Host 'Removed /llama-search.' -ForegroundColor Green }
         else { Write-Host 'The search command changed after setup, so it was kept.' -ForegroundColor Yellow; $complete=$false }
     }
     foreach ($item in $state.ConfigFiles) {
         $path=Join-Path $configRoot $item.Name; $actual=if(Test-Path $path){Get-Hash $path}else{'missing'}
-        if ($actual -ne $item.AfterHash) { Write-Host "OpenCode config $($item.Name) changed after setup, so it was kept." -ForegroundColor Yellow; $complete=$false; continue }
+        if ($actual -ne $item.AfterHash) {
+            Write-Host "OpenCode config $($item.Name) changed after setup; keeping its edits while removing the manager's SearXNG entry." -ForegroundColor Yellow
+            $remove = Invoke-NativeCapture $python @((Join-Path $root 'docker/set-opencode-mcp-protocol.py'),'--remove',$configRoot,$mcpServer,'isokoliuk/mcp-searxng|llama-cpp-docker-websearch')
+            $check = Invoke-NativeCapture $python @((Join-Path $root 'docker/set-opencode-mcp-protocol.py'),'--check',$configRoot,$mcpServer)
+            if ($remove.ExitCode -ne 0 -or $check.ExitCode -ne 0) {
+                Write-Host "The SearXNG entry in $($item.Name) did not pass managed ownership checks and was kept." -ForegroundColor Yellow
+                $complete=$false; continue
+            }
+            Remove-Item -LiteralPath (Join-Path $configRoot $item.BackupName) -Force -ErrorAction SilentlyContinue
+            continue
+        }
         if ($item.BeforeExists) { Copy-Item -LiteralPath (Join-Path $configRoot $item.BackupName) -Destination $path -Force }
         else { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
         Remove-Item -LiteralPath (Join-Path $configRoot $item.BackupName) -Force -ErrorAction SilentlyContinue
@@ -322,9 +379,24 @@ function Undo-WindowsTarget {
     else { Write-Host 'Changed files were kept. Review them, then run Undo again if appropriate.' -ForegroundColor Yellow }
 }
 
-if (-not (Test-Path -LiteralPath $envPath)) { Copy-Item (Join-Path $root '.env.example') $envPath }
+if (-not $StatusJson -and $Action -notin @('undo','check') -and -not (Test-Path -LiteralPath $envPath)) { Copy-Item (Join-Path $root '.env.example') $envPath }
 if ($Action) { Write-Host 'Checking Docker and OpenCode profiles before setup...' -ForegroundColor Cyan }
+$windowsOpenCode = Get-Command opencode -ErrorAction SilentlyContinue
+if ($windowsOpenCode) {
+    $configProbe = Invoke-NativeCapture $windowsOpenCode.Source @('debug','paths','config')
+    if ($configProbe.ExitCode -ne 0 -or -not $configProbe.Output.Trim()) { $configProbe = Invoke-NativeCapture $windowsOpenCode.Source @('path','config') }
+    if ($configProbe.ExitCode -eq 0) {
+        $reportedConfig = (($configProbe.Output -split '\r?\n' | Where-Object { $_.Trim() } | Select-Object -Last 1).Trim())
+        if ([System.IO.Path]::IsPathRooted($reportedConfig)) {
+            if (Test-Path -LiteralPath $reportedConfig -PathType Container) { $configRoot = $reportedConfig }
+            elseif ([System.IO.Path]::GetExtension($reportedConfig) -in @('.json','.jsonc')) { $configRoot = Split-Path -Parent $reportedConfig }
+            $statePath = Join-Path $configRoot '.llama-cpp-docker-websearch.state.json'
+            $commandPath = Join-Path $configRoot 'commands/llama-search.md'
+        }
+    }
+}
 $targets = @(Get-ProfileTargets)
+foreach ($profile in $targets) { $profile | Add-Member -NotePropertyName Conflict -NotePropertyValue (Test-TargetMcpConflict $profile) -Force }
 $serviceProbe = Invoke-NativeCapture 'docker' @('inspect','--format={{.State.Status}}','llama-cpp-searxng')
 $serviceState = $serviceProbe.Output.Trim()
 if ($serviceProbe.ExitCode -ne 0 -and $serviceState -match '(?i)no such (object|container)|not found') { $serviceState = 'not installed' }
@@ -332,7 +404,7 @@ elseif ($serviceProbe.ExitCode -ne 0) { $serviceState = 'unavailable' }
 elseif (-not $serviceState) { $serviceState = 'not installed' }
 
 if ($StatusJson) {
-    $profiles = @($targets | ForEach-Object { [ordered]@{ Label=$_.Label; Distro=$_.Distro; OpenCode=$_.OpenCode; Docker=$_.Docker; Configured=[bool]$_.Configured } })
+    $profiles = @($targets | ForEach-Object { [ordered]@{ Label=$_.Label; Distro=$_.Distro; OpenCode=$_.OpenCode; Docker=$_.Docker; Python=$_.Python; Configured=[bool]$_.Configured; Conflict=[bool]$_.Conflict } })
     $reportedPort = Get-RunningSearxngPort
     if (-not $reportedPort) { $reportedPort = Get-EnvValue 'SEARXNG_PORT' '8888' }
     [ordered]@{ Service=$serviceState; Port=$reportedPort; Profiles=$profiles } | ConvertTo-Json -Compress -Depth 5
@@ -344,8 +416,13 @@ if ($Action) {
             $selectedTarget = $targets | Where-Object { $_.Label -eq $Target -or $_.Distro -eq $Target } | Select-Object -First 1
             if (-not $selectedTarget) { throw "OpenCode profile '$Target' was not found." }
             if ($Action -eq 'configure') {
-                if ($selectedTarget.OpenCode -ne 'CLI available') { throw "OpenCode CLI is unavailable in $($selectedTarget.Label)." }
+                $hostProfile = $targets | Where-Object { $_.Label -eq 'Windows' } | Select-Object -First 1
+                if (-not $hostProfile -or $hostProfile.Docker -ne 'Available') { throw 'Docker is unavailable on the Windows host. Start Docker Desktop and verify docker info before setting up SearXNG.' }
+                if ($selectedTarget.OpenCode -eq 'Not detected') { throw "OpenCode Desktop or its global config was not found in $($selectedTarget.Label). Install or open OpenCode, then refresh profiles." }
                 if ($selectedTarget.Docker -ne 'Available') { throw "Docker is unavailable in $($selectedTarget.Label). Enable Docker Desktop WSL Integration for this distro, then verify 'docker info'." }
+                if ($selectedTarget.Python -ne 'Available') { throw "Python 3 is required in $($selectedTarget.Label) to safely update OpenCode's JSONC config. Install Python 3 there, then retry." }
+                if ($selectedTarget.Conflict) { throw "The MCP server name '$mcpServer' is already used by an unmanaged OpenCode entry in $($selectedTarget.Label). Rename or remove that entry, then retry." }
+                if ($selectedTarget.Distro) { Invoke-WslTarget 'check' $selectedTarget.Distro }
                 if (-not (Start-Searxng)) { throw 'SearXNG did not become ready. Review the service output above.' }
                 Write-Host "Downloading the OpenCode search connector image ($mcpImage)..." -ForegroundColor Cyan
                 Invoke-NativeStream 'docker' @('pull',$mcpImage)
@@ -355,6 +432,8 @@ if ($Action) {
             else { Undo-WindowsTarget }
         } elseif ($Action -eq 'start') {
             if (-not (Start-Searxng)) { throw 'SearXNG did not become ready. Review the service output above.' }
+        } elseif ($Action -eq 'restart') {
+            Restart-Searxng | Out-Null
         } elseif ($Action -eq 'stop') {
             docker compose --project-name llama-cpp-websearch --env-file .env -f docker/docker-compose.searxng.yml stop searxng
             if ($LASTEXITCODE -ne 0) { throw 'Docker could not stop SearXNG.' }
@@ -381,26 +460,37 @@ if ($Action) {
 
 function Get-TargetBlockers($Target) {
     $blockers = @()
-    if ($Target.OpenCode -ne 'CLI available') {
-        $blockers += if ($Target.OpenCode -eq 'Config found') { 'OpenCode CLI missing' } else { 'OpenCode not found' }
+    $hostProfile = $targets | Where-Object { $_.Label -eq 'Windows' } | Select-Object -First 1
+    if ($Target.Label -ne 'Windows' -and (-not $hostProfile -or $hostProfile.Docker -ne 'Available')) { $blockers += 'Docker unavailable on Windows host' }
+    if ($Target.OpenCode -eq 'Not detected') {
+        $blockers += 'OpenCode Desktop or config not found'
     }
     if ($Target.Docker -ne 'Available') { $blockers += 'Docker unavailable' }
+    if ($Target.Python -ne 'Available') { $blockers += 'Python 3 unavailable' }
+    if ($Target.Conflict) { $blockers += 'MCP server name already in use' }
     return $blockers
 }
 function Show-TargetGuidance($Target) {
+    if ($Target.Conflict) {
+        Write-Host "An unmanaged OpenCode MCP entry already uses '$mcpServer'. Rename or remove that entry before setup." -ForegroundColor Yellow
+    }
+    $hostProfile = $targets | Where-Object { $_.Label -eq 'Windows' } | Select-Object -First 1
+    if (-not $hostProfile -or $hostProfile.Docker -ne 'Available') {
+        Write-Host 'Start Docker Desktop on Windows and verify from PowerShell: docker info' -ForegroundColor Yellow
+    }
     if ($Target.Distro) {
-        if ($Target.OpenCode -ne 'CLI available') {
-            Write-Host 'Open a terminal in this WSL distro and verify: command -v opencode' -ForegroundColor Yellow
-            Write-Host 'Install the OpenCode CLI inside this distro. A Windows install is separate.' -ForegroundColor Yellow
+        if ($Target.OpenCode -eq 'Not detected') {
+            Write-Host 'Install the OpenCode CLI inside this WSL distro, or open OpenCode in this distro and refresh profiles.' -ForegroundColor Yellow
         }
         if ($Target.Docker -ne 'Available') {
             Write-Host 'Enable this distro in Docker Desktop > Settings > Resources > WSL Integration, then Apply & Restart.' -ForegroundColor Yellow
             Write-Host 'In a new terminal in this distro, verify: docker info' -ForegroundColor Yellow
         }
-    } elseif ($Target.OpenCode -ne 'CLI available') {
-        Write-Host 'Install the Windows OpenCode CLI. Run this in Git Bash, or in Command Prompt when Git Bash is on PATH:' -ForegroundColor Yellow
-        Write-Host '  curl -fsSL https://opencode.ai/v2/install | bash' -ForegroundColor Cyan
-        Write-Host 'Then open a new terminal and verify: opencode --version' -ForegroundColor Yellow
+        if ($Target.Python -ne 'Available') { Write-Host 'Install Python 3 in this WSL distro and verify: python3 --version' -ForegroundColor Yellow }
+    } elseif ($Target.OpenCode -eq 'Not detected') {
+        Write-Host 'Install OpenCode Desktop or OpenCode CLI for Windows, then refresh profiles. Desktop does not need the CLI on PATH.' -ForegroundColor Yellow
+    } elseif ($Target.Python -ne 'Available') {
+        Write-Host 'The manager Python environment is missing. Restart the manager from start.bat so it can be created, then retry.' -ForegroundColor Yellow
     }
 }
 
@@ -412,7 +502,7 @@ $addressPort = Get-RunningSearxngPort
 if (-not $addressPort) { $addressPort = Get-EnvValue 'SEARXNG_PORT' '8888' }
 Write-Host ('  SearXNG  {0}' -f $serviceLabel) -ForegroundColor $serviceColor
 Write-Host "  Address  http://localhost:$addressPort" -ForegroundColor Gray
-Write-Host '  Profile setup needs OpenCode CLI and Docker in that same environment.' -ForegroundColor Gray
+Write-Host '  Profile setup works with OpenCode Desktop or CLI and needs Docker in that same environment.' -ForegroundColor Gray
 Write-Host '  WSL profiles also need Docker Desktop integration enabled for that distro.' -ForegroundColor Gray
 Write-Host ''
 Write-Host 'OPENCODE PROFILES' -ForegroundColor Cyan
@@ -431,17 +521,24 @@ Write-Host 'OPENCODE' -ForegroundColor Cyan
 Write-Host '  1. Manage an OpenCode profile'
 Write-Host ''
 Write-Host 'SEARXNG SERVICE' -ForegroundColor Cyan
-Write-Host '  2. Start or repair SearXNG'
-Write-Host '  3. Stop SearXNG'
-Write-Host '  4. Remove the container (keeps settings and data)'
+$serviceRunning = $serviceState -eq 'running'
+if ($serviceRunning) {
+    Write-Host '  2. Stop SearXNG'
+    Write-Host '  3. Restart SearXNG'
+    Write-Host '  4. Remove the container (keeps settings and data)'
+} else {
+    Write-Host '  2. Start or repair SearXNG'
+    Write-Host '  3. Remove the container (keeps settings and data)'
+}
 Write-Host ''
 Write-Host '  Q. Back to the main menu' -ForegroundColor Gray
 Write-Host ''
 while ($true) {
     $choice=Read-Host 'Select an option'
     if ($choice -match '^(?i:q)$') { Write-Host 'Returning to the main menu.'; exit 0 }
-    if ($choice -in @('1','2','3','4')) { break }
-    Write-Host 'Enter 1 to 4, or Q to go back.' -ForegroundColor Yellow
+    $validChoices = if ($serviceRunning) { @('1','2','3','4') } else { @('1','2','3') }
+    if ($choice -in $validChoices) { break }
+    Write-Host 'Choose one of the listed numbers, or Q to go back.' -ForegroundColor Yellow
 }
 switch ($choice) {
     '1' {
@@ -491,7 +588,13 @@ switch ($choice) {
         }
         exit 0
     }
-    '2' { if (-not (Start-Searxng)) { exit 1 } }
-    '3' { docker compose --project-name llama-cpp-websearch --env-file .env -f docker/docker-compose.searxng.yml stop searxng; Write-Host 'SearXNG stopped. Its settings and data are preserved.' -ForegroundColor Gray }
+    '2' {
+        if ($serviceRunning) { docker compose --project-name llama-cpp-websearch --env-file .env -f docker/docker-compose.searxng.yml stop searxng; if ($LASTEXITCODE -ne 0) { exit 1 }; Write-Host 'SearXNG stopped. Its settings and data are preserved.' -ForegroundColor Gray }
+        elseif (-not (Start-Searxng)) { exit 1 }
+    }
+    '3' {
+        if ($serviceRunning) { Restart-Searxng | Out-Null }
+        else { $answer=Read-Host 'Remove the SearXNG container? Settings and data will be kept. [y/N]'; if($answer -match '^(?i:y|yes)$'){docker rm -f llama-cpp-searxng 2>$null | Out-Null; Write-Host 'Container removed. Settings and data are kept.' -ForegroundColor Green}else{Write-Host 'Cancelled.' -ForegroundColor Gray} }
+    }
     '4' { $answer=Read-Host 'Remove the SearXNG container? Settings and data will be kept. [y/N]'; if($answer -match '^(?i:y|yes)$'){docker rm -f llama-cpp-searxng 2>$null | Out-Null; Write-Host 'Container removed. Settings and data are kept.' -ForegroundColor Green}else{Write-Host 'Cancelled.' -ForegroundColor Gray} }
 }

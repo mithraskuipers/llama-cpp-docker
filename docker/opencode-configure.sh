@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-cd -- "$(dirname -- "$(readlink -f -- "$0")")/.."
+script_dir="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+cd "$script_dir/.."
 
 # Prefer a native WSL OpenCode binary over a Windows shim under /mnt/..., which
 # would report the Windows install and its config rather than this profile.
@@ -22,31 +23,44 @@ save_env_value() {
     $0 ~ pattern { if (!written) { print key "=" value; written=1 } next }
     { print }
     END { if (!written) print key "=" value }
-  ' .env > "$tmp" && mv -- "$tmp" .env
+  ' .env > "$tmp" && mv "$tmp" .env
 }
 remove_env_value() {
   local key="$1" tmp=".env.opencode-$$.tmp"
-  awk -v key="$key" '$0 !~ "^[[:space:]]*" key "[[:space:]]*=" { print }' .env > "$tmp" && mv -- "$tmp" .env
+  awk -v key="$key" '$0 !~ "^[[:space:]]*" key "[[:space:]]*=" { print }' .env > "$tmp" && mv "$tmp" .env
 }
 state_value() { sed -n "s/^$1=//p" .llama-cpp-docker-opencode.state 2>/dev/null | tail -n 1 | tr -d '\r' || true; }
 state_set() {
   local key="$1" value="$2" tmp=".llama-cpp-docker-opencode.state.$$"
   awk -F= -v key="$key" -v value="$value" 'BEGIN{done=0} {sub(/\r$/, "")} $1==key {if(!done){print key "=" value; done=1}; next} {print} END{if(!done) print key "=" value}' \
     .llama-cpp-docker-opencode.state 2>/dev/null > "$tmp" || true
-  mv -- "$tmp" .llama-cpp-docker-opencode.state
+  mv "$tmp" .llama-cpp-docker-opencode.state
 }
 env_has_key() { grep -Eq "^[[:space:]]*$1[[:space:]]*=" .env; }
 env_raw_value() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" .env | tail -n 1 | tr -d '\r'; }
-file_hash() { sha256sum -- "$1" | awk '{print $1}'; }
+file_hash() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'
+  else shasum -a 256 "$1" | awk '{print $1}'; fi
+}
+lowercase() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 target_profile=linux
 grep -qi microsoft /proc/version 2>/dev/null && target_profile=wsl || true
 if [[ "${1:-}" == --list-targets-json ]]; then
-  label='This Linux profile'
+  label='This computer'
   [[ "$target_profile" == wsl ]] && label="WSL: ${WSL_DISTRO_NAME:-Linux}"
   configured=false
-  [[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/llama-cpp-docker.manifest" || -f "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/llama-cpp-discovery.ts" ]] && configured=true
+  config_root="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
+  [[ -f "$config_root/plugins/llama-cpp-docker.manifest" || -f "$config_root/plugins/llama-cpp-discovery.ts" ]] && configured=true
   opencode_status='Not detected'
-  command -v opencode >/dev/null 2>&1 && opencode_status='CLI available'
+  desktop_available=false
+  if [[ "$(uname -s 2>/dev/null || true)" == Darwin ]]; then
+    [[ -d /Applications/OpenCode.app || -d "$HOME/Applications/OpenCode.app" ]] && desktop_available=true
+  else
+    if command -v opencode-desktop >/dev/null 2>&1 || [[ -f /usr/share/applications/opencode.desktop || -f /usr/share/applications/opencode-desktop.desktop || -f "$HOME/.local/share/applications/opencode.desktop" || -f "$HOME/.local/share/applications/opencode-desktop.desktop" ]]; then desktop_available=true; fi
+  fi
+  if command -v opencode >/dev/null 2>&1; then opencode_status='CLI available'
+  elif [[ "$desktop_available" == true ]]; then opencode_status='Desktop available'
+  elif [[ -d "$config_root" ]]; then opencode_status='Config found'; fi
   python3 - "$label" "$target_profile" "$configured" "$opencode_status" <<'PY'
 import json, sys
 label, target_id, configured, opencode = sys.argv[1:]
@@ -86,9 +100,9 @@ state_remove_target() {
 undo_linux_setup() {
   local plugin_dir="$config_root/plugins" plugin="$config_root/plugins/llama-cpp-discovery.ts" settings="$config_root/plugins/llama-cpp-discovery.settings.json" manifest="$config_root/plugins/llama-cpp-docker.manifest" app_id expected_plugin expected_settings current_targets new_targets target previous_mode previous_max applied_mode applied_max target_id="$target_profile"
   if [[ ! -f "$manifest" ]]; then
-    if [[ -f "$plugin" ]] && cmp -s -- "$plugin" docker/opencode-plugin/index.ts; then
-      rm -- "$plugin"
-      if [[ -f "$settings" ]] && grep -Eq '^\{"baseURL":"http[^"]+","context":[0-9]+,"routerMode":(true|false)\}$' "$settings"; then rm -- "$settings"; fi
+    if [[ -f "$plugin" ]] && cmp -s "$plugin" docker/opencode-plugin/index.ts; then
+      rm "$plugin"
+      if [[ -f "$settings" ]] && grep -Eq '^\{"baseURL":"http[^"]+","context":[0-9]+,"routerMode":(true|false)\}$' "$settings"; then rm "$settings"; fi
       printf 'Removed the legacy llama-cpp-docker OpenCode plugin.\n'
       printf 'This older setup did not save the previous router setting, so .env was left unchanged.\n'
       return 0
@@ -101,12 +115,12 @@ undo_linux_setup() {
   expected_plugin="$(sed -n 's/^PLUGIN_SHA256=//p' "$manifest" | tail -n 1)"
   expected_settings="$(sed -n 's/^SETTINGS_SHA256=//p' "$manifest" | tail -n 1)"
   if [[ -f "$plugin" ]]; then
-    if [[ "$(file_hash "$plugin")" == "$expected_plugin" ]]; then rm -- "$plugin"; else printf 'Kept modified plugin file: %s\n' "$plugin"; fi
+    if [[ "$(file_hash "$plugin")" == "$expected_plugin" ]]; then rm "$plugin"; else printf 'Kept modified plugin file: %s\n' "$plugin"; fi
   fi
   if [[ -f "$settings" ]]; then
-    if [[ "$(file_hash "$settings")" == "$expected_settings" ]]; then rm -- "$settings"; else printf 'Kept modified settings file: %s\n' "$settings"; fi
+    if [[ "$(file_hash "$settings")" == "$expected_settings" ]]; then rm "$settings"; else printf 'Kept modified settings file: %s\n' "$settings"; fi
   fi
-  if [[ ! -e "$plugin" && ! -e "$settings" ]]; then rm -- "$manifest"; else printf 'Kept the ownership marker so undo can be retried after reviewing those files.\n'; return 1; fi
+  if [[ ! -e "$plugin" && ! -e "$settings" ]]; then rm "$manifest"; else printf 'Kept the ownership marker so undo can be retried after reviewing those files.\n'; return 1; fi
   if [[ -f .llama-cpp-docker-opencode.state ]]; then
     state_remove_target "$target_id"
     new_targets="$(state_value TARGETS)"
@@ -121,10 +135,10 @@ undo_linux_setup() {
           if [[ "$(state_value MODELS_MAX_BEFORE_PRESENT)" == true ]]; then save_env_value LLAMA_MODELS_MAX "$previous_max"; else remove_env_value LLAMA_MODELS_MAX; fi
         else printf 'LLAMA_MODELS_MAX changed after setup; keeping its current value.\n'; fi
       fi
-      rm -f -- .llama-cpp-docker-opencode.state
+      rm -f .llama-cpp-docker-opencode.state
     fi
   fi
-  rmdir -- "$plugin_dir" 2>/dev/null || true
+  rmdir "$plugin_dir" 2>/dev/null || true
   printf 'OpenCode setup was undone for this Linux profile. Restart OpenCode to apply the change.\n'
   printf 'If the router setting was restored, use Overview > Restart service in the manager to apply it.\n'
 }
@@ -135,11 +149,11 @@ if [[ "$requested_action" == reset-profile ]]; then
   [[ -f .env ]] || cp .env.example .env
   config_base="${XDG_CONFIG_HOME:-$HOME/.config}"
   case "$config_base" in /*) ;; *) printf 'OpenCode config base must be an absolute path. No files were removed.\n' >&2; exit 2 ;; esac
-  config_base="$(realpath -m -- "$config_base")"
+  config_base="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$config_base")"
   [[ "$config_base" != / && "$config_base" != "$HOME" ]] || { printf 'Refusing to erase an unsafe OpenCode config path.\n' >&2; exit 2; }
   config_root="$config_base/opencode"
-  rm -rf -- "$config_root"
-  mkdir -p -- "$config_root"
+  rm -rf "$config_root"
+  mkdir -p "$config_root"
   if [[ -f .llama-cpp-docker-opencode.state && "$(state_value APP_ID)" == llama-cpp-docker ]]; then
     state_remove_target "$target_profile"
     remaining_targets="$(state_value TARGETS)"
@@ -152,7 +166,7 @@ if [[ "$requested_action" == reset-profile ]]; then
       if [[ "$(state_value MODELS_MAX_TOUCHED)" == true && "$(env_raw_value LLAMA_MODELS_MAX)" == "$applied_max" ]]; then
         if [[ "$(state_value MODELS_MAX_BEFORE_PRESENT)" == true ]]; then save_env_value LLAMA_MODELS_MAX "$previous_max"; else remove_env_value LLAMA_MODELS_MAX; fi
       fi
-      rm -f -- .llama-cpp-docker-opencode.state
+      rm -f .llama-cpp-docker-opencode.state
     fi
   fi
   printf 'Erased all OpenCode settings in %s and recreated an empty profile folder.\n' "$config_root"
@@ -181,7 +195,7 @@ if command -v docker >/dev/null 2>&1; then
 fi
 context="$(env_value LLAMA_CTX 8192)"
 router_mode="$(env_value LLAMA_ROUTER_MODE false)"
-router_mode="${router_mode,,}"
+router_mode="$(lowercase "$router_mode")"
 wsl_host=false
 network_mode=nat
 if [[ "$target_profile" == wsl ]]; then
@@ -229,7 +243,8 @@ if [[ "$requested_action" != configure ]]; then
   printf '%s\n' "  2. Undo this app's OpenCode changes"
   while true; do
     read -r -p 'Choose [1/2], or Q to cancel: ' action
-    case "${action,,}" in 1) break ;; 2) undo_linux_setup; exit $? ;; q) printf 'No changes made.\n'; exit 0 ;; *) printf 'Choose 1, 2, or Q.\n' ;; esac
+    action_lower="$(lowercase "$action")"
+    case "$action_lower" in 1) break ;; 2) undo_linux_setup; exit $? ;; q) printf 'No changes made.\n'; exit 0 ;; *) printf 'Choose 1, 2, or Q.\n' ;; esac
   done
 fi
 printf '\nMODEL DISCOVERY\n'
@@ -243,12 +258,12 @@ if [[ "$requested_action" == configure ]]; then
 else
   while true; do
     read -r -p 'Choose [1/2], or Q to cancel: ' choice
-    case "${choice,,}" in q) printf 'No changes made.\n'; exit 0 ;; 1|2) break ;; *) printf 'Choose 1, 2, or Q.\n' ;; esac
+    choice_lower="$(lowercase "$choice")"
+    case "$choice_lower" in q) printf 'No changes made.\n'; exit 0 ;; 1|2) break ;; *) printf 'Choose 1, 2, or Q.\n' ;; esac
   done
 fi
 if [[ -z "$opencode_bin" && ! -d "$config_root" ]]; then
-  read -r -p 'OpenCode was not found. Prepare the user profile anyway so it is ready after installation? [y/N] ' prepare
-  [[ "${prepare,,}" == y || "${prepare,,}" == yes ]] || { printf 'No changes made.\n'; exit 0; }
+  printf 'No existing OpenCode config was found. Preparing the global profile so OpenCode Desktop or CLI can load it on first launch.\n'
 fi
 target_router=false
 [[ "$choice" == 2 ]] && target_router=true
@@ -276,7 +291,7 @@ if [[ -f "$manifest" ]]; then
   [[ "$(file_hash "$plugin_dir/llama-cpp-discovery.ts")" == "$(sed -n 's/^PLUGIN_SHA256=//p' "$manifest" | tail -n 1)" ]] || { printf 'Plugin file was customized after setup; review it before updating.\n'; exit 1; }
   [[ "$(file_hash "$plugin_dir/llama-cpp-discovery.settings.json")" == "$(sed -n 's/^SETTINGS_SHA256=//p' "$manifest" | tail -n 1)" ]] || { printf 'Plugin settings were customized after setup; review them before updating.\n'; exit 1; }
 elif [[ -e "$plugin_dir/llama-cpp-discovery.ts" || -e "$plugin_dir/llama-cpp-discovery.settings.json" ]]; then
-  cmp -s -- "$plugin_dir/llama-cpp-discovery.ts" docker/opencode-plugin/index.ts || { printf 'An unmarked OpenCode plugin file already exists. It was left untouched.\n'; exit 1; }
+  cmp -s "$plugin_dir/llama-cpp-discovery.ts" docker/opencode-plugin/index.ts || { printf 'An unmarked OpenCode plugin file already exists. It was left untouched.\n'; exit 1; }
   if [[ -f "$plugin_dir/llama-cpp-discovery.settings.json" ]] && { ! grep -Eq '^\{"baseURL":"http[^"]+","context":[0-9]+,"routerMode":(true|false)\}$' "$plugin_dir/llama-cpp-discovery.settings.json"; }; then
     printf 'An unmarked OpenCode settings file was customized. It was left untouched.\n'; exit 1
   fi

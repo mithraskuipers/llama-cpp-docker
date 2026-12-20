@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Set one OpenCode MCP server protocol while preserving JSONC comments."""
+"""Manage OpenCode MCP entries and protocol settings while preserving JSONC."""
 
 from __future__ import annotations
 
@@ -250,12 +250,239 @@ def patch_server(path: Path, server_name: str) -> bool:
     return True
 
 
+def write_config(path: Path, source: str) -> None:
+    """Atomically write a validated JSONC config while preserving its mode/BOM."""
+    json.loads(strip_jsonc_comments(source))
+    had_bom = path.exists() and path.read_bytes().startswith(b"\xef\xbb\xbf")
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
+    prefix = "\ufeff" if had_bom else ""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="", dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        stream.write(prefix + source)
+    os.chmod(temporary, mode)
+    os.replace(temporary, path)
+
+
+def insert_member(source: str, parent_path: tuple[str, ...], key: str, value: object) -> str:
+    """Add one object member without reserializing or removing JSONC comments."""
+    spans = object_spans(source)
+    if parent_path not in spans:
+        raise ValueError(f"OpenCode config object {'.'.join(parent_path) or '<root>'} is missing")
+    open_start, open_end, close_start, children, first_key_start = spans[parent_path]
+    if key in children:
+        raise ValueError(f"OpenCode config key {'.'.join(parent_path + (key,))} already exists")
+
+    serialized = json.dumps(value, ensure_ascii=False, separators=(", ", ": "))
+    newline = "\r\n" if "\r\n" in source else "\n"
+    line_start = source.rfind("\n", 0, close_start) + 1
+    close_indent = source[line_start:close_start]
+    multiline = "\n" in source[open_end:close_start]
+
+    if not children:
+        if multiline and not close_indent.strip():
+            parent_line_start = source.rfind("\n", 0, open_start) + 1
+            parent_indent_match = re.match(r"[ \t]*", source[parent_line_start:open_start])
+            parent_indent = parent_indent_match.group(0) if parent_indent_match else ""
+            member_indent = parent_indent + "  "
+            return source[:line_start] + f'{member_indent}{json.dumps(key)}: {serialized}{newline}' + source[line_start:]
+        return source[:close_start] + f'{json.dumps(key)}: {serialized}' + source[close_start:]
+
+    ordered_children = list(children.values())
+    last_value_end = ordered_children[-1][1]
+    cleaned_gap = strip_jsonc_comments(source[last_value_end:close_start]).strip()
+    has_separator_comma = cleaned_gap.startswith(",")
+
+    if multiline and not close_indent.strip():
+        first_line_start = source.rfind("\n", 0, first_key_start) + 1 if first_key_start is not None else line_start
+        member_indent = source[first_line_start:first_key_start] if first_key_start is not None else close_indent + "  "
+        if member_indent.strip():
+            parent_line_start = source.rfind("\n", 0, open_start) + 1
+            parent_indent_match = re.match(r"[ \t]*", source[parent_line_start:open_start])
+            member_indent = (parent_indent_match.group(0) if parent_indent_match else "") + "  "
+        updated = source
+        if not has_separator_comma:
+            updated = updated[:last_value_end] + "," + updated[last_value_end:]
+            close_start += 1
+            line_start += 1
+        member = f'{member_indent}{json.dumps(key)}: {serialized}{newline}'
+        return updated[:line_start] + member + updated[line_start:]
+
+    updated = source
+    if not has_separator_comma:
+        updated = updated[:last_value_end] + "," + updated[last_value_end:]
+        close_start += 1
+    return updated[:close_start] + f' {json.dumps(key)}: {serialized}' + updated[close_start:]
+
+
+def config_files(directory: Path) -> list[Path]:
+    return [directory / name for name in ("opencode.json", "opencode.jsonc") if (directory / name).is_file()]
+
+
+def server_exists(directory: Path, server_name: str) -> bool:
+    for path in config_files(directory):
+        value = json.loads(strip_jsonc_comments(path.read_text(encoding="utf-8-sig")))
+        if not isinstance(value, dict):
+            raise ValueError(f"{path} must contain a JSON object")
+        mcp = value.get("mcp")
+        servers = mcp.get("servers") if isinstance(mcp, dict) else None
+        if isinstance(servers, dict) and server_name in servers:
+            return True
+    return False
+
+
+def add_server(directory: Path, server_name: str, docker_bin: str, network: str, image: str) -> Path:
+    entry = {
+        "type": "local",
+        "command": [docker_bin, "run", "--rm", "-i", "--network", network, "-e", "SEARXNG_URL", image],
+        "environment": {"SEARXNG_URL": "http://searxng:8080"},
+        "protocol": "legacy",
+    }
+    return add_entry(directory, server_name, entry)
+
+
+def add_entry(directory: Path, server_name: str, entry: object) -> Path:
+    if not isinstance(entry, dict):
+        raise ValueError("An OpenCode MCP server entry must be a JSON object")
+    if server_exists(directory, server_name):
+        raise ValueError(f"An OpenCode MCP server named '{server_name}' already exists; it was left untouched")
+
+    paths = config_files(directory)
+    path = paths[-1] if paths else directory / "opencode.jsonc"
+    source = path.read_text(encoding="utf-8-sig") if path.exists() else "{}\n"
+    value = json.loads(strip_jsonc_comments(source))
+    if not isinstance(value, dict):
+        raise ValueError(f"{path} must contain a JSON object")
+
+    mcp = value.get("mcp")
+    if mcp is None:
+        source = insert_member(source, (), "mcp", {"servers": {server_name: entry}})
+    elif not isinstance(mcp, dict):
+        raise ValueError("OpenCode config 'mcp' must be an object")
+    elif "servers" not in mcp:
+        source = insert_member(source, ("mcp",), "servers", {server_name: entry})
+    elif not isinstance(mcp["servers"], dict):
+        raise ValueError("OpenCode config 'mcp.servers' must be an object")
+    else:
+        source = insert_member(source, ("mcp", "servers"), server_name, entry)
+
+    write_config(path, source)
+    parsed = json.loads(strip_jsonc_comments(path.read_text(encoding="utf-8-sig")))
+    actual = parsed.get("mcp", {}).get("servers", {}).get(server_name) if isinstance(parsed, dict) else None
+    if actual != entry:
+        raise ValueError(f"OpenCode MCP server '{server_name}' did not match the requested entry after writing")
+    return path
+
+
+def remove_member(source: str, parent_path: tuple[str, ...], key: str) -> str:
+    spans = object_spans(source)
+    if parent_path not in spans or key not in spans[parent_path][3]:
+        return source
+    open_start, _open_end, close_start, children, _first_key = spans[parent_path]
+    value_start, value_end = children[key]
+    items = tokens(source)
+    open_index = next(i for i, item in enumerate(items) if item[2] == open_start)
+    value_index = next(i for i, item in enumerate(items) if item[2] == value_start)
+    key_index = value_index - 2
+    key_start = items[key_index][2]
+    close_index = next(i for i, item in enumerate(items) if item[2] == close_start)
+    value_end_index = next(i for i, item in enumerate(items) if item[3] == value_end)
+    trailing_comma = items[value_end_index + 1] if value_end_index + 1 < close_index and items[value_end_index + 1][0] == "," else None
+    ordered_keys = list(children)
+    property_index = ordered_keys.index(key)
+    has_previous = property_index > 0
+    has_next = property_index + 1 < len(ordered_keys)
+
+    line_start = source.rfind("\n", 0, key_start) + 1
+    removal_start = line_start if not source[line_start:key_start].strip() else key_start
+    if has_next:
+        if trailing_comma is None:
+            raise ValueError(f"Could not find the separator after OpenCode config key {key}")
+        removal_end = trailing_comma[3]
+    elif has_previous:
+        previous_value_end = children[ordered_keys[property_index - 1]][1]
+        previous_comma = next((item for item in items if previous_value_end <= item[2] < key_start and item[0] == ","), None)
+        if previous_comma is None:
+            raise ValueError(f"Could not find the separator before OpenCode config key {key}")
+        removal_start = previous_comma[2]
+        removal_end = trailing_comma[3] if trailing_comma else value_end
+    else:
+        removal_end = trailing_comma[3] if trailing_comma else value_end
+
+    updated = source[:removal_start] + source[removal_end:]
+    json.loads(strip_jsonc_comments(updated))
+    return updated
+
+
+def remove_server(directory: Path, server_name: str, owner_marker: str = "") -> int:
+    removed = 0
+    target_path = ("mcp", "servers", server_name)
+    for path in config_files(directory):
+        raw = path.read_text(encoding="utf-8-sig")
+        parsed = json.loads(strip_jsonc_comments(raw))
+        if not isinstance(parsed, dict):
+            raise ValueError(f"{path} must contain a JSON object")
+        mcp = parsed.get("mcp")
+        servers = mcp.get("servers") if isinstance(mcp, dict) else None
+        if not isinstance(servers, dict) or server_name not in servers:
+            continue
+        entry_text = json.dumps(servers[server_name], ensure_ascii=False).lower()
+        owner_markers = [marker.strip().lower() for marker in owner_marker.split("|") if marker.strip()]
+        if any(marker not in entry_text for marker in owner_markers):
+            continue
+        updated = remove_member(raw, target_path[:-1], server_name)
+        if updated != raw:
+            write_config(path, updated)
+            removed += 1
+    return removed
+
+
 def main() -> int:
-    if len(sys.argv) != 3:
-        print("Usage: set-opencode-mcp-protocol.py CONFIG_DIRECTORY SERVER_NAME", file=sys.stderr)
+    mode = "protocol"
+    args = sys.argv[1:]
+    if args and args[0] in ("--add", "--add-entry", "--check", "--remove"):
+        mode = args.pop(0)[2:]
+    if (mode == "protocol" and len(args) != 2) or (mode == "check" and len(args) != 2) or (mode == "remove" and len(args) not in (2, 3)) or (mode == "add" and len(args) != 5) or (mode == "add-entry" and len(args) != 3):
+        print("Usage: set-opencode-mcp-protocol.py CONFIG_DIRECTORY SERVER_NAME | --check CONFIG_DIRECTORY SERVER_NAME | --remove CONFIG_DIRECTORY SERVER_NAME [OWNER_MARKER] | --add CONFIG_DIRECTORY SERVER_NAME DOCKER_PATH NETWORK IMAGE | --add-entry CONFIG_DIRECTORY SERVER_NAME JSON|-", file=sys.stderr)
         return 2
-    directory = Path(sys.argv[1])
-    server_name = sys.argv[2]
+    directory = Path(args[0])
+    server_name = args[1]
+    if mode == "check":
+        try:
+            if server_exists(directory, server_name):
+                print(f"MCP server '{server_name}' is already configured.")
+                return 3
+            print(f"MCP server '{server_name}' is available.")
+            return 0
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            print(f"Could not safely inspect OpenCode config: {error}", file=sys.stderr)
+            return 1
+    if mode == "add":
+        try:
+            path = add_server(directory, server_name, args[2], args[3], args[4])
+            print(f"Added MCP server '{server_name}' to {path}.")
+            return 0
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            print(f"Could not safely configure OpenCode MCP server: {error}", file=sys.stderr)
+            return 1
+    if mode == "add-entry":
+        try:
+            raw_entry = sys.stdin.read() if args[2] == "-" else args[2]
+            entry = json.loads(raw_entry)
+            path = add_entry(directory, server_name, entry)
+            print(f"Added MCP server '{server_name}' to {path}.")
+            return 0
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            print(f"Could not safely configure OpenCode MCP server: {error}", file=sys.stderr)
+            return 1
+    if mode == "remove":
+        try:
+            removed = remove_server(directory, server_name, args[2] if len(args) == 3 else "")
+            print(f"Removed '{server_name}' from {removed} OpenCode config file(s)." if removed else f"No managed '{server_name}' entry was found.")
+            return 0
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            print(f"Could not safely remove OpenCode MCP server: {error}", file=sys.stderr)
+            return 1
     found = False
     try:
         for name in ("opencode.json", "opencode.jsonc"):

@@ -22,7 +22,7 @@ LLAMA_IMAGES = (
     "ghcr.io/ggml-org/llama.cpp:server",
     "ghcr.io/ggml-org/llama.cpp:server-cuda",
 )
-SEARXNG_IMAGES = ("docker.io/searxng/searxng:latest", "isokoliuk/mcp-searxng:2.11.0")
+SEARXNG_IMAGES = ("docker.io/searxng/searxng:latest", "isokoliuk/mcp-searxng:2.14.0", "isokoliuk/mcp-searxng:2.11.0")
 
 
 class Cleanup:
@@ -34,9 +34,9 @@ class Cleanup:
     def emit(self, value: str = "") -> None:
         self.output(value)
 
-    def command(self, args: list[str], *, cwd: Path = ROOT) -> subprocess.CompletedProcess[str]:
+    def command(self, args: list[str], *, cwd: Path = ROOT, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
         try:
-            return subprocess.run(args, cwd=cwd, text=True, capture_output=True, check=False)
+            return subprocess.run(args, cwd=cwd, text=True, input=input_text, capture_output=True, check=False)
         except OSError as exc:
             return subprocess.CompletedProcess(args, 127, "", str(exc))
 
@@ -111,6 +111,93 @@ class Cleanup:
             self.problems.append("Some OpenCode changes could not be safely undone; modified or unverified files were kept.")
         return success
 
+    def remove_rag_connections(self) -> bool:
+        """Remove only localrag entries that point back to this project's RAG pipeline."""
+        self.emit("\nRemoving app-managed local RAG connections...")
+        updater = ROOT / "docker" / "set-opencode-mcp-protocol.py"
+        python = shutil.which("python") or shutil.which("python3") or sys.executable
+        config_base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser()
+        config_dir = config_base / "opencode"
+        result = self.command([python, str(updater), "--remove", str(config_dir), "localrag", "rag_pipeline.py"])
+        self.show(result)
+        success = result.returncode == 0
+        if not success:
+            self.problems.append("Could not safely remove the current-profile OpenCode RAG entry.")
+
+        if self.windows:
+            helper_source = updater.read_text(encoding="utf-8")
+            for distro in self.wsl_distros():
+                path_result = self.command([
+                    "wsl.exe", "--distribution", distro, "--exec", "sh", "-lc",
+                    'config="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"; for f in "$config/opencode.json" "$config/opencode.jsonc"; do [ ! -f "$f" ] || echo CONFIG_PRESENT; done; command -v python3 >/dev/null 2>&1 && echo PYTHON_AVAILABLE || echo PYTHON_MISSING; printf "CONFIG_PATH=%s\\n" "$config"',
+                ])
+                if path_result.returncode:
+                    self.show(path_result)
+                    self.problems.append(f"Could not inspect the OpenCode config path in WSL '{distro}'.")
+                    success = False
+                    continue
+                lines = path_result.stdout.splitlines()
+                wsl_config = next((line.removeprefix("CONFIG_PATH=") for line in lines if line.startswith("CONFIG_PATH=")), "")
+                if "CONFIG_PRESENT" not in lines:
+                    continue
+                if not wsl_config.startswith("/"):
+                    success = False
+                    self.problems.append(f"The OpenCode config path in WSL '{distro}' is not an absolute Linux path; it was left untouched.")
+                    continue
+                if "PYTHON_AVAILABLE" not in lines:
+                    success = False
+                    self.problems.append(f"Python 3 is unavailable in WSL '{distro}', so its OpenCode RAG config could not be safely checked.")
+                    continue
+                result = self.command([
+                    "wsl.exe", "--distribution", distro, "--exec", "python3", "-",
+                    "--remove", wsl_config, "localrag", "rag_pipeline.py",
+                ], input_text=helper_source)
+                self.show(result)
+                if result.returncode:
+                    success = False
+                    self.problems.append(f"Could not safely remove the local RAG entry in WSL '{distro}'.")
+        if not success:
+            self.emit("Entries that do not match this project's RAG pipeline are left untouched.")
+        return success
+
+    def remove_owned_rag_python(self) -> bool:
+        """Uninstall the per-user Python package only when RAG recorded installing it."""
+        marker = ROOT / ".rag-python-installed.json"
+        if not marker.is_file():
+            return True
+        self.emit("\nRemoving Python installed by this project's RAG setup...")
+        try:
+            ownership = json.loads(marker.read_text(encoding="utf-8"))
+            if ownership.get("package") != "Python.Python.3.12":
+                raise ValueError("unexpected package ownership marker")
+            python_path = Path(str(ownership.get("path", ""))).resolve()
+            local_app_data = Path(os.environ.get("LOCALAPPDATA", "")).resolve()
+            expected_parent = (local_app_data / "Programs" / "Python" / "Python312").resolve()
+            python_path.relative_to(expected_parent)
+            if python_path.name.lower() != "python.exe":
+                raise ValueError("unexpected Python executable path")
+        except (OSError, ValueError, AttributeError, json.JSONDecodeError) as exc:
+            self.problems.append(f"Could not verify ownership of the RAG Python install; kept it and its marker: {exc}")
+            return False
+        if not python_path.exists():
+            marker.unlink(missing_ok=True)
+            self.emit("  Python 3.12 was already absent; removed the ownership marker.")
+            return True
+        if not self.windows or shutil.which("winget") is None:
+            self.problems.append("Python 3.12 was installed by RAG, but winget is unavailable to uninstall it; its ownership marker was kept.")
+            return False
+        result = self.command([
+            "winget", "uninstall", "--id", "Python.Python.3.12", "--exact", "--scope", "user",
+            "--silent", "--accept-source-agreements",
+        ])
+        self.show(result)
+        if result.returncode or python_path.exists():
+            self.problems.append("Could not confirm removal of Python 3.12 installed by RAG; its ownership marker was kept.")
+            return False
+        marker.unlink(missing_ok=True)
+        self.emit("  Removed the RAG-installed Python 3.12 package.")
+        return True
+
     def docker_ready(self) -> bool:
         if shutil.which("docker") is None:
             self.emit("Docker CLI not found. Skipping Docker cleanup.")
@@ -153,15 +240,25 @@ class Cleanup:
             if result.returncode:
                 self.problems.append(f"Could not remove image {image}.")
 
-        self.emit("\nRemoving the project SearXNG network...")
-        inspect = self.command(["docker", "network", "inspect", "llama-cpp-docker-websearch"])
-        if inspect.returncode:
-            self.emit("  Network not present")
-        else:
-            result = self.command(["docker", "network", "rm", "llama-cpp-docker-websearch"])
+        self.emit("\nRemoving project Docker networks...")
+        compose_project = self.env_value("COMPOSE_PROJECT_NAME") or os.environ.get("COMPOSE_PROJECT_NAME") or ROOT.name
+        networks_result = self.command([
+            "docker", "network", "ls", "--filter", f"label=com.docker.compose.project={compose_project}", "--format", "{{.Name}}",
+        ])
+        networks = set((networks_result.stdout or "").splitlines()) if networks_result.returncode == 0 else set()
+        if networks_result.returncode:
+            self.problems.append("Could not enumerate the project's Compose networks; review Docker network cleanup manually.")
+        networks.add(f"{compose_project}_default")
+        networks.add("llama-cpp-docker-websearch")
+        for network in sorted(name.strip() for name in networks if name.strip()):
+            inspect = self.command(["docker", "network", "inspect", network])
+            if inspect.returncode:
+                self.emit(f"  {network}: not present")
+                continue
+            result = self.command(["docker", "network", "rm", network])
             self.show(result)
             if result.returncode:
-                self.problems.append("The SearXNG network could not be removed, possibly because another container is using it.")
+                self.problems.append(f"Docker network {network} could not be removed, possibly because another container is using it.")
 
     @staticmethod
     def env_value(key: str) -> str:
@@ -202,7 +299,7 @@ class Cleanup:
                 pass
             path.unlink()
 
-    def remove_local_settings(self, *, remove_models: bool) -> None:
+    def remove_local_settings(self, *, remove_manual_models: bool) -> None:
         self.emit("\nRemoving project settings and generated data...")
         self._remove_configured_rag_data()
         paths = [
@@ -213,15 +310,15 @@ class Cleanup:
             ".data/searxng",
             ".rag",
             ".rag-venv",
-            "rag-workspace",
+            "models/downloaded",
             "models/.download-state.json",
             "app/__pycache__",
             "__pycache__",
         ]
-        if remove_models:
+        if remove_manual_models:
             paths.append("models")
         else:
-            self.emit("  Keeping models/ with downloaded and manually added model files")
+            self.emit("  Keeping manually added model files")
         venv_path = ROOT / ".venv"
         for relative in paths:
             path = ROOT / relative
@@ -272,6 +369,21 @@ class Cleanup:
                 self.emit(f"  Removed RAG {folder} from configured workspace")
             except (OSError, ValueError) as exc:
                 self.problems.append(f"Could not safely remove RAG {folder} from its configured workspace: {exc}")
+        # Only remove empty directories created around the generated project.
+        # The workspace can also be the user's source folder, so never recurse
+        # through or remove it as part of a full reset.
+        try:
+            resolved_workspace = workspace.resolve()
+            resolved_workspace.relative_to(ROOT.resolve())
+            for directory in (project, project.parent, workspace):
+                if directory.is_symlink():
+                    break
+                try:
+                    directory.rmdir()
+                except OSError:
+                    break
+        except (OSError, ValueError):
+            pass
 
     def _schedule_venv_removal(self, venv_path: Path) -> None:
         pending_path = ROOT / ".venv-removal.pending"
@@ -325,23 +437,35 @@ class Cleanup:
             pending_path.unlink(missing_ok=True)
             self.problems.append(f"Could not schedule .venv removal: {exc}")
 
-    def run(self, *, confirmed: bool = False, remove_models: bool = False, ask: Callable[[str], str] = input) -> int:
+    def run(
+        self,
+        *,
+        confirmed: bool = False,
+        remove_models: bool = False,
+        remove_manual_models: bool | None = None,
+        ask: Callable[[str], str] = input,
+    ) -> int:
         self.emit("LLAMA.CPP DOCKER FULL CLEANUP")
-        self.emit("This removes project containers, images, generated SearXNG data, .env, and app-managed OpenCode setup.")
-        self.emit("Project source files and Git history are kept. OpenCode files are removed only when ownership checks pass.")
-        self.emit("Model files are kept unless you chose to remove them.")
+        self.emit("This removes project containers, images, all models downloaded by the tool, generated indexes and search data, settings, and app-managed OpenCode connections.")
+        self.emit("A RAG-installed Python 3.12 package is removed only when its saved ownership marker confirms the app installed it.")
+        self.emit("Project source files and Git history are kept. Manually added model files are kept unless you choose to remove them.")
+        self.emit("OpenCode files are removed only when they match this tool's saved ownership data or managed command signatures.")
         self.emit()
         if not confirmed and ask('Type DELETE to continue: ').strip() != "DELETE":
             self.emit("Cleanup cancelled. Nothing was removed.")
             return 0
-        if not confirmed:
-            remove_models = ask("Also permanently delete every file under models/, including manual GGUFs? [y/N]: ").strip().lower() in ("y", "yes")
+        if remove_manual_models is None:
+            remove_manual_models = bool(remove_models)
+        if not confirmed and not remove_models and remove_manual_models is False:
+            remove_manual_models = ask("Also permanently delete manually added model files under models/? [y/N]: ").strip().lower() in ("y", "yes")
 
         opencode_clean = self.remove_opencode_setup()
+        rag_clean = self.remove_rag_connections()
         self.remove_docker_resources()
-        self.remove_local_settings(remove_models=remove_models)
-        if not opencode_clean:
-            self.emit("\nOpenCode ownership state was preserved where cleanup was incomplete.")
+        self.remove_local_settings(remove_manual_models=bool(remove_manual_models))
+        rag_python_clean = self.remove_owned_rag_python()
+        if not opencode_clean or not rag_clean or not rag_python_clean:
+            self.emit("\nSome ownership-checked cleanup items were preserved or could not be completed.")
         if self.problems:
             self.emit("\nCleanup finished with items needing attention:")
             for item in self.problems:
