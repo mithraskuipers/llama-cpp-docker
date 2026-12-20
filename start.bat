@@ -9,6 +9,7 @@ echo Python 3.10 or later is required. Install it from https://www.python.org/do
 pause
 exit /b 1
 :use_py
+rem app\run.py performs the shared update check for both platform launchers.
 py -3 "%~dp0app\run.py" %*
 set "RESULT=%ERRORLEVEL%"
 goto :done

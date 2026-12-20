@@ -2,6 +2,7 @@
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$ROOT" || exit 1
 if command -v python3 >/dev/null 2>&1; then
+    # app/run.py owns the shared update check used by both platform launchers.
     python3 "$ROOT/app/run.py" "$@"
     result=$?
     if [ "$result" -ne 0 ] && [ -t 0 ]; then

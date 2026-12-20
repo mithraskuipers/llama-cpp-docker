@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 VENV = ROOT / ".venv"
 REQUIREMENTS = ROOT / "requirements.txt"
 VENV_REMOVAL_PENDING = ROOT / ".venv-removal.pending"
+PROJECT_UPDATES_URL = "https://github.com/mithraskuipers/llama-cpp-docker/commits/main"
 
 
 def fail(message: str) -> int:
@@ -28,9 +29,30 @@ def environment_python() -> Path:
     return VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
+def offer_manual_update_check(reason: str) -> None:
+    """Offer the project update page when a checkout cannot be updated safely."""
+    print(f"\nUPDATE CHECK: {reason}")
+    print(f"Project updates: {PROJECT_UPDATES_URL}")
+    if not sys.stdin.isatty():
+        return
+    try:
+        choice = input("Open the update page now? [y/N]: ").strip().lower()
+    except EOFError:
+        return
+    if choice in ("y", "yes"):
+        import webbrowser
+        try:
+            opened = webbrowser.open(PROJECT_UPDATES_URL)
+        except Exception:
+            opened = False
+        if not opened:
+            print(f"Open this address in your browser: {PROJECT_UPDATES_URL}")
+
+
 def check_for_updates() -> None:
     """Offer a safe fast-forward before inspecting or installing the venv."""
     if shutil.which("git") is None:
+        offer_manual_update_check("Git is unavailable, so this folder cannot update itself.")
         return
 
     def git(*args: str, timeout: int = 20) -> subprocess.CompletedProcess[str]:
@@ -47,13 +69,15 @@ def check_for_updates() -> None:
 
     try:
         if git("rev-parse", "--is-inside-work-tree").stdout.strip() != "true":
+            offer_manual_update_check("This is a ZIP/source folder without Git history; check the project page for a newer download.")
             return
         if not git("remote", "get-url", "origin").stdout.strip():
+            offer_manual_update_check("This Git checkout has no 'origin' remote, so newer commits cannot be checked automatically.")
             return
     except (OSError, subprocess.TimeoutExpired):
         return
 
-    print("Checking for project updates...")
+    print("\nUPDATE CHECK - checking the configured project remote...")
     env = os.environ.copy()
     env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=8"})
     try:
@@ -70,7 +94,7 @@ def check_for_updates() -> None:
         print("Could not check for updates right now; continuing with the current version.")
         return
     if fetched.returncode:
-        print("Could not reach the project remote; continuing with the current version.")
+        print("Could not reach the project remote. Continuing with the current version.")
         return
 
     try:
@@ -79,20 +103,34 @@ def check_for_updates() -> None:
             branch = git("branch", "--show-current").stdout.strip()
             upstream = f"origin/{branch}" if branch else ""
         if not upstream:
+            offer_manual_update_check("No upstream branch is configured for this checkout.")
             return
         count = git("rev-list", "--count", f"HEAD..{upstream}").stdout.strip()
-        if not count.isdigit() or int(count) == 0:
+        if not count.isdigit():
+            print("Could not compare this checkout with its upstream. Continuing with the current version.")
+            return
+        if int(count) == 0:
+            print("Project is up to date.")
             return
         if git("status", "--porcelain").stdout.strip():
-            print(f"{count} project update(s) are available, but local changes prevent a safe update.")
+            print(f"{count} project update(s) are available, but local changes prevent a safe automatic update.")
+            offer_manual_update_check("Review your local changes before updating this checkout.")
             return
         latest = git("log", "-1", "--format=%h  %s", upstream).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         print("Could not read the available update; continuing with the current version.")
         return
 
-    print(f"\nPROJECT UPDATE AVAILABLE\n{count} commit(s) available\nLatest: {latest}")
-    if not sys.stdin.isatty() or input("Update the project now? [y/N] ").strip().lower() not in ("y", "yes"):
+    print(f"\nPROJECT UPDATE AVAILABLE\n{count} newer commit(s)\nLatest: {latest}")
+    if not sys.stdin.isatty():
+        print("Non-interactive launch: keeping the current version. Run start.bat or ./start.sh interactively to choose whether to update.")
+        return
+    try:
+        choice = input("Update the project now? [y/N]: ").strip().lower()
+    except EOFError:
+        choice = ""
+    if choice not in ("y", "yes"):
+        print("Keeping the current version.")
         return
     result = git("-c", "merge.ff=only", "merge", "--quiet", upstream)
     if result.returncode:
