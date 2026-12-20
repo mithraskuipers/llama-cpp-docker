@@ -80,6 +80,9 @@ def _lan_address() -> str:
 
 def launch_web_frontend(manager: "Manager", *, network: bool) -> int:
     """Run the browser version of the manager, not just llama.cpp chat."""
+    if not manager.requirements_preflight():
+        manager.say("Web manager startup paused. Resolve the checks above, then launch it again.", "yellow")
+        return 0
     from web_dashboard import run as run_web_dashboard
     return run_web_dashboard(manager, network=network)
 
@@ -146,7 +149,10 @@ class Manager:
         if self.windows and self.color:
             os.system("")  # Enable ANSI colors in modern Windows terminals.
         self.cli_args: tuple[str | None, str | None] | None = None
+        self.allow_unverified_install = False
         self.gpu_cache: tuple[list[dict[str, str]], str] | None = None
+        self.gpu_error = ""
+        self.startup_compose_issue = ""
         self.suggestions = SUGGESTIONS
 
     def paint(self, value: str, color: str) -> str:
@@ -197,8 +203,8 @@ class Manager:
         except subprocess.TimeoutExpired:
             return subprocess.CompletedProcess(args, 124, "Command timed out" if capture else "", "")
 
-    def docker(self, *args: str, capture: bool = True, quiet: bool = False) -> subprocess.CompletedProcess[str]:
-        return self.run(["docker", *args], capture=capture, quiet=quiet)
+    def docker(self, *args: str, capture: bool = True, quiet: bool = False, timeout: int | None = None) -> subprocess.CompletedProcess[str]:
+        return self.run(["docker", *args], capture=capture, quiet=quiet, timeout=timeout)
 
     @staticmethod
     def parse_env_value(raw: str) -> str:
@@ -347,41 +353,77 @@ class Manager:
             return "Last start failed: local GGUF file not found. Select an existing file with option 7."
         return "The last container start failed. Choose option 4 to review its output, or option 1 to retry."
 
-    def docker_ready(self) -> bool:
+    def docker_requirement_issues(self) -> list[str]:
+        """Check the Linux Docker engine and Compose features this project needs."""
+        issues: list[str] = []
         if shutil.which("docker") is None:
-            self.say("Docker CLI is not installed. Install Docker Desktop (Windows) or Docker Engine (Linux).", "red")
-            return False
-        if self.docker("info", quiet=True).returncode:
-            self.say("Docker Engine is unavailable. Start Docker Desktop or Docker Engine, then try again.", "red")
-            return False
-        if self.docker("compose", "version", quiet=True).returncode:
-            self.say("Docker Compose v2 is unavailable. Update Docker Desktop or install the Compose plugin.", "red")
-            return False
-        return True
+            return ["Docker CLI is not installed. Install Docker Desktop (Windows) or Docker Engine (Linux)."]
+        engine = self.docker("info", "--format", "{{.OSType}}", capture=True, quiet=True, timeout=15)
+        if engine.returncode:
+            detail = " ".join((engine.stdout or "").split())
+            suffix = f" Docker said: {detail[-280:]}" if detail else ""
+            issues.append("Docker Engine is unavailable. Start Docker Desktop or Docker Engine." + suffix)
+            return issues
+        engine_type = (engine.stdout or "").strip().lower()
+        if engine_type != "linux":
+            if self.windows:
+                issues.append(f"Docker is running {engine_type or 'an unknown'} containers. This project requires Linux containers; switch Docker Desktop to Linux containers, then retry.")
+            else:
+                issues.append(f"Docker reports {engine_type or 'an unknown'} containers. This project requires a Linux Docker Engine.")
+        compose = self.docker("compose", "version", capture=True, quiet=True, timeout=15)
+        if compose.returncode:
+            detail = " ".join((compose.stdout or "").split())
+            suffix = f" Docker said: {detail[-280:]}" if detail else ""
+            issues.append("Docker Compose v2 is unavailable. Update Docker Desktop or install the Compose plugin." + suffix)
+        return issues
+
+    def docker_ready(self) -> bool:
+        issues = self.docker_requirement_issues()
+        for issue in issues:
+            self.say(issue, "red")
+        return not issues
 
     def requirements_preflight(self) -> bool:
         """Explain host prerequisites before opening the manager; allow an informed override."""
         self.say("\nBEFORE YOU START", "cyan")
-        self.say("Required for running llama.cpp: Docker Engine and Docker Compose v2.")
-        self.say("Needed for first setup/model download: internet access and enough free disk space.")
-        self.say("Optional: NVIDIA GPU + Docker GPU support for CUDA. CPU mode works without it.")
+        self.say("Required: Python 3.10+, a running Linux Docker Engine, and Docker Compose v2.")
+        self.say("Needed to install or download: access to the selected image source and Hugging Face, plus free disk space.")
+        self.say("Optional: NVIDIA GPU + Docker GPU access for CUDA. CPU mode works without these.")
+        if self.windows:
+            self.say("Windows: use Docker Desktop with Linux containers. CUDA additionally needs the Windows NVIDIA driver, current WSL 2 kernel, and Docker Desktop's WSL 2 backend; Kali/OpenCode needs no Linux NVIDIA driver or CUDA Toolkit.")
         issues: list[str] = []
-        if shutil.which("docker") is None:
-            issues.append("Docker CLI not found; install Docker Desktop (Windows) or Docker Engine (Linux).")
-        else:
-            info = self.docker("info", quiet=True)
-            if info.returncode:
-                issues.append("Docker Engine is not responding; start Docker Desktop/Engine.")
-            compose = self.docker("compose", "version", quiet=True)
-            if compose.returncode:
-                issues.append("Docker Compose v2 is unavailable; update Docker or install the Compose plugin.")
+        if sys.version_info < (3, 10):
+            issues.append(f"Python 3.10 or later is required; this launcher is using {sys.version.split()[0]}.")
+        docker_issues = self.docker_requirement_issues()
+        issues.extend(docker_issues)
+        self.startup_compose_issue = ""
+        if not docker_issues:
+            self.say("Docker check: Linux Engine and Compose v2 are available.", "green")
+            profile, mode = self.selected_backend(self.inspect())
+            config = self.docker(*self.compose(profile, mode)[1:], "config", "--quiet", quiet=True, timeout=30)
+            if config.returncode:
+                detail = " ".join((config.stdout or "").split())
+                self.startup_compose_issue = detail[-400:] or "Docker Compose returned an error without details."
+                issues.append("The saved Docker Compose configuration is invalid. The exact profile and image choice will be checked again before install." + (f" Docker said: {self.startup_compose_issue}" if detail else ""))
+            else:
+                self.say(f"Compose check: {profile.upper()} / {mode} configuration is valid.", "green")
         try:
             free_gb = shutil.disk_usage(ROOT).free / (1024 ** 3)
-            self.say(f"Free space on project drive: {free_gb:.1f} GB (model/image needs vary).")
+            self.say(f"Free space where project and models are stored: {free_gb:.1f} GB (image/model needs vary).")
             if free_gb < 10:
-                issues.append("Less than 10 GB is free on the project drive; image/model downloads may fail or fill the drive.")
+                issues.append("Less than 10 GB is free where project and model files are stored; image/model downloads may fail or fill the drive.")
         except OSError:
             issues.append("Could not check free disk space.")
+        if self.windows:
+            system_drive = Path(os.environ.get("SystemDrive", "C:") + "\\")
+            try:
+                system_free_gb = shutil.disk_usage(system_drive).free / (1024 ** 3)
+                if system_drive.drive.lower() != ROOT.drive.lower():
+                    self.say(f"Free space on Windows system drive {system_drive.drive}: {system_free_gb:.1f} GB. Docker Desktop may store Linux images here.")
+                if system_free_gb < 10:
+                    issues.append(f"Less than 10 GB is free on Windows system drive {system_drive.drive}; Docker Desktop's Linux image storage may run out of space.")
+            except OSError:
+                issues.append("Could not check free space on the Windows system drive used by Docker Desktop.")
         ram_gb = None
         try:
             if self.windows:
@@ -402,15 +444,24 @@ class Manager:
                 self.say("Internet check: Hugging Face is reachable.", "green")
         except Exception:
             issues.append("Could not reach Hugging Face; model downloads may not work (proxy/firewall may also affect this check).")
-        gpus, _ = self.nvidia(check_docker=False)
+        gpus, gpu_status = self.nvidia(check_docker=not docker_issues)
         if gpus:
             names = ", ".join(gpu["name"] for gpu in gpus)
             memory = ", ".join(f"{gpu['free']} MiB free / {gpu['total']} MiB" for gpu in gpus)
-            self.say(f"NVIDIA GPU detected: {names} ({memory}). Docker GPU pass-through is checked if you choose CUDA.", "green")
+            if gpu_status == "available":
+                self.say(f"CUDA check: PASS — {names} visible to Docker ({memory}).", "green")
+            elif gpu_status == "unavailable":
+                self.say(f"CUDA check: BLOCKED — Windows/Linux sees {names}, but the Docker GPU test failed. CPU mode remains available.", "yellow")
+                if self.gpu_error:
+                    self.say(f"Docker GPU test detail: {self.gpu_error}", "gray")
+                self.show_cuda_setup_guidance()
+            else:
+                self.say(f"CUDA check: NOT RUN — {self.gpu_error or 'Docker is not ready'}.", "yellow")
         else:
-            self.say("NVIDIA GPU not detected. CPU mode remains available.", "gray")
+            self.say(f"CUDA check: UNAVAILABLE — {self.gpu_error or 'no NVIDIA GPU/driver was detected'}. CPU mode remains available.", "gray")
         if not issues:
-            self.say("Basic requirements look ready. Model RAM/VRAM fit depends on the model and context size.", "green")
+            self.say("CPU setup checks passed. CUDA is ready only when the CUDA check above says PASS. Model fit depends on the selected model and context size.", "green")
+            self.say("These checks cannot guarantee future registry availability, model access, or that a model fits available RAM/VRAM.", "gray")
             return True
         self.say("\nCHECK THESE ITEMS", "yellow")
         for issue in issues:
@@ -420,16 +471,17 @@ class Manager:
             return True
         return self.ask("Continue to the manager anyway? [y/N]: ", "n").lower() in ("y", "yes")
 
-    def nvidia(self, *, check_docker: bool = True) -> tuple[list[dict[str, str]], str]:
+    def nvidia(self, *, check_docker: bool = True, force: bool = False) -> tuple[list[dict[str, str]], str]:
         if check_docker and self.gpu_cache is not None:
-            return self.gpu_cache
+            if not force:
+                return self.gpu_cache
         query = ["--query-gpu=name,driver_version,memory.total,memory.free", "--format=csv,noheader,nounits"]
-        result = self.run(["nvidia-smi", *query], capture=True, quiet=True)
+        result = self.run(["nvidia-smi", *query], capture=True, quiet=True, timeout=15)
         if result.returncode and self.windows:
             program_files = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
             nvidia_smi = program_files / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe"
             if nvidia_smi.is_file():
-                result = self.run([str(nvidia_smi), *query], capture=True, quiet=True)
+                result = self.run([str(nvidia_smi), *query], capture=True, quiet=True, timeout=15)
         gpus: list[dict[str, str]] = []
         if result.returncode == 0:
             for line in result.stdout.splitlines():
@@ -437,14 +489,23 @@ class Manager:
                 if len(parts) >= 4:
                     gpus.append({"name": parts[0], "driver": parts[1], "total": parts[2], "free": parts[3]})
         if not gpus:
-            found = ([], "nvidia-smi not available")
+            detail = " ".join((result.stdout or "").split())
+            self.gpu_error = "No NVIDIA GPU was reported by nvidia-smi. On Windows, install/update the NVIDIA display driver and restart Windows." if self.windows else "No NVIDIA GPU was reported by nvidia-smi. Install the NVIDIA driver on this Linux host."
+            if detail and "command not found" not in detail.lower():
+                self.gpu_error += f" Detail: {detail[-280:]}"
+            found = ([], "not detected")
             if check_docker:
                 self.gpu_cache = found
             return found
         if not check_docker:
+            self.gpu_error = ""
             return gpus, "not checked"
-        self.say("Checking Docker GPU access. The first check may download an NVIDIA test image...", "gray")
-        test = self.docker("run", "--rm", "--pull=missing", "--gpus", "all", "nvidia/cuda:12.6.3-base-ubuntu22.04", "nvidia-smi", "-L", capture=True)
+        self.say("Checking Docker GPU access with a CUDA test container. This may download its test image...", "gray")
+        test = self.docker("run", "--rm", "--pull=missing", "--gpus", "all", "nvidia/cuda:12.6.3-base-ubuntu22.04", "nvidia-smi", "-L", capture=True, timeout=180)
+        detail = " ".join((test.stdout or "").split())
+        self.gpu_error = "" if test.returncode == 0 else (detail[-500:] or "The CUDA container exited without diagnostic output.")
+        if test.returncode == 124:
+            self.gpu_error = "The CUDA test image did not finish within 3 minutes. Check Docker's network/proxy and try again."
         found = (gpus, "available" if test.returncode == 0 else "unavailable")
         self.gpu_cache = found
         return found
@@ -453,6 +514,14 @@ class Manager:
         if self.windows:
             self.say("Install or update the NVIDIA display driver on Windows: https://www.nvidia.com/drivers/", "yellow")
             self.say("In Docker Desktop, enable the WSL 2 engine and Linux containers. In PowerShell, run `wsl --update` then `wsl --shutdown`, and restart Docker Desktop.", "yellow")
+            if shutil.which("wsl") is None:
+                self.say("WSL check: the `wsl` command is unavailable. Install WSL with `wsl --install`, restart Windows, then run `wsl --update`.", "yellow")
+            else:
+                wsl = self.run(["wsl", "--version"], capture=True, quiet=True, timeout=15)
+                if wsl.returncode:
+                    wsl = self.run(["wsl", "--status"], capture=True, quiet=True, timeout=15)
+                wsl_detail = " | ".join((wsl.stdout or "").splitlines()[:4])
+                self.say("WSL check: " + (wsl_detail if wsl.returncode == 0 and wsl_detail else "could not read WSL status; update WSL and retry."), "gray" if wsl.returncode == 0 else "yellow")
             self.say("Verify in PowerShell: `nvidia-smi`, then `docker run --rm --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi`.", "cyan")
             self.say("For this Windows setup, do not install a Linux NVIDIA driver or CUDA Toolkit in Kali. Docker runs the CUDA image; OpenCode in WSL only connects to the server.", "gray")
         else:
@@ -949,6 +1018,7 @@ class Manager:
 
     def choose_install(self, profile: str | None = None, mode: str | None = None) -> tuple[str, str] | None:
         self.ensure_env()
+        mode_was_explicit = mode is not None
         if profile is None:
             gpus, gpu_access = self.nvidia()
             if gpus and gpu_access == "available":
@@ -967,14 +1037,17 @@ class Manager:
                 self.say("No NVIDIA GPU was detected. CPU mode will be used.", "yellow")
                 profile = "cpu"
         elif profile == "cuda":
-            self.gpu_cache = None
-            gpus, gpu_access = self.nvidia()
+            gpus, gpu_access = self.nvidia(force=True)
             if not gpus:
                 self.say("No NVIDIA GPU and driver were detected on this computer. CUDA image installation was stopped.", "red")
+                if self.gpu_error:
+                    self.say(self.gpu_error, "yellow")
                 self.show_cuda_setup_guidance()
                 return None
             if gpu_access != "available":
                 self.say("The NVIDIA GPU is visible to Windows, but Docker could not access it. CUDA image installation was stopped.", "red")
+                if self.gpu_error:
+                    self.say(f"Docker GPU test detail: {self.gpu_error}", "yellow")
                 self.show_cuda_setup_guidance()
                 return None
         if mode is None:
@@ -995,18 +1068,85 @@ class Manager:
             numbers = tuple(int(part) for part in re.findall(r"\d+", driver)[:2])
             if numbers and numbers < (572, 61):
                 self.say(f"The prebuilt CUDA image needs NVIDIA driver 572.61 or newer. Detected: {driver}.", "red")
-                self.say("The source-built CUDA image uses CUDA 12.6 and may work with this driver.", "yellow")
+                self.say("The source-built CUDA image uses CUDA 12.6. Choose Source build here, or update the Windows NVIDIA driver.", "yellow")
+                if mode_was_explicit:
+                    self.say("The selected prebuilt image was not started. Change Image to Source build or update the driver, then retry.", "yellow")
+                    return None
                 if self.ask("Switch to the source build? [Y/n] ", "Y").lower() in ("n", "no"):
                     return None
                 mode = "source"
         return profile, mode
 
-    def install(self, profile: str | None = None, mode: str | None = None) -> bool:
+    def install_preflight(self, profile: str, mode: str, *, allow_unverified: bool = False) -> bool:
+        """Validate the selected compose file and upstream sources before any build starts."""
+        docker_issues = self.docker_requirement_issues()
+        if docker_issues:
+            self.say("Install was not started because Docker is not ready:", "red")
+            for issue in docker_issues:
+                self.say(f"  - {issue}", "yellow")
+            return False
+
+        config = self.docker(*self.compose(profile, mode)[1:], "config", "--quiet", quiet=True, timeout=30)
+        if config.returncode:
+            detail = " ".join((config.stdout or "").split())
+            self.startup_compose_issue = detail[-400:] or "Docker Compose returned an error without details."
+            self.say("Install was not started. Docker Compose rejected the selected configuration.", "red")
+            if detail:
+                self.say(f"Docker said: {detail[-600:]}", "yellow")
+            return False
+        self.startup_compose_issue = ""
+        self.say(f"Configuration check passed: {profile.upper()} / {mode}.", "green")
+
+        if mode == "prebuilt":
+            source_images = ["ghcr.io/ggml-org/llama.cpp:server-cuda" if profile == "cuda" else "ghcr.io/ggml-org/llama.cpp:server"]
+        elif profile == "cuda":
+            source_images = ["nvidia/cuda:12.6.3-devel-ubuntu22.04", "nvidia/cuda:12.6.3-runtime-ubuntu22.04"]
+        else:
+            source_images = ["ubuntu:24.04"]
+
+        unverified: list[str] = []
+        for image in source_images:
+            self.say(f"Checking image source: {image}", "gray")
+            probe = self.docker("manifest", "inspect", image, quiet=True, timeout=45)
+            if probe.returncode:
+                detail = " ".join((probe.stdout or "").split())
+                unverified.append(f"Docker could not verify {image}" + (f": {detail[-240:]}" if detail else "."))
+        if mode == "source":
+            try:
+                request = urllib.request.Request("https://github.com/ggml-org/llama.cpp", method="HEAD", headers={"User-Agent": "llama-cpp-docker-preflight"})
+                with urllib.request.urlopen(request, timeout=8):
+                    pass
+            except Exception as exc:
+                unverified.append(f"Could not verify GitHub access for the llama.cpp source build: {type(exc).__name__}: {exc}")
+
+        try:
+            free_gb = shutil.disk_usage(ROOT).free / (1024 ** 3)
+            self.say(f"Project/model drive free space before installation: {free_gb:.1f} GB.", "green" if free_gb >= 10 else "yellow")
+            if free_gb < 10:
+                self.say("Low disk space can stop a build or model download. Free space before continuing.", "yellow")
+        except OSError:
+            self.say("Could not recheck project/model drive free space. Verify free space before continuing.", "yellow")
+
+        if unverified:
+            self.say("The following sources could not be verified; no build has started:", "yellow")
+            for issue in unverified:
+                self.say(f"  - {issue}", "yellow")
+            self.say("Check the internet connection, Docker proxy settings, and registry access. You can retry or explicitly choose to try the build anyway.", "yellow")
+            if not allow_unverified:
+                return False
+            self.say("Continuing because you explicitly chose to try the build despite unverified sources.", "yellow")
+        else:
+            self.say("Selected image sources are reachable. A later registry, proxy, disk, or upstream build failure is still possible.", "green")
+        return True
+
+    def install(self, profile: str | None = None, mode: str | None = None, *, allow_unverified: bool = False) -> bool:
         chosen = self.choose_install(profile, mode)
         if not chosen:
             return False
         profile, mode = chosen
         self.ensure_env()
+        if not self.install_preflight(profile, mode, allow_unverified=allow_unverified or self.allow_unverified_install):
+            return False
         self.say("\nInstalling the llama.cpp image only. No model will be downloaded and the service will not start.", "cyan")
         self.say("Docker may download image layers or build llama.cpp from source. Build output will appear below.")
         command = [*self.compose(profile, mode), "build", "--pull", "llama"]
@@ -1709,6 +1849,7 @@ def main() -> int:
     parser.add_argument("--cuda", action="store_true", help="require NVIDIA CUDA")
     parser.add_argument("--prebuilt", action="store_true", help="use the official prebuilt image")
     parser.add_argument("--source", action="store_true", help="build llama.cpp from source")
+    parser.add_argument("--allow-unverified", action="store_true", help="try an image build even if the registry/source reachability check fails")
     parser.add_argument("--stop", action="store_true", help="stop the llama.cpp service")
     args = parser.parse_args()
     manager = Manager()
@@ -1720,6 +1861,7 @@ def main() -> int:
         parser.error("--prebuilt and --source cannot be used together")
     requested = args.cpu or args.cuda or args.prebuilt or args.source
     manager.cli_args = (("cuda" if args.cuda else "cpu" if args.cpu else None), ("prebuilt" if args.prebuilt else "source" if args.source else None)) if requested else None
+    manager.allow_unverified_install = args.allow_unverified
     try:
         frontend = choose_frontend(manager) if sys.stdin.isatty() and sys.stdout.isatty() else "ui"
         if frontend == "ui":

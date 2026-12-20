@@ -678,20 +678,22 @@ class ManagerTui(App[int]):
 
     @work(thread=True, exclusive=True)
     def refresh_status(self) -> None:
-        gpus, _ = self.manager.nvidia(check_docker=False)
-        gpu = ", ".join(item["name"] for item in gpus) if gpus else "CPU only"
+        gpus, gpu_status = self.manager.nvidia(check_docker=True)
+        if gpus and gpu_status == "available":
+            gpu = f"CUDA ready · {', '.join(item['name'] for item in gpus)}"
+        elif gpus and gpu_status == "unavailable":
+            gpu = f"CUDA blocked · {self.manager.gpu_error or 'Docker GPU test failed'}"
+        elif gpus:
+            gpu = f"NVIDIA GPU detected · CUDA not checked ({self.manager.gpu_error or 'Docker is unavailable'})"
+        else:
+            gpu = f"CPU available · {self.manager.gpu_error or 'no NVIDIA GPU/driver detected'}"
         port = self.manager.env().get("LLAMA_PORT", "8080").strip()
         if not port.isdecimal() or not 1 <= int(port) <= 65535:
             port = "8080"
         chat_url = f"http://localhost:{port}/"
-        if not shutil.which("docker"):
-            self._publish_status("Docker CLI not installed", "Not available", "Install Docker Desktop" if self.manager.windows else "Install Docker Engine", gpu, chat_url)
-            return
-        if self.manager.docker("info", quiet=True).returncode:
-            self._publish_status("Docker is not running", "Waiting for Docker", "Start Docker Desktop" if self.manager.windows else "Start Docker Engine", gpu, chat_url)
-            return
-        if self.manager.docker("compose", "version", quiet=True).returncode:
-            self._publish_status("Docker Compose unavailable", "Waiting for Compose v2", "Update Docker or install Compose v2", gpu, chat_url)
+        docker_issues = self.manager.docker_requirement_issues()
+        if docker_issues:
+            self._publish_status("Docker not ready", "Not available", docker_issues[0], gpu, chat_url)
             return
         container = self.manager.inspect()
         state = (container or {}).get("State", {})
@@ -719,7 +721,9 @@ class ManagerTui(App[int]):
                 backend += f" · running {running_profile.upper()} until next start"
         else:
             backend = "Not installed"
-        docker = "Ready · Compose v2"
+        docker = "Ready · Linux engine + Compose v2"
+        if self.manager.startup_compose_issue:
+            docker += f" — saved Compose config failed: {self.manager.startup_compose_issue}"
         self._publish_status(service, backend, docker, gpu, chat_url)
 
     def _publish_status(self, service: str, backend: str, docker: str, gpu: str, chat_url: str) -> None:
@@ -773,7 +777,7 @@ class ManagerTui(App[int]):
         backend_widget.update(backend)
         backend_widget.styles.color = "#a8b2c0" if backend.startswith("Not installed") or backend == "Not available" else "#ffffff"
         docker_widget.update(docker)
-        docker_widget.styles.color = "#3fb950" if docker.startswith("Ready") else "#d29922"
+        docker_widget.styles.color = "#d29922" if "needs attention" in docker.lower() else "#3fb950" if docker.startswith("Ready") else "#d29922"
         gpu_widget.update(gpu)
         gpu_widget.styles.color = "#ffffff" if gpu != "CPU only" else "#a8b2c0"
 
@@ -2051,6 +2055,25 @@ class InstallScreen(Screen[None]):
         self.manager_app = manager_app
         self.profile, self.mode = self.manager_app.manager.selected_backend(self.manager_app.manager.inspect())
 
+    def _readiness_text(self, profile: str | None = None, mode: str | None = None) -> str:
+        profile = profile or self.profile
+        mode = mode or self.mode
+        if profile != "cuda":
+            return "CPU readiness: no NVIDIA hardware is required. Linux Docker Engine and Compose are checked before install."
+        cached_gpu = self.manager_app.manager.gpu_cache
+        if not cached_gpu:
+            return "CUDA readiness will be checked before installation. CPU mode does not need an NVIDIA GPU."
+        if not cached_gpu[0]:
+            return f"CUDA readiness: unavailable — {self.manager_app.manager.gpu_error or 'no NVIDIA GPU/driver detected'}. CPU is available."
+        if cached_gpu[1] != "available":
+            return f"CUDA readiness: BLOCKED — {self.manager_app.manager.gpu_error or 'Docker could not access the NVIDIA GPU.'}"
+        gpu = cached_gpu[0][0]
+        driver = gpu.get("driver", "")
+        numbers = tuple(int(part) for part in re.findall(r"\d+", driver)[:2])
+        if mode == "prebuilt" and numbers and numbers < (572, 61):
+            return f"Docker GPU test passed, but the prebuilt CUDA image needs driver 572.61 or newer; detected {driver}. Update the driver or choose Build from source."
+        return f"CUDA readiness: PASS — Docker test sees {gpu.get('name', 'the NVIDIA GPU')} (driver {driver})."
+
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
         with Vertical(id="settings-page"):
@@ -2059,13 +2082,16 @@ class InstallScreen(Screen[None]):
                 yield Static("Choose a backend and image type. This installs the server image only; no model is downloaded and no service starts.", classes="settings-note")
                 yield Static("COMPUTE BACKEND", classes="card-label")
                 yield Select([("CPU · works without an NVIDIA GPU", "cpu"), ("NVIDIA CUDA · checks GPU and Docker before build", "cuda")], value=self.profile, id="install-profile")
+                yield Static(self._readiness_text(), id="install-cuda-readiness", classes="settings-note")
                 if self.manager_app.manager.windows:
-                    yield Static("Windows setup: NVIDIA driver on Windows + Docker Desktop WSL 2 engine. Kali/OpenCode needs no CUDA install; CUDA runtime is in the Docker image.", classes="settings-note")
+                    yield Static("Windows CUDA needs an NVIDIA Windows driver, current WSL 2 kernel, Docker Desktop WSL 2 backend, and Linux containers. Kali/OpenCode needs no Linux NVIDIA driver or CUDA Toolkit; CUDA runtime is in the Docker image.", classes="settings-note")
                 else:
                     yield Static("Linux setup: NVIDIA driver on this host + NVIDIA Container Toolkit for Docker.", classes="settings-note")
                 yield Static("CPU and CUDA images can both stay installed. The latest choice is used on the next service start; you do not need to remove the other image.", classes="settings-note")
                 yield Static("IMAGE TYPE", classes="card-label")
                 yield Select([("Official prebuilt image · fastest setup", "prebuilt"), ("Build from source · customizable", "source")], value=self.mode, id="install-mode")
+                yield Checkbox("Try installation anyway if the selected image registry or GitHub source cannot be verified", value=False, id="install-allow-unverified")
+                yield Static("This override applies only to external-source checks. A valid Linux Docker Engine, Compose configuration, and working GPU pass-through are still required for CUDA.", classes="settings-note")
                 with Horizontal(classes="settings-actions"):
                     yield Button("Install server image", id="install-image", variant="primary")
                     yield Button("Back", id="back")
@@ -2086,12 +2112,17 @@ class InstallScreen(Screen[None]):
                 return
             profile = str(self.query_one("#install-profile", Select).value)
             mode = str(self.query_one("#install-mode", Select).value)
-            self.manager_app._run_flow("install", lambda: self.manager_app.manager.install(profile, mode))
+            allow_unverified = self.query_one("#install-allow-unverified", Checkbox).value
+            self.manager_app._run_flow("install", lambda: self.manager_app.manager.install(profile, mode, allow_unverified=allow_unverified))
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id == "install-profile":
-            cuda = event.value == "cuda"
+            self.profile = str(event.value)
+            cuda = self.profile == "cuda"
             self.query_one("#install-image", Button).label = "Check GPU and install CUDA image" if cuda else "Install server image"
+        elif event.select.id == "install-mode":
+            self.mode = str(event.value)
+        self.query_one("#install-cuda-readiness", Static).update(self._readiness_text())
 
     def action_back(self) -> None:
         self.app.pop_screen()

@@ -45,14 +45,14 @@ section{margin-top:16px}.actions{display:flex;flex-wrap:wrap;gap:9px}button,.but
 label{display:block;color:var(--muted);font-size:13px;margin:10px 0 5px}input,select{width:100%;background:#10141b;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:10px;font:inherit}form{max-width:600px}.row{display:flex;gap:9px;align-items:end}.row>*{flex:1}.row button{flex:0 0 auto}.links{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.links a{color:var(--blue)}#log{height:250px;overflow:auto;background:#0a0d12;border:1px solid var(--line);border-radius:8px;padding:12px;white-space:pre-wrap;font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:#d7e0eb}.op{padding:10px 12px;border-radius:8px;background:#202938;margin-bottom:12px;color:var(--muted)}.op.running{color:var(--yellow)}.op.done{color:var(--green)}.op.failed{color:var(--red)}.small{font-size:13px}.split{display:flex;justify-content:space-between;gap:12px;align-items:center}.hidden{display:none}.examples{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}.examples button{min-height:34px;padding:7px 10px;background:#25334a;border-color:#46658d}.file-row{padding:8px 0;border-bottom:1px solid #293241;display:flex;justify-content:space-between;gap:12px;align-items:center}.file-row.downloaded{border-left:3px solid var(--green);padding-left:9px}.file-row.manual{border-left:3px solid var(--blue);padding-left:9px}.file-row .file-meta{min-width:0;overflow-wrap:anywhere}.file-row .file-delete{min-height:30px;padding:5px 9px;background:#612b3a;border-color:#a34e63;font-size:12px;flex:0 0 auto}@media(max-width:1050px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:650px){.grid,.two{grid-template-columns:1fr}.row{display:block}.row button{width:100%;margin-top:8px}.split{display:block}.split button{margin-top:8px;width:100%}.file-row{display:block}.file-row .file-delete{margin-top:7px;width:100%}}
 </style></head>
 <body><header><h1>llama.cpp manager</h1><p>Local AI setup, service controls, models, integrations, and logs in one browser dashboard.</p></header>
-<main><div id="operation" class="op">Ready.</div>
+<main><div id="operation" class="op">Manager open. Review CPU/CUDA readiness below.</div>
 <section class="grid page-target" id="status"></section>
-<section class="card page-target" id="backend-panel"><h2>STEP 1 - INSTALL SERVER IMAGE</h2><p class="muted small" id="image-guidance">The server image is required before a model can be downloaded and started.</p><form id="image-form"><div class="row"><div><label for="profile">Backend</label><select id="profile"><option value="cpu">CPU</option><option value="cuda">CUDA GPU</option></select></div><div><label for="mode">Image</label><select id="mode"><option value="prebuilt">Official prebuilt</option><option value="source">Build from source</option></select></div></div><div class="actions" style="margin-top:12px"><button class="primary" type="submit">Install server image</button></div></form><p class="muted small">CUDA checks the Windows driver and Docker GPU pass-through before building.</p></section>
+<section class="card page-target" id="backend-panel"><h2>STEP 1 - INSTALL SERVER IMAGE</h2><p class="muted small" id="image-guidance">The server image is required before a model can be downloaded and started.</p><form id="image-form"><div class="row"><div><label for="profile">Backend</label><select id="profile"><option value="cpu">CPU</option><option value="cuda">CUDA GPU</option></select></div><div><label for="mode">Image</label><select id="mode"><option value="prebuilt">Official prebuilt</option><option value="source">Build from source</option></select></div></div><label class="small"><input id="install-allow-unverified" type="checkbox" style="width:auto;margin-right:8px">Try the install anyway if an image registry or GitHub source cannot be verified</label><div class="muted small">This override only applies to external-source checks. Docker, Compose, Linux containers, and CUDA GPU access remain required for the selected setup.</div><div class="actions" style="margin-top:12px"><button class="primary" type="submit">Install server image</button></div></form><p class="muted small">CUDA is checked before the dashboard opens and checked again before installation.</p></section>
 <section class="grid two">
 <article class="card page-target" id="model-panel"><h2>STEP 2 - CHOOSE MODEL</h2><p class="muted small">Install Step 1 first. Choosing an example only fills the field; Download & start runs after the server image is installed.</p><form id="model-form"><label for="model">Model repository</label><div class="row"><input id="model" placeholder="owner/repository:quantization"><button class="primary" type="submit">Download &amp; start</button></div></form><div class="muted small" style="margin-top:12px">QUICK SELECT - USE AN EXAMPLE TO FILL THE FIELD</div><div id="model-feedback" class="muted small" role="status">Install the server image in Step 1 first. Examples only fill the model field; Download &amp; start downloads and starts.</div><div id="model-examples" class="examples">Loading examples…</div></article>
 <article class="card page-target" id="service-panel"><h2>STEP 3 - START SERVICE</h2><p class="muted small" id="service-guidance">After Step 1, choose a model in Step 2. Download & start downloads the model and starts the server.</p><div class="actions"><button class="primary" data-action="start">Start service</button><button data-action="stop">Stop service</button><button data-action="restart">Restart service</button></div><div class="links" id="service-links"></div></article>
 </section>
-<section class="card page-target" id="requirements-panel"><h2>DOCKER AND GPU READINESS</h2><p class="muted small">Docker Engine and Compose v2 are required to install and run the server. Internet access and free disk space are needed for image and model downloads. NVIDIA CUDA is optional; CPU mode works without a GPU.</p><div class="grid two"><div class="card"><h3>DOCKER</h3><div id="docker-readiness" class="value">Checking...</div><div class="muted small">Resolve the Docker status here before retrying an install or service action.</div></div><div class="card"><h3>GPU</h3><div id="gpu-readiness" class="value">Checking...</div><div class="muted small">CUDA setup checks the host driver and Docker GPU support before installation.</div></div></div><p id="requirements-guidance" class="muted small" role="status">Checking system readiness...</p></section>
+<section class="card page-target" id="requirements-panel"><h2>DOCKER AND GPU READINESS</h2><p class="muted small">Docker Engine must be running Linux containers and Compose v2 must be available. The manager checks this setup before opening. If an NVIDIA device is present, CUDA is marked ready only after a test container can use it; CPU mode works without a GPU.</p><div class="grid two"><div class="card"><h3>DOCKER</h3><div id="docker-readiness" class="value">Checking...</div><div class="muted small">Docker status is rechecked before an image build and service action.</div></div><div class="card"><h3>GPU</h3><div id="gpu-readiness" class="value">Checking...</div><div class="muted small">Windows CUDA requires the Windows NVIDIA driver and Docker Desktop's WSL 2 backend. Kali/OpenCode needs no Linux NVIDIA driver or CUDA Toolkit.</div></div></div><p id="requirements-guidance" class="muted small" role="status">Checking system readiness...</p></section>
 <section class="card"><div class="split"><h2>LIVE ACTIVITY</h2><div class="actions"><button id="copy-log">Copy log</button><button id="clear-log">Clear log</button></div></div><pre id="log">Waiting for activity…</pre></section>
 <section class="card"><div class="split"><h2>MODEL FILES</h2><button id="clear-cache">Remove downloaded cache</button></div><div id="model-files" class="muted small">Loading model files…</div><p class="muted small">Manual files are kept. The cache action only removes tool-downloaded files and requires the service to be stopped.</p></section>
 <section class="card"><h2>SETTINGS</h2><form id="settings-form"><label for="context-preset">Context window</label><div class="row"><select id="context-preset"><option value="4096">4,096 tokens</option><option value="8192">8,192 tokens</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option><option value="65536">65,536 tokens</option><option value="custom">Custom value</option></select><input id="context" class="hidden" type="number" min="512" max="1048576" step="512" placeholder="512–1,048,576"><button type="submit">Save context</button></div></form><p class="muted small">Changing the context window affects memory use. Restart the service to apply the setting.</p><div class="actions" style="margin-top:14px"><button data-action="uninstall">Remove server image</button></div></section>
@@ -120,15 +120,28 @@ function status(s) {
       '<div class="muted small">' + esc(modelDetail) + '</div></a>' +
     '<a class="card status-card" href="#requirements-panel" aria-label="Docker and GPU readiness">' +
       '<h2>DOCKER / GPU</h2><div class="value">' + esc(s.docker) + '</div>' +
-      '<div class="muted small">' + esc(s.gpu) + '</div></a>';
+      '<div class="muted small">' + esc(s.cuda_detail || s.gpu) + '</div></a>';
   const needsImage = !s.image_installed || backendChoicePending;
   const needsModel = !s.model && !s.router_mode;
   const dockerReady = String(s.docker || '').startsWith('Ready');
   $('#docker-readiness').textContent = s.docker || 'Status unavailable';
-  $('#gpu-readiness').textContent = s.gpu || 'Status unavailable';
-  $('#requirements-guidance').textContent = dockerReady
-    ? 'Docker is ready. Image installation and model downloads can continue.'
-    : 'Docker is required before installation or service start. Check the Docker status above, fix it, then retry.';
+  $('#gpu-readiness').textContent = s.cuda_detail || s.gpu || 'Status unavailable';
+  const cudaReady = Boolean(s.cuda_ready);
+  const selectedProfile = $('#profile').value || s.backend_profile || 'cpu';
+  const selectedMode = $('#mode').value || s.image_mode || 'prebuilt';
+  const driverParts = String(s.nvidia_driver || '').match(/\d+/g) || [];
+  const prebuiltDriverTooOld = selectedProfile === 'cuda' && selectedMode === 'prebuilt' && driverParts.length >= 2 && (Number(driverParts[0]) < 572 || (Number(driverParts[0]) === 572 && Number(driverParts[1]) < 61));
+  $('#requirements-guidance').textContent = !dockerReady
+    ? 'Docker is not ready. Installations and service actions are blocked until the Linux Docker Engine and Compose v2 checks pass.'
+    : s.compose_issue
+      ? 'Docker is running, but the saved Compose configuration failed validation: ' + s.compose_issue + ' The chosen profile and image are checked again before install.'
+    : selectedProfile === 'cuda' && !cudaReady
+      ? 'CUDA is not ready: ' + (s.cuda_detail || 'Docker GPU access was not verified.') + ' Switch to CPU, or fix the NVIDIA/WSL/Docker setup and retry.'
+      : prebuiltDriverTooOld
+        ? 'Docker can access the GPU, but this prebuilt CUDA image needs NVIDIA driver 572.61 or newer; detected ' + s.nvidia_driver + '. Update the Windows driver or choose Build from source before installing.'
+      : selectedProfile === 'cuda'
+        ? 'CPU checks and the Docker CUDA smoke test passed. The image source is checked again before any build starts.'
+        : 'Base checks passed: Linux Docker Engine and Compose v2. The exact configuration and image source for your selection are checked before any build starts.';
   $('#image-guidance').textContent = needsImage
     ? backendChoicePending
       ? 'Apply your selected backend and image here before choosing or downloading a model.'
@@ -199,7 +212,8 @@ function announceActionError(message){actionNotice=message;actionNoticeUntil=Dat
 async function action(name,data){if(busy||actionPending)return;actionPending=true;$$('button').forEach(b=>{if(b.id!=='copy-log'&&b.id!=='clear-log')b.disabled=true});try{let r=await post('/api/action',Object.assign({action:name},data||{}));if(r.error){actionPending=false;await refresh(true);announceActionError(r.error);if(name==='model'){$('#model-feedback').textContent=r.error;if(r.error.includes('Step 1'))focusPanel('#backend-panel');else focusPanel('#model-panel')}else if(['start','restart'].includes(name)){if(r.error.includes('Step 1'))focusPanel('#backend-panel');else if(r.error.includes('Step 2'))focusPanel('#model-panel')}$$('button').forEach(b=>{if(b.id!=='copy-log'&&b.id!=='clear-log')b.disabled=busy});return}await refresh(true)}catch(e){actionPending=false;announceActionError('The request could not reach the manager. Check the connection and try again.');$$('button').forEach(b=>{if(b.id!=='copy-log'&&b.id!=='clear-log')b.disabled=busy})}}
 $$('[data-action]').forEach(b=>b.onclick=()=>{const name=b.dataset.action;if(name==='uninstall'&&!confirm('Remove the llama.cpp container and project images? Your .env file and all downloaded and manual model files will be kept.'))return;if(['start','restart'].includes(name)){if(!window.currentStatus?.image_installed||backendChoicePending){focusPanel('#backend-panel');return}if(!window.currentStatus?.model&&!window.currentStatus?.router_mode){focusPanel('#model-panel');return}}action(name)});
 $('#model-form').onsubmit=e=>{e.preventDefault();if(!window.currentStatus?.image_installed||backendChoicePending){$('#model-feedback').textContent='Nothing was downloaded. Complete Step 1 above by installing the selected server image, then return here.';focusPanel('#backend-panel');return}let model=$('#model').value.trim();if(!model){$('#model-feedback').textContent='Choose an example or enter a Hugging Face model repository first.';focusPanel('#model-panel');$('#model').focus();return}action('model',{model})};
-$('#image-form').onsubmit=e=>{e.preventDefault();action('install',{profile:$('#profile').value,mode:$('#mode').value})};
+$('#image-form').onsubmit=e=>{e.preventDefault();action('install',{profile:$('#profile').value,mode:$('#mode').value,allow_unverified:$('#install-allow-unverified').checked})};
+$('#profile').onchange=$('#mode').onchange=()=>{if(window.currentStatus)status(window.currentStatus)};
 $('#context-preset').onchange=()=>{$('#context').classList.toggle('hidden',$('#context-preset').value!=='custom')};
 $('#settings-form').onsubmit=e=>{e.preventDefault();let value=$('#context-preset').value==='custom'?$('#context').value:$('#context-preset').value;if(!value){announceActionError('Enter a custom context window between 512 and 1,048,576 tokens.');$('#context').focus();return}action('context',{context:value})};
 $('#clear-cache').onclick=()=>{if(confirm('Remove downloaded model files? Manual models are kept.'))action('clear-cache')};
@@ -216,10 +230,33 @@ class WebManager(Manager):
         super().__init__()
         self._sink = sink
 
+    def ask(self, prompt: str, default: str = "") -> str:
+        # Browser operations run in workers and must never wait for terminal input.
+        self._sink(f"Interactive prompt suppressed in browser mode; using safe default {default!r}. {prompt}")
+        return default
+
     def say(self, value: str = "", color: str | None = None) -> None:
         self._sink(value)
 
     def run(self, args: list[str], *, capture: bool = False, quiet: bool = False, timeout: int | None = None):  # type: ignore[override]
+        if capture or quiet:
+            try:
+                return subprocess.run(
+                    args,
+                    cwd=ROOT,
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    timeout=timeout,
+                    check=False,
+                )
+            except FileNotFoundError:
+                return subprocess.CompletedProcess(args, 127, "Command not found: " + args[0], "")
+            except subprocess.TimeoutExpired as exc:
+                output = exc.stdout or ""
+                if isinstance(output, bytes):
+                    output = output.decode("utf-8", errors="replace")
+                return subprocess.CompletedProcess(args, 124, str(output) + "\nCommand timed out", "")
         try:
             process = subprocess.Popen(
                 args,
@@ -254,14 +291,18 @@ class WebManager(Manager):
 
 
 class Dashboard:
-    def __init__(self, network: bool) -> None:
+    def __init__(self, network: bool, readiness_source: Manager | None = None) -> None:
         self.network = network
         self.log_lines: list[str] = []
         self.log_lock = threading.RLock()
         self.operation_lock = threading.Lock()
-        self.operation: dict[str, Any] = {"running": False, "name": "Ready.", "success": None, "latest": "", "started": 0.0, "finished": 0.0}
+        self.operation: dict[str, Any] = {"running": False, "name": "Manager open. Review CPU/CUDA readiness below.", "success": None, "latest": "", "started": 0.0, "finished": 0.0}
         self.integration_state: dict[str, dict[str, Any]] = {}
         self.manager = WebManager(self.log)
+        if readiness_source is not None:
+            self.manager.gpu_cache = readiness_source.gpu_cache
+            self.manager.gpu_error = readiness_source.gpu_error
+            self.manager.startup_compose_issue = readiness_source.startup_compose_issue
 
     def log(self, value: str, *, update_operation: bool = True) -> None:
         text = str(value).rstrip()
@@ -298,7 +339,17 @@ class Dashboard:
         env = self.manager.env()
         selected_image = self.manager.image_for(profile, mode)
         image_installed = selected_image in images
-        gpu, gpu_status = self.manager.nvidia(check_docker=False)
+        gpu, gpu_status = self.manager.nvidia(check_docker=True)
+        docker_issues = self.manager.docker_requirement_issues()
+        cuda_ready = bool(gpu and gpu_status == "available")
+        if cuda_ready:
+            cuda_detail = f"PASS — Docker sees {gpu[0].get('name', 'the NVIDIA GPU')}"
+        elif gpu and gpu_status == "unavailable":
+            cuda_detail = f"BLOCKED — Docker GPU test failed. {self.manager.gpu_error}".strip()
+        elif gpu:
+            cuda_detail = "NOT CHECKED — Docker is unavailable, so GPU pass-through could not be tested."
+        else:
+            cuda_detail = f"UNAVAILABLE — {self.manager.gpu_error or 'No NVIDIA GPU/driver detected; CPU mode remains available.'}"
         return {
             "service_state": service_state,
             "service_detail": f"{status} · port {port}" if port else "Start the service from this dashboard.",
@@ -312,13 +363,12 @@ class Dashboard:
             "router_mode": env.get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on"),
             "context": env.get("LLAMA_CTX", "8192"),
             "port": port or env.get("LLAMA_PORT", ""),
-            "docker": (
-                "CLI not installed" if shutil.which("docker") is None
-                else "Engine unavailable" if self.manager.docker("info", quiet=True).returncode
-                else "Compose v2 unavailable" if self.manager.docker("compose", "version", quiet=True).returncode
-                else "Ready · Compose v2"
-            ),
-            "gpu": gpu[0].get("name", "GPU available") if gpu else gpu_status,
+            "docker": "Ready · Linux engine + Compose v2" if not docker_issues else docker_issues[0],
+            "gpu": gpu[0].get("name", "NVIDIA GPU detected") if gpu else "CPU available",
+            "nvidia_driver": gpu[0].get("driver", "") if gpu else "",
+            "cuda_ready": cuda_ready,
+            "cuda_detail": cuda_detail,
+            "compose_issue": self.manager.startup_compose_issue,
             "integrations": dict(self.integration_state),
         }
 
@@ -522,7 +572,8 @@ class Handler(BaseHTTPRequestHandler):
             mode = str(data.get("mode", "prebuilt"))
             if profile not in ("cpu", "cuda") or mode not in ("prebuilt", "source"):
                 self.send_json({"error": "Choose CPU or CUDA and either the official prebuilt image or source build."}, 400); return
-            start("Installing server image", lambda: manager.install(profile, mode)); return
+            allow_unverified = bool(data.get("allow_unverified"))
+            start("Installing server image", lambda: manager.install(profile, mode, allow_unverified=allow_unverified)); return
         if action == "uninstall": start("Removing server image", lambda: manager.uninstall(confirmed=True)); return
         if action == "model":
             model = str(data.get("model", "")).strip()
@@ -568,7 +619,7 @@ def _free_port(preferred: int, bind: str) -> int:
 
 
 def run(manager: Manager, *, network: bool = False) -> int:
-    dashboard = Dashboard(network)
+    dashboard = Dashboard(network, readiness_source=manager)
     bind = "0.0.0.0" if network else "127.0.0.1"
     container = manager.inspect()
     if (container or {}).get("State", {}).get("Running"):
