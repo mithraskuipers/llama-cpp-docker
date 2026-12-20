@@ -153,6 +153,7 @@ class Manager:
         self.gpu_cache: tuple[list[dict[str, str]], str] | None = None
         self.gpu_error = ""
         self.startup_compose_issue = ""
+        self.last_install_blocked_reason = ""
         self.suggestions = SUGGESTIONS
 
     def paint(self, value: str, color: str) -> str:
@@ -1040,12 +1041,15 @@ class Manager:
             gpus, gpu_access = self.nvidia(force=True)
             if not gpus:
                 self.say("No NVIDIA GPU and driver were detected on this computer. CUDA image installation was stopped.", "red")
+                host = "Windows" if self.windows else "this Linux host"
+                self.last_install_blocked_reason = f"CUDA install blocked: {host} did not report an NVIDIA GPU/driver with nvidia-smi."
                 if self.gpu_error:
                     self.say(self.gpu_error, "yellow")
                 self.show_cuda_setup_guidance()
                 return None
             if gpu_access != "available":
                 self.say("The NVIDIA GPU is visible to Windows, but Docker could not access it. CUDA image installation was stopped.", "red")
+                self.last_install_blocked_reason = f"CUDA install blocked: Docker GPU test failed. {self.gpu_error}".strip()
                 if self.gpu_error:
                     self.say(f"Docker GPU test detail: {self.gpu_error}", "yellow")
                 self.show_cuda_setup_guidance()
@@ -1068,6 +1072,7 @@ class Manager:
             numbers = tuple(int(part) for part in re.findall(r"\d+", driver)[:2])
             if numbers and numbers < (572, 61):
                 self.say(f"The prebuilt CUDA image needs NVIDIA driver 572.61 or newer. Detected: {driver}.", "red")
+                self.last_install_blocked_reason = f"CUDA prebuilt install blocked: driver 572.61 or newer is required; detected {driver}."
                 self.say("The source-built CUDA image uses CUDA 12.6. Choose Source build here, or update the Windows NVIDIA driver.", "yellow")
                 if mode_was_explicit:
                     self.say("The selected prebuilt image was not started. Change Image to Source build or update the driver, then retry.", "yellow")
@@ -1081,6 +1086,7 @@ class Manager:
         """Validate the selected compose file and upstream sources before any build starts."""
         docker_issues = self.docker_requirement_issues()
         if docker_issues:
+            self.last_install_blocked_reason = "Install blocked by Docker readiness: " + docker_issues[0]
             self.say("Install was not started because Docker is not ready:", "red")
             for issue in docker_issues:
                 self.say(f"  - {issue}", "yellow")
@@ -1090,6 +1096,7 @@ class Manager:
         if config.returncode:
             detail = " ".join((config.stdout or "").split())
             self.startup_compose_issue = detail[-400:] or "Docker Compose returned an error without details."
+            self.last_install_blocked_reason = "Install blocked by invalid Compose configuration: " + self.startup_compose_issue
             self.say("Install was not started. Docker Compose rejected the selected configuration.", "red")
             if detail:
                 self.say(f"Docker said: {detail[-600:]}", "yellow")
@@ -1133,6 +1140,7 @@ class Manager:
                 self.say(f"  - {issue}", "yellow")
             self.say("Check the internet connection, Docker proxy settings, and registry access. You can retry or explicitly choose to try the build anyway.", "yellow")
             if not allow_unverified:
+                self.last_install_blocked_reason = "Install not started because image registry/GitHub access could not be verified."
                 return False
             self.say("Continuing because you explicitly chose to try the build despite unverified sources.", "yellow")
         else:
@@ -1140,6 +1148,7 @@ class Manager:
         return True
 
     def install(self, profile: str | None = None, mode: str | None = None, *, allow_unverified: bool = False) -> bool:
+        self.last_install_blocked_reason = ""
         chosen = self.choose_install(profile, mode)
         if not chosen:
             return False

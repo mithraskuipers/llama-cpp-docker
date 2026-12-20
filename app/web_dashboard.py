@@ -204,7 +204,7 @@ $('#model').addEventListener('input', emphasizeModelStep);
 document.addEventListener('click', event => {
   if (event.target.closest('[data-example-model]')) emphasizeModelStep();
 });
-function operation(o){busy=!!o.running;if(actionPending&&(o.running||o.success!==null))actionPending=false;let e=$('#operation');e.className='op '+(o.running?'running':o.success===true?'done':o.success===false?'failed':'');if(o.success===false)e.title='See the Live Activity log below for the full error details.';let detail=o.latest?` — ${o.latest}`:'';let elapsed=o.elapsed?` (${Math.floor(o.elapsed)}s)`:'';e.textContent=o.running?`Working: ${o.name}${elapsed}${detail}`:o.success===true?`${o.name}: completed successfully${detail}`:o.success===false?`Failed: ${o.latest&&o.latest!=='Starting.'?o.latest:'See Live Activity below for details.'}`:o.name||'Ready.';if(actionNotice&&Date.now()<actionNoticeUntil){e.className='op failed';e.textContent=actionNotice}else if(Date.now()>=actionNoticeUntil)actionNotice='';$$('button').forEach(b=>{if(b.id!=='copy-log'&&b.id!=='clear-log')b.disabled=busy||actionPending})}
+function operation(o){const blocked=o.status==='blocked';busy=!!o.running;if(actionPending&&(o.running||o.success!==null||blocked))actionPending=false;let e=$('#operation');e.className='op '+(o.running?'running':blocked?'blocked':o.success===true?'done':o.success===false?'failed':'');e.style.color=blocked?'var(--yellow)':'';if(o.success===false)e.title='See the Live Activity log below for the full error details.';let detail=o.latest?` - ${o.latest}`:'';let elapsed=o.elapsed?` (${Math.floor(o.elapsed)}s)`:'';e.textContent=o.running?`Working: ${o.name}${elapsed}${detail}`:blocked?`Not started: ${o.latest}`:o.success===true?`${o.name}: completed successfully${detail}`:o.success===false?`Failed: ${o.latest&&o.latest!=='Starting'?o.latest:'See Live Activity below for details.'}`:o.name||'Ready.';if(actionNotice&&Date.now()<actionNoticeUntil){e.className='op failed';e.style.color='';e.textContent=actionNotice}else if(Date.now()>=actionNoticeUntil)actionNotice='';$$('button').forEach(b=>{if(b.id!=='copy-log'&&b.id!=='clear-log')b.disabled=busy||actionPending})}
 function models(items){$('#model-files').innerHTML=items.length?items.map(m=>`<div class="file-row ${m.downloaded?'downloaded':'manual'}"><span class="file-meta"><b>${m.downloaded?'DOWNLOADED':'MANUAL'}</b> · ${esc(m.name)} <span class="muted">(${esc(m.category)} · ${esc(m.size)})</span></span>${m.downloaded?`<button class="file-delete" data-delete-model="${esc(m.name)}" data-delete-category="${esc(m.category)}">Delete file</button>`:''}</div>`).join(''):'No model files found yet.';$$('[data-delete-model]').forEach(b=>b.onclick=()=>{if(confirm('Delete this downloaded model file?'))action('delete-model',{name:b.dataset.deleteModel,category:b.dataset.deleteCategory})})}
 function suggestions(items){$('#model-examples').innerHTML=items.length?items.map(m=>`<button type="button" data-example-model="${esc(m.model)}">Use ${esc(m.title)} <span class="muted">(${esc(m.size)})</span></button>`).join(''):'No examples available.';$$('[data-example-model]').forEach(b=>b.onclick=()=>{$('#model').value=b.dataset.exampleModel;$('#model-feedback').textContent='Selected example filled the field. Review it, then click Download & start to download the model and start the service.';$('#model').focus()})}
 async function refresh(forceModels=false){if(refreshing)return;refreshing=true;try{let shouldLoadModels=forceModels||Date.now()-lastModelRefresh>15000;let [s,o,l,m,x]=await Promise.all([get('/api/status'),get('/api/operation'),get('/api/logs'),shouldLoadModels?get('/api/models'):Promise.resolve(null),suggestionsLoaded?Promise.resolve(null):get('/api/suggestions')]);status(s);if(m){models(m.items||[]);lastModelRefresh=Date.now()}if(x){suggestions(x.items||[]);suggestionsLoaded=true}operation(o);$('#log').textContent=l.lines||'Waiting for activity.';$('#log').scrollTop=$('#log').scrollHeight}catch(e){$('#operation').textContent='Dashboard connection lost. Refresh the page.'}finally{refreshing=false}}
@@ -296,7 +296,7 @@ class Dashboard:
         self.log_lines: list[str] = []
         self.log_lock = threading.RLock()
         self.operation_lock = threading.Lock()
-        self.operation: dict[str, Any] = {"running": False, "name": "Manager open. Review CPU/CUDA readiness below.", "success": None, "latest": "", "started": 0.0, "finished": 0.0}
+        self.operation: dict[str, Any] = {"running": False, "name": "Manager open. Review CPU/CUDA readiness below.", "status": "idle", "success": None, "latest": "", "started": 0.0, "finished": 0.0}
         self.integration_state: dict[str, dict[str, Any]] = {}
         self.manager = WebManager(self.log)
         if readiness_source is not None:
@@ -435,9 +435,11 @@ class Dashboard:
         with self.operation_lock:
             if self.operation.get("running"):
                 return False
-            self.operation = {"running": True, "name": name, "success": None, "latest": "Starting…", "started": time.time(), "finished": 0.0}
+            self.operation = {"running": True, "name": name, "status": "running", "success": None, "latest": "Starting", "started": time.time(), "finished": 0.0}
+
         def worker() -> None:
             self.log(f"--- {name} ---")
+            blocked_reason = ""
             try:
                 result = fn()
                 if isinstance(result, bool):
@@ -446,12 +448,27 @@ class Dashboard:
                     success = result == 0
                 else:
                     success = result is not False
-                self.log(f"{name}: {'completed successfully' if success else 'failed'}", update_operation=False)
+                if not success and name == "Installing server image":
+                    blocked_reason = self.manager.last_install_blocked_reason
+                if blocked_reason:
+                    self.log(f"{name}: not started. {blocked_reason}", update_operation=False)
+                else:
+                    self.log(f"{name}: {'completed successfully' if success else 'failed'}", update_operation=False)
             except Exception as exc:  # Keep the web server alive and show the actual error.
                 success = False
                 self.log(f"{name}: {type(exc).__name__}: {exc}")
             with self.operation_lock:
-                self.operation = {"running": False, "name": name, "success": success, "latest": self.operation.get("latest", ""), "started": self.operation.get("started", 0.0), "finished": time.time()}
+                status = "blocked" if blocked_reason else "completed" if success else "failed"
+                self.operation = {
+                    "running": False,
+                    "name": name,
+                    "status": status,
+                    "success": None if blocked_reason else success,
+                    "latest": blocked_reason or self.operation.get("latest", ""),
+                    "started": self.operation.get("started", 0.0),
+                    "finished": time.time(),
+                }
+
         threading.Thread(target=worker, name="llama-web-operation", daemon=True).start()
         return True
 
