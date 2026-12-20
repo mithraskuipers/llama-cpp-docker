@@ -491,13 +491,14 @@ class ManagerTui(App[int]):
                             yield Static("Checking NVIDIA hardware...", id="gpu-value", classes="card-value")
                     with Vertical(classes="action-group"):
                         yield Static("GETTING STARTED", classes="section-title")
-                        yield Static("Install the server image first. Step 1: choose a model. Step 2: download it and start the service.", classes="action-description")
+                        yield Static("Step 1: install the server image. Step 2: choose a model. Step 3: download it and start the service.", classes="action-description")
                         with Grid(id="overview-actions"):
-                            yield Button("Step 1: Choose model", id="models", variant="primary")
+                            yield Button("Step 1: Install server image", id="install", variant="primary")
+                            yield Button("Step 2: Choose model", id="models", variant="primary")
+                            yield Button("Step 3: Start service", id="start", variant="primary")
                             yield Button("Stop service", id="stop")
                             yield Button("Restart service", id="restart")
                             yield Button("Details", id="details")
-                            yield Button("Step 2: Start service", id="start", variant="primary")
                             yield Button("Browse files", id="cache")
                             yield Button("Downloads", id="downloads")
                             yield Button("OpenCode", id="opencode")
@@ -508,7 +509,6 @@ class ManagerTui(App[int]):
                         yield Static("SETUP & SETTINGS", classes="section-title")
                         yield Static("Install the server, adjust preferences, or review a full reset.", classes="action-description")
                         with Grid(id="settings-primary"):
-                            yield Button("Install image", id="install", variant="primary")
                             yield Button("Remove image", id="uninstall")
                             yield Button("Context window", id="context")
                             yield Button("HF token", id="token")
@@ -548,7 +548,11 @@ class ManagerTui(App[int]):
         self._apply_layout(self.size.width)
         env = self.manager.env()
         has_model = bool(env.get("LLAMA_MODEL")) or env.get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on")
-        self._dashboard_query_one("#start" if has_model else "#models", Button).focus()
+        has_image = bool(self.manager.installed_images())
+        first_action = "#start" if has_model else "#models"
+        if not has_image:
+            first_action = "#install"
+        self._dashboard_query_one(first_action, Button).focus()
         self.refresh_status()
         self.sync_router_downloads()
         self._update_hf_token_status()
@@ -784,7 +788,7 @@ class ManagerTui(App[int]):
             self.notify("Install the llama.cpp image first, then return here to start the service.", title="Installation required", severity="warning", timeout=8)
             return
         if action == "models" and self._backend_label == "Not installed":
-            self.notify("First install the server image in Settings. Then choose a model here; it will download if needed and start the service.", title="Installation required", severity="warning", timeout=8)
+            self.push_screen(InstallScreen(self))
             return
         needs_docker = {"start", "stop", "restart", "install", "uninstall", "models"}
         if action in needs_docker and not self._docker_label.startswith("Ready"):
@@ -2412,7 +2416,7 @@ class ModelDownloadScreen(Screen[None]):
         yield Header(show_clock=False)
         with Vertical(id="model-page"):
             with Vertical(classes="model-card"):
-                yield Static("STEP 1 - CHOOSE MODEL" if self.purpose == "start" else "CHOOSE A MODEL", classes="model-title")
+                yield Static("STEP 2 - CHOOSE MODEL" if self.purpose == "start" else "CHOOSE A MODEL", classes="model-title")
                 yield Static(
                     "Select a suggestion to fill the field only. Then choose Download and start service to fetch it and start llama.cpp."
                     if self.purpose == "start" else
