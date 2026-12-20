@@ -491,13 +491,13 @@ class ManagerTui(App[int]):
                             yield Static("Checking NVIDIA hardware...", id="gpu-value", classes="card-value")
                     with Vertical(classes="action-group"):
                         yield Static("GETTING STARTED", classes="section-title")
-                        yield Static("Install the image → choose a model → start the service. Downloads run automatically when needed.", classes="action-description")
+                        yield Static("Install the server image first. Step 1: choose a model. Step 2: download it and start the service.", classes="action-description")
                         with Grid(id="overview-actions"):
-                            yield Button("Start service", id="start", variant="primary")
+                            yield Button("Step 1: Choose model", id="models", variant="primary")
                             yield Button("Stop service", id="stop")
                             yield Button("Restart service", id="restart")
                             yield Button("Details", id="details")
-                            yield Button("Choose model", id="models", variant="primary")
+                            yield Button("Step 2: Start service", id="start", variant="primary")
                             yield Button("Browse files", id="cache")
                             yield Button("Downloads", id="downloads")
                             yield Button("OpenCode", id="opencode")
@@ -546,7 +546,9 @@ class ManagerTui(App[int]):
     def on_mount(self) -> None:
         self._ui_ready = True
         self._apply_layout(self.size.width)
-        self._dashboard_query_one("#start", Button).focus()
+        env = self.manager.env()
+        has_model = bool(env.get("LLAMA_MODEL")) or env.get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on")
+        self._dashboard_query_one("#start" if has_model else "#models", Button).focus()
         self.refresh_status()
         self.sync_router_downloads()
         self._update_hf_token_status()
@@ -2410,11 +2412,11 @@ class ModelDownloadScreen(Screen[None]):
         yield Header(show_clock=False)
         with Vertical(id="model-page"):
             with Vertical(classes="model-card"):
-                yield Static("Step 2 of 2 · Choose model & start" if self.purpose == "start" else "Add a model", classes="model-title")
+                yield Static("STEP 1 - CHOOSE MODEL" if self.purpose == "start" else "CHOOSE A MODEL", classes="model-title")
                 yield Static(
-                    "Choose a suggestion or enter a Hugging Face repository. Downloads run in the background."
-                    if self.purpose != "start" else
-                    "Choose a model. It downloads if needed, then the service starts.",
+                    "Select a suggestion to fill the field only. Then choose Download and start service to fetch it and start llama.cpp."
+                    if self.purpose == "start" else
+                    "Select a suggestion to fill the field only. Choose Download to begin fetching it.",
                     classes="model-note",
                 )
                 yield Static("SUGGESTED MODELS", classes="model-title")
@@ -2428,8 +2430,9 @@ class ModelDownloadScreen(Screen[None]):
                     yield Button("Previous", id="model-previous", disabled=True)
                     yield Static("Page 1", id="model-page-state")
                     yield Button("Next", id="model-next")
+                yield Static("MODEL REPOSITORY - selecting a suggestion fills this field; it does not start a download.", classes="model-note")
                 yield Input(placeholder="owner/repository:Q4_K_M", id="model-input")
-                yield Static("Already downloaded models are detected before starting. You can reuse the files or explicitly replace that exact variant.", id="model-selection-note")
+                yield Static("Selecting a suggestion fills the field only. Press Download to begin, or Download and start service on this setup screen.", id="model-selection-note")
                 yield Static("For OpenCode tool use, choose a capable instruction model.", id="opencode-model-tip")
                 with Horizontal(classes="model-actions"):
                     yield Button("Download and start service" if self.purpose == "start" else "Download", id="download", variant="primary")
@@ -2455,10 +2458,10 @@ class ModelDownloadScreen(Screen[None]):
             return
         if value.startswith("local:"):
             self.query_one("#model-input", Input).value = ""
-            self.query_one("#model-selection-note", Static).update("This local GGUF is already on disk. Continuing uses that file; no download is needed.")
+            self.query_one("#model-selection-note", Static).update("This local GGUF is already on disk. Selecting it fills the choice only; press the action button to use it.")
         else:
             self.query_one("#model-input", Input).value = value
-            self.query_one("#model-selection-note", Static).update("Already downloaded models are detected before starting. You can reuse the files or explicitly replace that exact variant.")
+            self.query_one("#model-selection-note", Static).update("Selecting a suggestion fills the field only. Press Download to begin, or Download and start service on this setup screen.")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "back":

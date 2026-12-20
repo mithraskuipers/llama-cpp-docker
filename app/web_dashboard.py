@@ -48,7 +48,7 @@ label{display:block;color:var(--muted);font-size:13px;margin:10px 0 5px}input,se
 <section class="grid page-target" id="status"></section>
 <section class="card"><div class="split"><h2>LIVE ACTIVITY</h2><div class="actions"><button id="copy-log">Copy log</button><button id="clear-log">Clear log</button></div></div><pre id="log">Waiting for activity…</pre></section>
 <section class="grid two">
-<article class="card page-target" id="model-panel"><h2>STEP 1 - CHOOSE MODEL</h2><p class="muted small">Enter a Hugging Face repository or choose one of the tested examples below. Download progress appears in the live log.</p><form id="model-form"><label for="model">Model repository</label><div class="row"><input id="model" placeholder="owner/repository:quantization"><button class="primary" type="submit">Download &amp; start</button></div></form><div class="muted small" style="margin-top:12px">EXAMPLES</div><div id="model-examples" class="examples">Loading examples…</div></article>
+<article class="card page-target" id="model-panel"><h2>STEP 1 - CHOOSE MODEL</h2><p class="muted small">First install the server image in Backend if needed. Choosing an example only fills the field; click Download & start to begin.</p><form id="model-form"><label for="model">Model repository</label><div class="row"><input id="model" placeholder="owner/repository:quantization"><button class="primary" type="submit">Download &amp; start</button></div></form><div class="muted small" style="margin-top:12px">QUICK SELECT - USE AN EXAMPLE TO FILL THE FIELD</div><div id="model-feedback" class="muted small" role="status">Examples fill the model field. They do not download until you click Download &amp; start.</div><div id="model-examples" class="examples">Loading examples…</div></article>
 <article class="card page-target" id="service-panel"><h2>STEP 2 - START SERVICE</h2><p class="muted small" id="service-guidance">Choose a model above first; downloading a model also starts the service.</p><div class="actions"><button class="primary" data-action="start">Start service</button><button data-action="stop">Stop service</button><button data-action="restart">Restart service</button></div><div class="links" id="service-links"></div></article>
 </section>
 <section class="grid two">
@@ -65,14 +65,14 @@ function focusPanel(selector){const target=document.querySelector(selector);if(!
 document.addEventListener('click',event=>{const link=event.target.closest('a.status-card');if(!link)return;const target=document.querySelector(link.getAttribute('href'));if(!target)return;event.preventDefault();target.scrollIntoView({behavior:'smooth',block:'center'});history.replaceState(null,'',link.getAttribute('href'));target.classList.remove('attention');void target.offsetWidth;target.classList.add('attention');target.setAttribute('tabindex','-1');target.focus({preventScroll:true});window.setTimeout(()=>target.classList.remove('attention'),1900)})
 async function get(path){let r=await fetch(path);return r.json()}
 async function post(path,data){let r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data||{})});return r.json()}
-function status(s){window.currentStatus=s;let cls=s.service_state==='RUNNING'?'good':(s.service_state==='FAILED'?'bad':'warn');let serviceHref=s.model||s.router_mode?'#service-panel':'#model-panel';$('#status').innerHTML=`<a class="card status-card" href="${serviceHref}" aria-label="${serviceHref==='#model-panel'?'Choose a model before starting':'Go to service controls'}"><h2>SERVICE</h2><div class="value ${cls}">${esc(s.service_state)}</div><div class="muted small">${esc(s.service_detail)}</div></a><a class="card status-card" href="#backend-panel" aria-label="Go to backend and image settings"><h2>BACKEND</h2><div class="value">${esc(s.backend)}</div><div class="muted small">${esc(s.image||'No image selected')}</div></a><a class="card status-card" href="#model-panel" aria-label="Go to model selection"><h2>MODEL</h2><div class="value">${esc(s.model||'Not selected')}</div><div class="muted small">${esc(s.port?'Host port '+s.port:'Choose a model to start')}</div></a><a class="card status-card" href="#status" aria-label="Go to Docker and GPU readiness"><h2>DOCKER / GPU</h2><div class="value">${esc(s.docker)}</div><div class="muted small">${esc(s.gpu)}</div></a>`;const needsModel=!s.model&&!s.router_mode;$('#service-guidance').textContent=needsModel?'Choose or download a model in Step 1 before starting.':s.router_mode&&!s.model?'Router mode is enabled; you can start now and load a model afterward.':'Model selected. Start or restart the service when ready.';$('[data-action="start"]').textContent=needsModel?'Choose model first':'Start service';let links=[];if(s.port){links.push(`<a href="http://localhost:${s.port}/" target="_blank">Open llama.cpp chat</a>`,`<a href="http://localhost:${s.port}/v1/models" target="_blank">Model API</a>`)}$('#service-links').innerHTML=links.join(' · ')||'<span class="muted small">Start the service to see its browser links.</span>';let states=Object.entries(s.integrations||{});$('#integration-status').innerHTML=states.length?states.map(([k,v])=>`<div class="${v.ok?'good':'bad'}"><b>${esc(k)}</b>: ${esc(v.message)}</div>`).join(''):'No integration operation has run in this session.'}
-function operation(o){busy=!!o.running;let e=$('#operation');e.className='op '+(o.running?'running':o.success===true?'done':o.success===false?'failed':'');let detail=o.latest?` — ${o.latest}`:'';let elapsed=o.elapsed?` (${Math.floor(o.elapsed)}s)`:'';e.textContent=o.running?`Working: ${o.name}${elapsed}${detail}`:o.success===true?`${o.name}: completed successfully${detail}`:o.success===false?`${o.name}: failed${detail}`:o.name||'Ready.';$$('button').forEach(b=>{if(b.id!=='copy-log'&&b.id!=='clear-log')b.disabled=busy})}
+function status(s){window.currentStatus=s;let cls=s.service_state==='RUNNING'?'good':(s.service_state==='FAILED'?'bad':'warn');let serviceHref=s.model||s.router_mode?'#service-panel':'#model-panel';$('#status').innerHTML=`<a class="card status-card" href="${serviceHref}" aria-label="${serviceHref==='#model-panel'?'Choose a model before starting':'Go to service controls'}"><h2>SERVICE</h2><div class="value ${cls}">${esc(s.service_state)}</div><div class="muted small">${esc(s.service_detail)}</div></a><a class="card status-card" href="#backend-panel" aria-label="Go to backend and image settings"><h2>BACKEND</h2><div class="value">${esc(s.backend)}</div><div class="muted small">${esc(s.image||'No image selected')}</div></a><a class="card status-card" href="#model-panel" aria-label="Go to model selection"><h2>MODEL</h2><div class="value">${esc(s.model||'Not selected')}</div><div class="muted small">${esc(s.port?'Host port '+s.port:'Choose a model to start')}</div></a><a class="card status-card" href="#status" aria-label="Go to Docker and GPU readiness"><h2>DOCKER / GPU</h2><div class="value">${esc(s.docker)}</div><div class="muted small">${esc(s.gpu)}</div></a>`;const needsModel=!s.model&&!s.router_mode;if(!s.image_installed)$('#model-feedback').textContent='Install the server image in Backend before downloading a model.';$('#service-guidance').textContent=needsModel?'Choose or download a model in Step 1 before starting.':s.router_mode&&!s.model?'Router mode is enabled; you can start now and load a model afterward.':'Model selected. Start or restart the service when ready.';$('[data-action="start"]').textContent=needsModel?'Choose model first':'Start service';let links=[];if(s.port){links.push(`<a href="http://localhost:${s.port}/" target="_blank">Open llama.cpp chat</a>`,`<a href="http://localhost:${s.port}/v1/models" target="_blank">Model API</a>`)}$('#service-links').innerHTML=links.join(' · ')||'<span class="muted small">Start the service to see its browser links.</span>';let states=Object.entries(s.integrations||{});$('#integration-status').innerHTML=states.length?states.map(([k,v])=>`<div class="${v.ok?'good':'bad'}"><b>${esc(k)}</b>: ${esc(v.message)}</div>`).join(''):'No integration operation has run in this session.'}
+function operation(o){busy=!!o.running;let e=$('#operation');e.className='op '+(o.running?'running':o.success===true?'done':o.success===false?'failed':'');if(o.success===false)e.title='See the Live Activity log below for the full error details.';let detail=o.latest?` — ${o.latest}`:'';let elapsed=o.elapsed?` (${Math.floor(o.elapsed)}s)`:'';e.textContent=o.running?`Working: ${o.name}${elapsed}${detail}`:o.success===true?`${o.name}: completed successfully${detail}`:o.success===false?`Failed: ${o.latest&&o.latest!=='Starting.'?o.latest:'See Live Activity below for details.'}`:o.name||'Ready.';$$('button').forEach(b=>{if(b.id!=='copy-log'&&b.id!=='clear-log')b.disabled=busy})}
 function models(items){$('#model-files').innerHTML=items.length?items.map(m=>`<div class="file-row ${m.downloaded?'downloaded':'manual'}"><span class="file-meta"><b>${m.downloaded?'DOWNLOADED':'MANUAL'}</b> · ${esc(m.name)} <span class="muted">(${esc(m.category)} · ${esc(m.size)})</span></span>${m.downloaded?`<button class="file-delete" data-delete-model="${esc(m.name)}" data-delete-category="${esc(m.category)}">Delete file</button>`:''}</div>`).join(''):'No model files found yet.';$$('[data-delete-model]').forEach(b=>b.onclick=()=>{if(confirm('Delete this downloaded model file?'))action('delete-model',{name:b.dataset.deleteModel,category:b.dataset.deleteCategory})})}
-function suggestions(items){$('#model-examples').innerHTML=items.length?items.map(m=>`<button type="button" data-example-model="${esc(m.model)}">${esc(m.title)} <span class="muted">· ${esc(m.size)}</span></button>`).join(''):'No examples available.';$$('[data-example-model]').forEach(b=>b.onclick=()=>{$('#model').value=b.dataset.exampleModel;$('#model').focus()})}
+function suggestions(items){$('#model-examples').innerHTML=items.length?items.map(m=>`<button type="button" data-example-model="${esc(m.model)}">Use ${esc(m.title)} <span class="muted">(${esc(m.size)})</span></button>`).join(''):'No examples available.';$$('[data-example-model]').forEach(b=>b.onclick=()=>{$('#model').value=b.dataset.exampleModel;$('#model-feedback').textContent='Selected example filled the field. Review it, then click Download & start to download the model and start the service.';$('#model').focus()})}
 async function refresh(){try{let [s,o,l,m,x]=await Promise.all([get('/api/status'),get('/api/operation'),get('/api/logs'),get('/api/models'),get('/api/suggestions')]);status(s);models(m.items||[]);suggestions(x.items||[]);operation(o);$('#log').textContent=l.lines||'Waiting for activity…';$('#log').scrollTop=$('#log').scrollHeight}catch(e){$('#operation').textContent='Dashboard connection lost. Refresh the page.'}}
 async function action(name,data){if(busy)return;let r=await post('/api/action',Object.assign({action:name},data||{}));if(r.error)alert(r.error);refresh()}
 $$('[data-action]').forEach(b=>b.onclick=()=>{if(['start','restart'].includes(b.dataset.action)&&!window.currentStatus?.model&&!window.currentStatus?.router_mode){focusPanel('#model-panel');return}action(b.dataset.action)});
-$('#model-form').onsubmit=e=>{e.preventDefault();let model=$('#model').value.trim();if(!model)return alert('Enter a model repository first.');action('model',{model})};
+$('#model-form').onsubmit=e=>{e.preventDefault();if(!window.currentStatus?.image_installed){focusPanel('#backend-panel');return}let model=$('#model').value.trim();if(!model)return alert('Choose an example or enter a model repository first.');action('model',{model})};
 $('#image-form').onsubmit=e=>{e.preventDefault();action('install',{profile:$('#profile').value,mode:$('#mode').value})};
 $('#context-preset').onchange=()=>{$('#context').classList.toggle('hidden',$('#context-preset').value!=='custom')};
 $('#settings-form').onsubmit=e=>{e.preventDefault();let value=$('#context-preset').value==='custom'?$('#context').value:$('#context-preset').value;if(!value)return alert('Enter a custom context value first.');action('context',{context:value})};
@@ -137,7 +137,7 @@ class Dashboard:
         self.integration_state: dict[str, dict[str, Any]] = {}
         self.manager = WebManager(self.log)
 
-    def log(self, value: str) -> None:
+    def log(self, value: str, *, update_operation: bool = True) -> None:
         text = str(value).rstrip()
         if not text:
             return
@@ -145,10 +145,11 @@ class Dashboard:
             for line in text.splitlines():
                 self.log_lines.append(line)
             self.log_lines = self.log_lines[-600:]
-        with self.operation_lock:
-            if self.operation.get("running"):
-                self.operation["latest"] = text.splitlines()[-1]
-                self.operation["updated"] = time.time()
+        if update_operation:
+            with self.operation_lock:
+                if self.operation.get("running"):
+                    self.operation["latest"] = text.splitlines()[-1]
+                    self.operation["updated"] = time.time()
 
     def snapshot(self) -> dict[str, Any]:
         container = self.manager.inspect()
@@ -158,12 +159,14 @@ class Dashboard:
         profile, mode = self.manager.selected_backend(container)
         images = self.manager.installed_images()
         env = self.manager.env()
+        image_installed = self.manager.image_for(profile, mode) in images
         gpu, gpu_status = self.manager.nvidia(check_docker=False)
         return {
             "service_state": "RUNNING" if state.get("Running") else ("FAILED" if status == "FAILED" else status),
             "service_detail": f"{status} · port {port}" if port else "Start the service from this dashboard.",
             "backend": f"{profile.upper()} · {mode}",
             "image": ((container or {}).get("Config") or {}).get("Image", "") or (images[0] if images else ""),
+            "image_installed": image_installed,
             "model": env.get("LLAMA_MODEL", ""),
             "router_mode": env.get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on"),
             "port": port or env.get("LLAMA_PORT", ""),
@@ -246,7 +249,7 @@ class Dashboard:
                     success = result == 0
                 else:
                     success = result is not False
-                self.log(f"{name}: {'completed successfully' if success else 'failed'}")
+                self.log(f"{name}: {'completed successfully' if success else 'failed'}", update_operation=False)
             except Exception as exc:  # Keep the web server alive and show the actual error.
                 success = False
                 self.log(f"{name}: {type(exc).__name__}: {exc}")
@@ -369,6 +372,9 @@ class Handler(BaseHTTPRequestHandler):
         if action == "model":
             model = str(data.get("model", "")).strip()
             if not re.fullmatch(r"[^/\s]+/[^/\s]+(?::[^/\s]+)?", model): self.send_json({"error": "Use owner/repository or owner/repository:quantization."}, 400); return
+            profile, mode = manager.selected_backend(manager.inspect())
+            if manager.image_for(profile, mode) not in manager.installed_images():
+                self.send_json({"error": "Install the llama.cpp server image first. Choose a backend and image in Server Image, install it, then return to Step 1."}, 400); return
             def choose_model() -> Any:
                 manager.set_env({"LLAMA_MODEL": model, "LLAMA_ROUTER_MODE": "false", "LLAMA_ARG_HF_FILE": ""})
                 return manager.start_service(force=True)
