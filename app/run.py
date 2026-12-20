@@ -170,6 +170,15 @@ def main() -> int:
     if sys.version_info < (3, 10):
         return fail("Python 3.10 or later is required. Install it from https://www.python.org/downloads/ and try again.")
 
+    print("\nLLAMA.CPP DOCKER - FIRST-RUN REQUIREMENTS")
+    print("Python: ready. Docker Engine + Compose v2 are required to run the server.")
+    print("Internet: needed now for manager packages, and later for images/models. Hugging Face tokens are only needed for gated models.")
+    try:
+        free_gb = shutil.disk_usage(ROOT).free / (1024 ** 3)
+        print(f"Free space on project drive: {free_gb:.1f} GB. Image and model sizes vary; allow several GB before continuing.")
+    except OSError:
+        print("Could not check free disk space. Ensure the project drive has several GB available.")
+
     check_for_updates()
     python = environment_python()
     try:

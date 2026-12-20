@@ -11,6 +11,8 @@ from __future__ import annotations
 import html
 import io
 import json
+import base64
+import secrets
 import re
 import socket
 import subprocess
@@ -285,6 +287,20 @@ class Dashboard:
 
 class Handler(BaseHTTPRequestHandler):
     dashboard: Dashboard
+    network_password: str | None = None
+
+    def _authorized(self) -> bool:
+        if self.network_password is None:
+            return True
+        expected = "Basic " + base64.b64encode(f"llama:{self.network_password}".encode()).decode()
+        supplied = self.headers.get("Authorization", "")
+        if secrets.compare_digest(supplied, expected):
+            return True
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="llama.cpp manager", charset="UTF-8"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
 
     def log_message(self, _format: str, *_args: Any) -> None:
         return
@@ -297,7 +313,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(raw)
 
     def body(self) -> dict[str, Any]:
-        length = int(self.headers.get("Content-Length", "0"))
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return {}
+        if length < 0 or length > 1024 * 1024:
+            return {}
         try:
             value = json.loads(self.rfile.read(length) or b"{}")
             return value if isinstance(value, dict) else {}
@@ -305,6 +326,7 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self) -> None:  # noqa: N802
+        if not self._authorized(): return
         path = urlparse(self.path).path
         if path == "/":
             raw = PAGE.encode("utf-8")
@@ -319,6 +341,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({"error": "Not found"}, 404)
 
     def do_POST(self) -> None:  # noqa: N802
+        if not self._authorized(): return
+        origin = self.headers.get("Origin")
+        if origin and urlparse(origin).netloc.lower() != self.headers.get("Host", "").lower():
+            self.send_json({"error": "Cross-origin requests are not allowed."}, 403); return
         path = urlparse(self.path).path
         if path == "/api/logs/clear":
             with self.dashboard.log_lock: self.dashboard.log_lines.clear()
@@ -395,10 +421,14 @@ def run(manager: Manager, *, network: bool = False) -> int:
     port = _free_port(preferred, bind)
     server = ThreadingHTTPServer((bind, port), Handler)
     Handler.dashboard = dashboard
+    Handler.network_password = secrets.token_urlsafe(24) if network else None
     url = f"http://localhost:{port}/"
     manager.say(f"Browser manager ready at {url}", "green")
     if network:
         manager.say(f"LAN manager address: http://{_lan_address()}:{port}/", "green")
+        manager.say("LAN manager username: llama", "yellow")
+        manager.say(f"LAN manager password (this session only): {Handler.network_password}", "yellow")
+        manager.say("Use this only on a trusted LAN; HTTP does not encrypt credentials. Prefer a VPN or HTTPS reverse proxy.", "yellow")
         manager.say("Allow the dashboard port through Windows Firewall if another device cannot connect.", "yellow")
     manager.set_env({"LLAMA_MANAGER_PORT": str(port)})
     try:

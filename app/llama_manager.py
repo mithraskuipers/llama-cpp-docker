@@ -359,6 +359,67 @@ class Manager:
             return False
         return True
 
+    def requirements_preflight(self) -> bool:
+        """Explain host prerequisites before opening the manager; allow an informed override."""
+        self.say("\nBEFORE YOU START", "cyan")
+        self.say("Required for running llama.cpp: Docker Engine and Docker Compose v2.")
+        self.say("Needed for first setup/model download: internet access and enough free disk space.")
+        self.say("Optional: NVIDIA GPU + Docker GPU support for CUDA. CPU mode works without it.")
+        issues: list[str] = []
+        if shutil.which("docker") is None:
+            issues.append("Docker CLI not found; install Docker Desktop (Windows) or Docker Engine (Linux).")
+        else:
+            info = self.docker("info", quiet=True)
+            if info.returncode:
+                issues.append("Docker Engine is not responding; start Docker Desktop/Engine.")
+            compose = self.docker("compose", "version", quiet=True)
+            if compose.returncode:
+                issues.append("Docker Compose v2 is unavailable; update Docker or install the Compose plugin.")
+        try:
+            free_gb = shutil.disk_usage(ROOT).free / (1024 ** 3)
+            self.say(f"Free space on project drive: {free_gb:.1f} GB (model/image needs vary).")
+            if free_gb < 10:
+                issues.append("Less than 10 GB is free on the project drive; image/model downloads may fail or fill the drive.")
+        except OSError:
+            issues.append("Could not check free disk space.")
+        ram_gb = None
+        try:
+            if self.windows:
+                class MemoryStatus(ctypes.Structure):
+                    _fields_ = [("length", ctypes.c_ulong), ("memory_load", ctypes.c_ulong), ("total_phys", ctypes.c_ulonglong), ("avail_phys", ctypes.c_ulonglong), ("total_page", ctypes.c_ulonglong), ("avail_page", ctypes.c_ulonglong), ("total_virtual", ctypes.c_ulonglong), ("avail_virtual", ctypes.c_ulonglong), ("avail_extended", ctypes.c_ulonglong)]
+                memory = MemoryStatus()
+                memory.length = ctypes.sizeof(memory)
+                if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(memory)):
+                    ram_gb = memory.total_phys / (1024 ** 3)
+            else:
+                ram_gb = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / (1024 ** 3)
+        except (AttributeError, OSError, ValueError):
+            pass
+        if ram_gb is not None:
+            self.say(f"System RAM: {ram_gb:.1f} GB. This is informational; model and context determine actual needs.")
+        try:
+            with urllib.request.urlopen("https://huggingface.co", timeout=4):
+                self.say("Internet check: Hugging Face is reachable.", "green")
+        except Exception:
+            issues.append("Could not reach Hugging Face; model downloads may not work (proxy/firewall may also affect this check).")
+        gpus, _ = self.nvidia(check_docker=False)
+        if gpus:
+            names = ", ".join(gpu["name"] for gpu in gpus)
+            memory = ", ".join(f"{gpu['free']} MiB free / {gpu['total']} MiB" for gpu in gpus)
+            self.say(f"NVIDIA GPU detected: {names} ({memory}). Docker GPU pass-through is checked if you choose CUDA.", "green")
+        else:
+            self.say("NVIDIA GPU not detected. CPU mode remains available.", "gray")
+        if not issues:
+            self.say("Basic requirements look ready. Model RAM/VRAM fit depends on the model and context size.", "green")
+            return True
+        self.say("\nCHECK THESE ITEMS", "yellow")
+        for issue in issues:
+            self.say(f"  - {issue}", "yellow")
+        if not sys.stdin.isatty():
+            self.say("Continuing in non-interactive mode; Docker actions will report if they cannot run.", "yellow")
+            return True
+        return self.ask("Continue to the manager anyway? [y/N]: ", "n").lower() in ("y", "yes")
+
     def nvidia(self, *, check_docker: bool = True) -> tuple[list[dict[str, str]], str]:
         if check_docker and self.gpu_cache is not None:
             return self.gpu_cache
@@ -1376,6 +1437,9 @@ class Manager:
 
     def menu(self) -> int:
         self.ensure_env()
+        if not self.requirements_preflight():
+            self.say("Setup paused. Resolve the items above, then launch the manager again.", "yellow")
+            return 0
         if self.cli_args and not self.docker_ready():
             return 1
         if self.cli_args:

@@ -472,7 +472,7 @@ class ManagerTui(App[int]):
         with Vertical(id="page"):
             with Vertical(id="welcome"):
                 yield Static("Local AI manager", id="welcome-title")
-                yield Static("Start on Home: the complete setup flow and everyday controls are visible together. Tabs open focused detail views.")
+                yield Static("Choose a section, then follow its short workflow. Tab moves between controls; Enter opens a selection.")
             with TabbedContent(initial="overview-tab", id="home-tabs"):
                 with TabPane("Overview", id="overview-tab"):
                     with Grid(id="status-grid"):
@@ -516,17 +516,31 @@ class ManagerTui(App[int]):
                         yield Static("Checking token status...", id="hf-token-state")
                 with TabPane("Models", id="models-tab"):
                     with Vertical(classes="action-group"):
-                        yield Static("MODEL LIBRARY", classes="section-title")
-                        yield Static("The primary model actions are always available on Home. Use this section for model status and the detailed library screens.", classes="action-description")
+                        yield Static("MODELS", classes="section-title")
+                        yield Static("Choose or switch the active model, inspect downloads, or manage cached files.", classes="action-description")
+                        with Vertical(classes="home-actions"):
+                            yield Button("Choose or switch model", id="models-tab-open", variant="primary")
+                            yield Button("View downloads", id="downloads-tab-open")
+                            yield Button("Browse model files", id="cache-tab-open")
                 with TabPane("OpenCode", id="opencode-tab"):
                     with Vertical(classes="action-group"):
-                        yield Static("OPEN CODE INTEGRATIONS", classes="section-title")
-                        yield Static("Model connection, Web Search, and Local Knowledge are available from the Home control center so the setup flow stays visible.", classes="action-description")
+                        yield Static("INTEGRATIONS", classes="section-title")
+                        yield Static("Connect OpenCode, configure web search, or index local documents.", classes="action-description")
+                        with Vertical(classes="home-actions"):
+                            yield Button("OpenCode", id="opencode-tab-open")
+                            yield Button("Web search", id="websearch-tab-open")
+                            yield Button("Local RAG", id="rag-tab-open")
                 with TabPane("Settings", id="settings-tab"):
                     with Vertical(classes="action-group"):
-                        yield Static("SETTINGS & MAINTENANCE", classes="section-title")
-                        yield Static("Installation, preferences, and full reset are available on Home. This tab is reserved for detailed settings screens opened from those controls.", classes="action-description")
-            yield Static("Ctrl + ← / → switch sections · Tab moves between controls · Enter selects · R refreshes · Q quits", id="footer-note")
+                        yield Static("SETTINGS", classes="section-title")
+                        yield Static("Install or remove the server image, adjust context size, manage your Hugging Face token, or review cleanup.", classes="action-description")
+                        with Vertical(classes="home-actions"):
+                            yield Button("Install server image", id="install-tab-open", variant="primary")
+                            yield Button("Remove server image", id="uninstall-tab-open")
+                            yield Button("Context window", id="context-tab-open")
+                            yield Button("Hugging Face token", id="token-tab-open")
+                            yield Button("Review full reset", id="deleteall-tab-open", variant="error")
+            yield Static("Ctrl+Left/Right: switch sections   Tab: move between controls   Enter: select   R: refresh   Q: quit", id="footer-note")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -756,6 +770,14 @@ class ManagerTui(App[int]):
         action = event.button.id
         if not action:
             return
+        action = {
+            "models-tab-open": "models", "downloads-tab-open": "downloads",
+            "cache-tab-open": "cache", "opencode-tab-open": "opencode",
+            "websearch-tab-open": "websearch", "rag-tab-open": "rag",
+            "install-tab-open": "install", "uninstall-tab-open": "uninstall",
+            "context-tab-open": "context", "token-tab-open": "token",
+            "deleteall-tab-open": "deleteall",
+        }.get(action, action)
         if action == "start" and self._service_label.lower() == "not installed":
             self.notify("Install the llama.cpp image first, then return here to start the service.", title="Installation required", severity="warning", timeout=8)
             return
@@ -2349,7 +2371,7 @@ class ModelDownloadScreen(Screen[None]):
     #model-page { height: 1fr; width: 100%; padding: 2 3; min-width: 0; }
     .model-card { height: 1fr; border: round #2b3445; background: #151922; padding: 2 3; min-width: 0; }
     .model-title { color: #ffffff; text-style: bold; }
-    .model-note { color: #8b949e; height: 1; margin-bottom: 1; }
+    .model-note { color: #8b949e; height: auto; min-height: 1; margin-bottom: 1; }
     #model-input { width: 1fr; margin: 0; }
     #model-list { width: 1fr; height: 8; margin: 1 0 2 0; border: tall #2b3445; background: #0d1016; color: #e6edf3; }
     #model-list:focus { border: tall #7aa2f7; }
@@ -2396,6 +2418,11 @@ class ModelDownloadScreen(Screen[None]):
                     classes="model-note",
                 )
                 yield Static("SUGGESTED MODELS", classes="model-title")
+                try:
+                    free_gb = shutil.disk_usage(Path(__file__).resolve().parent.parent).free / (1024 ** 3)
+                    yield Static(f"Free space on project drive: {free_gb:.1f} GB. Compare this with each listed download size; leave extra space for image/cache data.", classes="model-note")
+                except OSError:
+                    yield Static("Check that the project drive has enough free space for the selected model and Docker image.", classes="model-note")
                 yield SelectionList(*self._model_options(), id="model-list")
                 with Horizontal(id="model-page-nav"):
                     yield Button("Previous", id="model-previous", disabled=True)
