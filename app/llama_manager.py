@@ -152,6 +152,7 @@ class Manager:
         self.allow_unverified_install = False
         self.gpu_cache: tuple[list[dict[str, str]], str] | None = None
         self.gpu_error = ""
+        self.cuda_diagnostics: dict[str, Any] = {}
         self.startup_compose_issue = ""
         self.last_install_blocked_reason = ""
         self.suggestions = SUGGESTIONS
@@ -453,8 +454,6 @@ class Manager:
                 self.say(f"CUDA check: PASS — {names} visible to Docker ({memory}).", "green")
             elif gpu_status == "unavailable":
                 self.say(f"CUDA check: BLOCKED — Windows/Linux sees {names}, but the Docker GPU test failed. CPU mode remains available.", "yellow")
-                if self.gpu_error:
-                    self.say(f"Docker GPU test detail: {self.gpu_error}", "gray")
                 self.show_cuda_setup_guidance()
             else:
                 self.say(f"CUDA check: NOT RUN — {self.gpu_error or 'Docker is not ready'}.", "yellow")
@@ -471,6 +470,88 @@ class Manager:
             self.say("Continuing in non-interactive mode; Docker actions will report if they cannot run.", "yellow")
             return True
         return self.ask("Continue to the manager anyway? [y/N]: ", "n").lower() in ("y", "yes")
+
+    @staticmethod
+    def diagnostic_tail(output: str, *, max_lines: int = 8, max_chars: int = 1800) -> str:
+        """Keep the actionable end of command output while dropping progress noise."""
+        cleaned = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", output or "")
+        lines = [line.strip() for line in cleaned.replace("\r", "\n").splitlines() if line.strip()]
+        markers = ("error", "failed", "nvidia", "wsl", "kernel", "version", "oci", "runc", "denied", "adapter", "driver", "unknown")
+        diagnostic = [line for line in lines if any(marker in line.lower() for marker in markers)]
+        selected = diagnostic[-max_lines:] if diagnostic else lines[-max_lines:]
+        return "\n".join(selected)[-max_chars:]
+
+    def _windows_gpu_context(self) -> dict[str, str]:
+        """Collect read-only WSL and Docker facts to explain a Windows GPU handoff failure."""
+        context = {"windows_build": "", "wsl_status": "", "docker_os": "", "docker_server_version": "", "compose_version": ""}
+        if not self.windows:
+            return context
+        try:
+            version = sys.getwindowsversion()
+            context["windows_build"] = f"{version.major}.{version.minor} (build {version.build})"
+        except AttributeError:
+            context["windows_build"] = "unavailable"
+        if shutil.which("wsl") is None:
+            context["wsl_status"] = "WSL command unavailable"
+        else:
+            wsl = self.run(["wsl", "--version"], capture=True, quiet=True, timeout=15)
+            if wsl.returncode:
+                wsl = self.run(["wsl", "--status"], capture=True, quiet=True, timeout=15)
+            context["wsl_status"] = self.diagnostic_tail(wsl.stdout or "") or ("WSL status command failed" if wsl.returncode else "WSL status returned no details")
+        docker_os = self.docker("info", "--format", "{{.OSType}}", capture=True, quiet=True, timeout=15)
+        context["docker_os"] = (docker_os.stdout or "").strip() or ("unavailable" if docker_os.returncode else "unknown")
+        server = self.docker("version", "--format", "{{.Server.Version}}", capture=True, quiet=True, timeout=15)
+        context["docker_server_version"] = (server.stdout or "").strip() or "unavailable"
+        compose = self.docker("compose", "version", "--short", capture=True, quiet=True, timeout=15)
+        context["compose_version"] = (compose.stdout or "").strip() or "unavailable"
+        return context
+
+    def diagnose_cuda_failure(self, output: str, gpus: list[dict[str, str]]) -> dict[str, Any]:
+        """Classify the common Windows Docker/WSL GPU startup failures and give next steps."""
+        docker_output = self.diagnostic_tail(output)
+        lowered = docker_output.lower()
+        context = self._windows_gpu_context()
+        docker_os = context.get("docker_os", "")
+        if docker_os and docker_os not in ("linux", "unavailable", "unknown"):
+            category = "windows_containers"
+            summary = "Docker is using Windows containers; this project needs the Linux engine."
+            steps = ["In Docker Desktop, switch to Linux containers, then rerun the GPU check."]
+        elif any(token in lowered for token in ("no adapters were found", "no adapters found", "gpu access blocked by the operating system")):
+            category = "wsl_gpu_adapter_unavailable"
+            summary = "WSL could not expose the NVIDIA GPU to the Docker Linux engine."
+            steps = ["Update the Windows NVIDIA driver and WSL kernel.", "Run `wsl --update`, then `wsl --shutdown` in PowerShell.", "Quit and restart Docker Desktop; restart Windows if the driver was just installed."]
+        elif any(token in lowered for token in ("nvidia-container-cli: initialization error", "driver error", "failed to process request")):
+            category = "nvidia_runtime_initialization"
+            summary = "The NVIDIA container runtime could not initialize the Windows GPU through WSL."
+            steps = ["Install/update the NVIDIA Windows display driver and update WSL.", "Run `wsl --update`, then `wsl --shutdown` in PowerShell.", "Quit and restart Docker Desktop; restart Windows if the driver was just installed."]
+        elif any(token in lowered for token in ("pull access denied", "failed to pull", "error pulling image", "failed to resolve reference", "manifest unknown", "no matching manifest", "pull rate limit", "too many requests", "unauthorized", "i/o timeout", "no such host", "tls handshake timeout", "connection refused")):
+            category = "test_image_network"
+            summary = "Docker could not retrieve or reach the CUDA test image; GPU passthrough was not verified."
+            steps = ["Check Docker Desktop proxy/firewall settings and access to Docker Hub, then retry the GPU check."]
+        elif any(token in lowered for token in ("oci runtime create failed", "runc create failed", "prestart hook", "failed to create task", "failed to create shim task")):
+            category = "oci_gpu_initialization"
+            summary = "Docker reached the Linux OCI runtime, but it could not initialize the GPU-enabled container."
+            steps = ["Update the NVIDIA Windows driver and WSL kernel.", "Run `wsl --update`, then `wsl --shutdown` in PowerShell.", "Quit and restart Docker Desktop; reboot Windows if the driver or WSL was just updated.", "Retry the exact Docker GPU test shown below and retain its complete stderr if it still fails."]
+        else:
+            category = "docker_gpu_test_failed"
+            summary = "The Docker CUDA test container failed before GPU access could be confirmed."
+            steps = ["Check the complete Docker error below, then update the Windows NVIDIA driver and WSL if it reports an OCI, runtime, or driver initialization error."]
+        result: dict[str, Any] = {
+            "state": "blocked",
+            "category": category,
+            "summary": summary,
+            "host_gpus": [gpu.get("name", "NVIDIA GPU") for gpu in gpus],
+            "driver": gpus[0].get("driver", "") if gpus else "",
+            "windows_build": context.get("windows_build", ""),
+            "docker_os": docker_os,
+            "docker_server_version": context.get("docker_server_version", ""),
+            "compose_version": context.get("compose_version", ""),
+            "wsl_status": context.get("wsl_status", ""),
+            "docker_output": docker_output or "Docker returned no diagnostic output.",
+            "next_steps": steps,
+            "test_command": "docker run --rm --pull=missing --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi -L",
+        }
+        return result
 
     def nvidia(self, *, check_docker: bool = True, force: bool = False) -> tuple[list[dict[str, str]], str]:
         if check_docker and self.gpu_cache is not None:
@@ -490,44 +571,109 @@ class Manager:
                 if len(parts) >= 4:
                     gpus.append({"name": parts[0], "driver": parts[1], "total": parts[2], "free": parts[3]})
         if not gpus:
-            detail = " ".join((result.stdout or "").split())
+            detail = self.diagnostic_tail(result.stdout or "", max_lines=4, max_chars=500)
             self.gpu_error = "No NVIDIA GPU was reported by nvidia-smi. On Windows, install/update the NVIDIA display driver and restart Windows." if self.windows else "No NVIDIA GPU was reported by nvidia-smi. Install the NVIDIA driver on this Linux host."
             if detail and "command not found" not in detail.lower():
-                self.gpu_error += f" Detail: {detail[-280:]}"
+                self.gpu_error += f"\nWindows/Linux command output: {detail}"
             found = ([], "not detected")
+            self.cuda_diagnostics = {
+                "state": "unavailable",
+                "category": "host_gpu_not_detected",
+                "summary": self.gpu_error,
+                "host_gpus": [],
+                "driver": "",
+                "docker_os": "",
+                "wsl_status": "",
+                "docker_output": "",
+                "next_steps": ["Install/update the NVIDIA display driver on Windows and restart Windows." if self.windows else "Install the NVIDIA driver on this Linux host."],
+                "test_command": "",
+            }
             if check_docker:
                 self.gpu_cache = found
             return found
         if not check_docker:
             self.gpu_error = ""
+            self.cuda_diagnostics = {
+                "state": "not_checked",
+                "category": "docker_gpu_not_checked",
+                "summary": "The host NVIDIA GPU is visible; Docker GPU passthrough has not been tested yet.",
+                "host_gpus": [gpu.get("name", "NVIDIA GPU") for gpu in gpus],
+                "driver": gpus[0].get("driver", ""),
+                "docker_os": "",
+                "wsl_status": "",
+                "docker_output": "",
+                "next_steps": [],
+                "test_command": "",
+            }
             return gpus, "not checked"
         self.say("Checking Docker GPU access with a CUDA test container. This may download its test image...", "gray")
         test = self.docker("run", "--rm", "--pull=missing", "--gpus", "all", "nvidia/cuda:12.6.3-base-ubuntu22.04", "nvidia-smi", "-L", capture=True, timeout=180)
-        detail = " ".join((test.stdout or "").split())
-        self.gpu_error = "" if test.returncode == 0 else (detail[-500:] or "The CUDA container exited without diagnostic output.")
-        if test.returncode == 124:
-            self.gpu_error = "The CUDA test image did not finish within 3 minutes. Check Docker's network/proxy and try again."
+        if test.returncode == 0:
+            self.gpu_error = ""
+            self.cuda_diagnostics = {
+                "state": "ready",
+                "category": "docker_gpu_ready",
+                "summary": f"Docker can see {gpus[0].get('name', 'the NVIDIA GPU')}.",
+                "host_gpus": [gpu.get("name", "NVIDIA GPU") for gpu in gpus],
+                "driver": gpus[0].get("driver", ""),
+                "docker_os": "linux",
+                "wsl_status": "",
+                "docker_output": self.diagnostic_tail(test.stdout or "", max_lines=4, max_chars=500),
+                "next_steps": [],
+                "test_command": "docker run --rm --pull=missing --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi -L",
+            }
+        else:
+            self.cuda_diagnostics = self.diagnose_cuda_failure(test.stdout or "", gpus)
+            self.gpu_error = f"{self.cuda_diagnostics['summary']}\nDocker output:\n{self.cuda_diagnostics['docker_output']}"
+            if test.returncode == 124:
+                self.cuda_diagnostics["category"] = "docker_gpu_test_timeout"
+                self.cuda_diagnostics["summary"] = "The CUDA test exceeded three minutes; Docker GPU access remains unverified."
+                self.cuda_diagnostics["next_steps"] = ["Check Docker Desktop's network/proxy and image storage, then retry.", "If WSL or the NVIDIA driver was just updated, run `wsl --shutdown` and restart Docker Desktop."]
+                self.gpu_error = f"{self.cuda_diagnostics['summary']}\nDocker output:\n{self.cuda_diagnostics['docker_output']}"
         found = (gpus, "available" if test.returncode == 0 else "unavailable")
         self.gpu_cache = found
         return found
 
     def show_cuda_setup_guidance(self) -> None:
         if self.windows:
-            self.say("Install or update the NVIDIA display driver on Windows: https://www.nvidia.com/drivers/", "yellow")
-            self.say("In Docker Desktop, enable the WSL 2 engine and Linux containers. In PowerShell, run `wsl --update` then `wsl --shutdown`, and restart Docker Desktop.", "yellow")
-            if shutil.which("wsl") is None:
-                self.say("WSL check: the `wsl` command is unavailable. Install WSL with `wsl --install`, restart Windows, then run `wsl --update`.", "yellow")
-            else:
-                wsl = self.run(["wsl", "--version"], capture=True, quiet=True, timeout=15)
-                if wsl.returncode:
-                    wsl = self.run(["wsl", "--status"], capture=True, quiet=True, timeout=15)
-                wsl_detail = " | ".join((wsl.stdout or "").splitlines()[:4])
-                self.say("WSL check: " + (wsl_detail if wsl.returncode == 0 and wsl_detail else "could not read WSL status; update WSL and retry."), "gray" if wsl.returncode == 0 else "yellow")
-            self.say("Verify in PowerShell: `nvidia-smi`, then `docker run --rm --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi`.", "cyan")
-            self.say("For this Windows setup, do not install a Linux NVIDIA driver or CUDA Toolkit in Kali. Docker runs the CUDA image; OpenCode in WSL only connects to the server.", "gray")
+            diagnostic = self.cuda_diagnostics
+            self.say(f"CUDA diagnosis: {diagnostic.get('summary', 'Docker GPU access is unavailable.')}", "yellow")
+            if diagnostic.get("docker_os"):
+                self.say(f"Docker engine type: {diagnostic['docker_os']}", "gray")
+            if diagnostic.get("windows_build"):
+                self.say(f"Windows build: {diagnostic['windows_build']}", "gray")
+            if diagnostic.get("docker_server_version"):
+                self.say(f"Docker Engine version: {diagnostic['docker_server_version']}", "gray")
+            if diagnostic.get("compose_version"):
+                self.say(f"Docker Compose version: {diagnostic['compose_version']}", "gray")
+            if diagnostic.get("driver"):
+                self.say(f"Windows NVIDIA driver: {diagnostic['driver']}", "gray")
+            if diagnostic.get("wsl_status"):
+                self.say(f"WSL status: {diagnostic['wsl_status']}", "gray")
+            if diagnostic.get("docker_output"):
+                self.say("Full Docker GPU test detail:", "yellow")
+                self.say(str(diagnostic["docker_output"]), "gray")
+            for step in diagnostic.get("next_steps", []):
+                self.say(f"Next: {step}", "yellow")
+            self.say("Install/update the NVIDIA display driver on Windows: https://www.nvidia.com/drivers/", "yellow")
+            self.say("In PowerShell: `wsl --update`, then `wsl --shutdown`; fully quit and restart Docker Desktop. Reboot Windows if the driver was just installed.", "yellow")
+            self.say("Verify with the exact command: `docker run --rm --pull=missing --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi -L`.", "cyan")
+            self.say("Do not install a Linux NVIDIA driver or CUDA Toolkit in Kali for this setup. Docker runs the CUDA image; OpenCode in WSL only connects to the server.", "gray")
         else:
             self.say("Install the NVIDIA Container Toolkit on this Linux host, configure Docker, and restart Docker Engine.", "yellow")
             self.say("Guide: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html", "cyan")
+
+    def recheck_cuda_readiness(self) -> bool:
+        """Refresh the read-only CUDA probe and display its diagnosis without installing anything."""
+        self.gpu_cache = None
+        gpus, status = self.nvidia(force=True)
+        if gpus and status == "available":
+            self.say(f"CUDA check passed: Docker can use {gpus[0].get('name', 'the NVIDIA GPU')} (driver {gpus[0].get('driver', 'unknown')}).", "green")
+            return True
+        self.say(f"CUDA remains unavailable: {self.cuda_diagnostics.get('summary', self.gpu_error or 'NVIDIA GPU access could not be verified.')}", "yellow")
+        if self.windows or gpus:
+            self.show_cuda_setup_guidance()
+        return True
 
     def compose(self, profile: str, mode: str) -> list[str]:
         files = ["docker/docker-compose.yml"]
@@ -1049,9 +1195,8 @@ class Manager:
                 return None
             if gpu_access != "available":
                 self.say("The NVIDIA GPU is visible to Windows, but Docker could not access it. CUDA image installation was stopped.", "red")
-                self.last_install_blocked_reason = f"CUDA install blocked: Docker GPU test failed. {self.gpu_error}".strip()
-                if self.gpu_error:
-                    self.say(f"Docker GPU test detail: {self.gpu_error}", "yellow")
+                summary = self.cuda_diagnostics.get("summary", "Docker GPU test failed.")
+                self.last_install_blocked_reason = f"CUDA install blocked: {summary} See the CUDA diagnostic details below."
                 self.show_cuda_setup_guidance()
                 return None
         if mode is None:

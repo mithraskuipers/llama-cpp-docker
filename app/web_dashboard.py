@@ -52,7 +52,7 @@ label{display:block;color:var(--muted);font-size:13px;margin:10px 0 5px}input,se
 <article class="card page-target" id="model-panel"><h2>STEP 2 - CHOOSE MODEL</h2><p class="muted small">Install Step 1 first. Choosing an example only fills the field; Download & start runs after the server image is installed.</p><form id="model-form"><label for="model">Model repository</label><div class="row"><input id="model" placeholder="owner/repository:quantization"><button class="primary" type="submit">Download &amp; start</button></div></form><div class="muted small" style="margin-top:12px">QUICK SELECT - USE AN EXAMPLE TO FILL THE FIELD</div><div id="model-feedback" class="muted small" role="status">Install the server image in Step 1 first. Examples only fill the model field; Download &amp; start downloads and starts.</div><div id="model-examples" class="examples">Loading examples…</div></article>
 <article class="card page-target" id="service-panel"><h2>STEP 3 - START SERVICE</h2><p class="muted small" id="service-guidance">After Step 1, choose a model in Step 2. Download & start downloads the model and starts the server.</p><div class="actions"><button class="primary" data-action="start">Start service</button><button data-action="stop">Stop service</button><button data-action="restart">Restart service</button></div><div class="links" id="service-links"></div></article>
 </section>
-<section class="card page-target" id="requirements-panel"><h2>DOCKER AND GPU READINESS</h2><p class="muted small">Docker Engine must be running Linux containers and Compose v2 must be available. The manager checks this setup before opening. If an NVIDIA device is present, CUDA is marked ready only after a test container can use it; CPU mode works without a GPU.</p><div class="grid two"><div class="card"><h3>DOCKER</h3><div id="docker-readiness" class="value">Checking...</div><div class="muted small">Docker status is rechecked before an image build and service action.</div></div><div class="card"><h3>GPU</h3><div id="gpu-readiness" class="value">Checking...</div><div class="muted small">Windows CUDA requires the Windows NVIDIA driver and Docker Desktop's WSL 2 backend. Kali/OpenCode needs no Linux NVIDIA driver or CUDA Toolkit.</div></div></div><p id="requirements-guidance" class="muted small" role="status">Checking system readiness...</p></section>
+<section class="card page-target" id="requirements-panel"><h2>DOCKER AND GPU READINESS</h2><p class="muted small">Docker Engine must be running Linux containers and Compose v2 must be available. The manager checks this setup before opening. If an NVIDIA device is present, CUDA is marked ready only after a test container can use it; CPU mode works without a GPU.</p><div class="grid two"><div class="card"><h3>DOCKER</h3><div id="docker-readiness" class="value">Checking...</div><div class="muted small">Docker status is rechecked before an image build and service action.</div></div><div class="card"><h3>GPU</h3><div id="gpu-readiness" class="value">Checking...</div><div class="muted small">Windows CUDA needs the Windows NVIDIA driver, current WSL 2 kernel, and Docker Desktop's WSL 2 backend. Kali/OpenCode needs no Linux NVIDIA driver or CUDA Toolkit.</div><div class="actions" style="margin-top:10px"><button type="button" id="recheck-cuda">Recheck CUDA</button><button type="button" id="copy-cuda-test">Copy GPU test command</button></div></div></div><details id="cuda-diagnostics-panel" style="margin-top:12px"><summary>GPU diagnostic details and next steps</summary><p id="cuda-diagnostic-summary" class="muted small"></p><div class="muted small">Checks</div><pre id="cuda-diagnostic-facts" class="small" style="white-space:pre-wrap"></pre><div class="muted small">Recommended steps</div><ul id="cuda-next-steps" class="small"></ul><div class="muted small">Exact Docker test</div><pre id="cuda-test-command" class="small" style="white-space:pre-wrap"></pre><div class="muted small">Docker error output</div><pre id="cuda-docker-output" class="small" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details><p id="requirements-guidance" class="muted small" role="status">Checking system readiness...</p></section>
 <section class="card"><div class="split"><h2>LIVE ACTIVITY</h2><div class="actions"><button id="copy-log">Copy log</button><button id="clear-log">Clear log</button></div></div><pre id="log">Waiting for activity…</pre></section>
 <section class="card"><div class="split"><h2>MODEL FILES</h2><button id="clear-cache">Remove downloaded cache</button></div><div id="model-files" class="muted small">Loading model files…</div><p class="muted small">Manual files are kept. The cache action only removes tool-downloaded files and requires the service to be stopped.</p></section>
 <section class="card"><h2>SETTINGS</h2><form id="settings-form"><label for="context-preset">Context window</label><div class="row"><select id="context-preset"><option value="4096">4,096 tokens</option><option value="8192">8,192 tokens</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option><option value="65536">65,536 tokens</option><option value="custom">Custom value</option></select><input id="context" class="hidden" type="number" min="512" max="1048576" step="512" placeholder="512–1,048,576"><button type="submit">Save context</button></div></form><p class="muted small">Changing the context window affects memory use. Restart the service to apply the setting.</p><div class="actions" style="margin-top:14px"><button data-action="uninstall">Remove server image</button></div></section>
@@ -60,8 +60,9 @@ label{display:block;color:var(--muted);font-size:13px;margin:10px 0 5px}input,se
 <section class="card"><div class="split"><div><h2 style="margin-bottom:3px">FULL RESET</h2><div class="muted small">Remove containers, images, settings, downloads, and integrations.</div></div><button class="danger" id="reset">Review full reset</button></div><label class="small"><input id="remove-models" type="checkbox" style="width:auto;margin-right:6px"> Also delete manual and downloaded models</label></section>
 
 </main><script>
-const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)]; let busy=false, actionPending=false, refreshing=false, imageChoiceInitialized=false, contextChoiceInitialized=false, backendChoicePending=false, modelChoicePending=false, lastModelRefresh=0, suggestionsLoaded=false, actionNotice='', actionNoticeUntil=0;
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)]; let busy=false, actionPending=false, refreshing=false, imageChoiceInitialized=false, contextChoiceInitialized=false, backendChoicePending=false, modelChoicePending=false, lastModelRefresh=0, suggestionsLoaded=false, actionNotice='', actionNoticeUntil=0, lastCudaCategory=null;
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function renderCudaDiagnostics(d){d=d||{};let category=d.category||'unknown';if(category!==lastCudaCategory){$('#cuda-diagnostics-panel').open=d.state==='blocked';lastCudaCategory=category}$('#cuda-diagnostic-summary').textContent=d.summary||'No detailed CUDA diagnostic is available yet.';$('#cuda-diagnostic-facts').textContent=[d.host_gpus?.length?'Windows NVIDIA GPU: '+d.host_gpus.join(', '):'',d.driver?'Windows NVIDIA driver: '+d.driver:'',d.windows_build?'Windows build: '+d.windows_build:'',d.docker_os?'Docker engine OS type: '+d.docker_os:'',d.docker_server_version?'Docker Engine version: '+d.docker_server_version:'',d.compose_version?'Docker Compose version: '+d.compose_version:'',d.wsl_status?'WSL version/status:\n'+d.wsl_status:''].filter(Boolean).join('\n')||'No host GPU details were reported.';$('#cuda-docker-output').textContent=d.docker_output||'No Docker error output is available.';$('#cuda-test-command').textContent=d.test_command||'The GPU test command is unavailable until an NVIDIA GPU is detected.';let steps=$('#cuda-next-steps');steps.replaceChildren();for(const step of d.next_steps||[]){let li=document.createElement('li');li.textContent=step;steps.appendChild(li)}}
 function focusPanel(selector){const target=document.querySelector(selector);if(!target)return;target.scrollIntoView({behavior:'smooth',block:'center'});target.classList.remove('attention');void target.offsetWidth;target.classList.add('attention');target.setAttribute('tabindex','-1');target.focus({preventScroll:true});if(selector==='#model-panel')window.setTimeout(()=>document.querySelector('#model')?.focus(),450);window.setTimeout(()=>target.classList.remove('attention'),1900)}
 document.addEventListener('click',event=>{const link=event.target.closest('a.status-card');if(!link)return;const target=document.querySelector(link.getAttribute('href'));if(!target)return;event.preventDefault();target.scrollIntoView({behavior:'smooth',block:'center'});history.replaceState(null,'',link.getAttribute('href'));target.classList.remove('attention');void target.offsetWidth;target.classList.add('attention');target.setAttribute('tabindex','-1');target.focus({preventScroll:true});window.setTimeout(()=>target.classList.remove('attention'),1900)})
 async function get(path){let r=await fetch(path);return r.json()}
@@ -126,6 +127,7 @@ function status(s) {
   const dockerReady = String(s.docker || '').startsWith('Ready');
   $('#docker-readiness').textContent = s.docker || 'Status unavailable';
   $('#gpu-readiness').textContent = s.cuda_detail || s.gpu || 'Status unavailable';
+  renderCudaDiagnostics(s.cuda_diagnostics);
   const cudaReady = Boolean(s.cuda_ready);
   const selectedProfile = $('#profile').value || s.backend_profile || 'cpu';
   const selectedMode = $('#mode').value || s.image_mode || 'prebuilt';
@@ -214,6 +216,8 @@ $$('[data-action]').forEach(b=>b.onclick=()=>{const name=b.dataset.action;if(nam
 $('#model-form').onsubmit=e=>{e.preventDefault();if(!window.currentStatus?.image_installed||backendChoicePending){$('#model-feedback').textContent='Nothing was downloaded. Complete Step 1 above by installing the selected server image, then return here.';focusPanel('#backend-panel');return}let model=$('#model').value.trim();if(!model){$('#model-feedback').textContent='Choose an example or enter a Hugging Face model repository first.';focusPanel('#model-panel');$('#model').focus();return}action('model',{model})};
 $('#image-form').onsubmit=e=>{e.preventDefault();action('install',{profile:$('#profile').value,mode:$('#mode').value,allow_unverified:$('#install-allow-unverified').checked})};
 $('#profile').onchange=$('#mode').onchange=()=>{if(window.currentStatus)status(window.currentStatus)};
+$('#recheck-cuda').onclick=()=>action('check-cuda');
+$('#copy-cuda-test').onclick=async()=>{let command=window.currentStatus?.cuda_diagnostics?.test_command||'';if(!command){alert('The CUDA test command is not available until an NVIDIA GPU is detected.');return}try{await navigator.clipboard.writeText(command);alert('GPU test command copied. Run it in Windows PowerShell to verify the Docker GPU handoff.')}catch(e){prompt('Copy this GPU test command into Windows PowerShell:',command)}};
 $('#context-preset').onchange=()=>{$('#context').classList.toggle('hidden',$('#context-preset').value!=='custom')};
 $('#settings-form').onsubmit=e=>{e.preventDefault();let value=$('#context-preset').value==='custom'?$('#context').value:$('#context-preset').value;if(!value){announceActionError('Enter a custom context window between 512 and 1,048,576 tokens.');$('#context').focus();return}action('context',{context:value})};
 $('#clear-cache').onclick=()=>{if(confirm('Remove downloaded model files? Manual models are kept.'))action('clear-cache')};
@@ -302,6 +306,7 @@ class Dashboard:
         if readiness_source is not None:
             self.manager.gpu_cache = readiness_source.gpu_cache
             self.manager.gpu_error = readiness_source.gpu_error
+            self.manager.cuda_diagnostics = dict(readiness_source.cuda_diagnostics)
             self.manager.startup_compose_issue = readiness_source.startup_compose_issue
 
     def log(self, value: str, *, update_operation: bool = True) -> None:
@@ -345,7 +350,7 @@ class Dashboard:
         if cuda_ready:
             cuda_detail = f"PASS — Docker sees {gpu[0].get('name', 'the NVIDIA GPU')}"
         elif gpu and gpu_status == "unavailable":
-            cuda_detail = f"BLOCKED — Docker GPU test failed. {self.manager.gpu_error}".strip()
+            cuda_detail = f"BLOCKED - {self.manager.cuda_diagnostics.get('summary', 'Docker GPU test failed.')}"
         elif gpu:
             cuda_detail = "NOT CHECKED — Docker is unavailable, so GPU pass-through could not be tested."
         else:
@@ -368,6 +373,7 @@ class Dashboard:
             "nvidia_driver": gpu[0].get("driver", "") if gpu else "",
             "cuda_ready": cuda_ready,
             "cuda_detail": cuda_detail,
+            "cuda_diagnostics": dict(self.manager.cuda_diagnostics),
             "compose_issue": self.manager.startup_compose_issue,
             "integrations": dict(self.integration_state),
         }
@@ -584,6 +590,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "Choose or download a model in Step 2 before starting the service."}, 400); return
             start("Starting service" if action == "start" else "Restarting service", lambda: manager.start_service(restart=action == "restart", force=action == "restart")); return
         if action == "stop": start("Stopping service", manager.stop_service); return
+        if action == "check-cuda":
+            start("Rechecking CUDA readiness", manager.recheck_cuda_readiness); return
         if action == "install":
             profile = str(data.get("profile", "cpu"))
             mode = str(data.get("mode", "prebuilt"))

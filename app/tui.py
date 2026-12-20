@@ -682,7 +682,7 @@ class ManagerTui(App[int]):
         if gpus and gpu_status == "available":
             gpu = f"CUDA ready · {', '.join(item['name'] for item in gpus)}"
         elif gpus and gpu_status == "unavailable":
-            gpu = f"CUDA blocked · {self.manager.gpu_error or 'Docker GPU test failed'}"
+            gpu = f"CUDA blocked · {self.manager.cuda_diagnostics.get('summary', self.manager.gpu_error or 'Docker GPU test failed')}"
         elif gpus:
             gpu = f"NVIDIA GPU detected · CUDA not checked ({self.manager.gpu_error or 'Docker is unavailable'})"
         else:
@@ -2064,9 +2064,22 @@ class InstallScreen(Screen[None]):
         if not cached_gpu:
             return "CUDA readiness will be checked before installation. CPU mode does not need an NVIDIA GPU."
         if not cached_gpu[0]:
-            return f"CUDA readiness: unavailable — {self.manager_app.manager.gpu_error or 'no NVIDIA GPU/driver detected'}. CPU is available."
+            diagnostic = self.manager_app.manager.cuda_diagnostics
+            steps = "\n".join(f"Next: {step}" for step in diagnostic.get("next_steps", []))
+            return f"CUDA readiness: unavailable - {diagnostic.get('summary', self.manager_app.manager.gpu_error or 'no NVIDIA GPU/driver detected')}. CPU is available.\n{steps}"
         if cached_gpu[1] != "available":
-            return f"CUDA readiness: BLOCKED — {self.manager_app.manager.gpu_error or 'Docker could not access the NVIDIA GPU.'}"
+            diagnostic = self.manager_app.manager.cuda_diagnostics
+            facts = [
+                f"Windows build: {diagnostic.get('windows_build', 'unknown')}",
+                f"Docker engine OS: {diagnostic.get('docker_os', 'unknown')}",
+                f"Docker Engine / Compose: {diagnostic.get('docker_server_version', 'unknown')} / {diagnostic.get('compose_version', 'unknown')}",
+                f"Windows NVIDIA driver: {diagnostic.get('driver', 'unknown')}",
+                f"WSL: {diagnostic.get('wsl_status', 'not checked')}",
+                f"Docker output: {diagnostic.get('docker_output', self.manager_app.manager.gpu_error)}",
+                f"Test: {diagnostic.get('test_command', '')}",
+            ]
+            steps = "\n".join(f"Next: {step}" for step in diagnostic.get("next_steps", []))
+            return f"CUDA readiness: BLOCKED - {diagnostic.get('summary', self.manager_app.manager.gpu_error or 'Docker could not access the NVIDIA GPU.')}\n" + "\n".join(facts) + (f"\n{steps}" if steps else "")
         gpu = cached_gpu[0][0]
         driver = gpu.get("driver", "")
         numbers = tuple(int(part) for part in re.findall(r"\d+", driver)[:2])
@@ -2093,6 +2106,7 @@ class InstallScreen(Screen[None]):
                 yield Checkbox("Try installation anyway if the selected image registry or GitHub source cannot be verified", value=False, id="install-allow-unverified")
                 yield Static("This override applies only to external-source checks. A valid Linux Docker Engine, Compose configuration, and working GPU pass-through are still required for CUDA.", classes="settings-note")
                 with Horizontal(classes="settings-actions"):
+                    yield Button("Recheck CUDA", id="recheck-cuda")
                     yield Button("Install server image", id="install-image", variant="primary")
                     yield Button("Back", id="back")
         yield Footer()
@@ -2100,6 +2114,14 @@ class InstallScreen(Screen[None]):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "back":
             self.app.pop_screen()
+            return
+        if event.button.id == "recheck-cuda":
+            readiness = self.query_one("#install-cuda-readiness", Static)
+            def recheck() -> bool:
+                result = self.manager_app.manager.recheck_cuda_readiness()
+                self.app.call_from_thread(readiness.update, self._readiness_text())
+                return result
+            self.manager_app._run_flow("check_cuda", recheck)
             return
         if event.button.id == "install-image":
             if not self.manager_app._docker_label.startswith("Ready"):
