@@ -1407,16 +1407,28 @@ class Manager:
             return round(pages * page_size / 1024**3)
         return 0
 
-    def uninstall(self, *, confirmed: bool = False) -> None:
+    def uninstall(self, *, confirmed: bool = False) -> bool:
         self.say("This removes the llama.cpp container and project images. .env and models/ are kept.", "yellow")
         if not confirmed and self.ask("Uninstall llama.cpp? [y/N] ").lower() not in ("y", "yes"):
             self.say("Uninstall cancelled.")
-            return
+            return False
+        if self.docker("info", quiet=True).returncode:
+            self.say("Docker is unavailable. The container and images were not removed.", "red")
+            return False
         self.docker("rm", "-f", "llama-cpp", quiet=True)
         self.docker("image", "rm", "-f", *IMAGE_TAGS.values(), quiet=True)
+        if self.docker("info", quiet=True).returncode:
+            self.say("Docker became unavailable before removal could be verified. Keep the current setup and retry when Docker is ready.", "red")
+            return False
+        container = self.inspect()
+        remaining_images = self.installed_images()
+        if container or remaining_images:
+            self.say("Removal did not complete. The llama.cpp container or project image is still present; check Docker and retry.", "red")
+            return False
         for file in (ROOT / ".backend", ROOT / ".image-mode"):
             file.unlink(missing_ok=True)
         self.say("Images and container removed. Downloaded and local models were kept.", "green")
+        return True
 
     def delete_all(self) -> int:
         """Run the full cleanup (containers, images, network, .env, venv,

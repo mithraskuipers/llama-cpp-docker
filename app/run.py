@@ -208,6 +208,8 @@ def main() -> int:
     if sys.version_info < (3, 10):
         return fail("Python 3.10 or later is required. Install it from https://www.python.org/downloads/ and try again.")
 
+    check_for_updates()
+
     print("\nLLAMA.CPP DOCKER - FIRST-RUN REQUIREMENTS")
     print("Python: ready. Docker Engine + Compose v2 are required to run the server.")
     print("Internet: needed now for manager packages, and later for images/models. Hugging Face tokens are only needed for gated models.")
@@ -217,7 +219,6 @@ def main() -> int:
     except OSError:
         print("Could not check free disk space. Ensure the project drive has several GB available.")
 
-    check_for_updates()
     python = environment_python()
     try:
         wait_for_previous_reset()

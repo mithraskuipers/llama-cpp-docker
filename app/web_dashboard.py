@@ -15,6 +15,7 @@ import base64
 import secrets
 import re
 import socket
+import shutil
 import subprocess
 import threading
 import time
@@ -46,40 +47,165 @@ label{display:block;color:var(--muted);font-size:13px;margin:10px 0 5px}input,se
 <body><header><h1>llama.cpp manager</h1><p>Local AI setup, service controls, models, integrations, and logs in one browser dashboard.</p></header>
 <main><div id="operation" class="op">Ready.</div>
 <section class="grid page-target" id="status"></section>
-<section class="grid two">
-<article class="card page-target" id="backend-panel"><h2>STEP 1 - INSTALL SERVER IMAGE</h2><p class="muted small" id="image-guidance">The server image is required before a model can be downloaded and started.</p><form id="image-form"><div class="row"><div><label for="profile">Backend</label><select id="profile"><option value="cpu">CPU</option><option value="cuda">CUDA GPU</option></select></div><div><label for="mode">Image</label><select id="mode"><option value="prebuilt">Official prebuilt</option><option value="source">Build from source</option></select></div></div><div class="actions" style="margin-top:12px"><button class="primary" type="submit">Install server image</button></div></form><p class="muted small">CUDA checks the Windows driver and Docker GPU pass-through before building.</p></article>
-<article class="card"><h2>SETTINGS</h2><form id="settings-form"><label for="context-preset">Context window</label><div class="row"><select id="context-preset"><option value="4096">4,096 tokens</option><option value="8192" selected>8,192 tokens</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option><option value="65536">65,536 tokens</option><option value="custom">Custom value…</option></select><input id="context" class="hidden" type="number" min="512" max="1048576" step="512" placeholder="512–1,048,576"><button type="submit">Save context</button></div></form><div class="actions" style="margin-top:14px"><button data-action="uninstall">Remove server image</button></div></article>
-</section>
+<section class="card page-target" id="backend-panel"><h2>STEP 1 - INSTALL SERVER IMAGE</h2><p class="muted small" id="image-guidance">The server image is required before a model can be downloaded and started.</p><form id="image-form"><div class="row"><div><label for="profile">Backend</label><select id="profile"><option value="cpu">CPU</option><option value="cuda">CUDA GPU</option></select></div><div><label for="mode">Image</label><select id="mode"><option value="prebuilt">Official prebuilt</option><option value="source">Build from source</option></select></div></div><div class="actions" style="margin-top:12px"><button class="primary" type="submit">Install server image</button></div></form><p class="muted small">CUDA checks the Windows driver and Docker GPU pass-through before building.</p></section>
 <section class="grid two">
 <article class="card page-target" id="model-panel"><h2>STEP 2 - CHOOSE MODEL</h2><p class="muted small">Install Step 1 first. Choosing an example only fills the field; Download & start runs after the server image is installed.</p><form id="model-form"><label for="model">Model repository</label><div class="row"><input id="model" placeholder="owner/repository:quantization"><button class="primary" type="submit">Download &amp; start</button></div></form><div class="muted small" style="margin-top:12px">QUICK SELECT - USE AN EXAMPLE TO FILL THE FIELD</div><div id="model-feedback" class="muted small" role="status">Install the server image in Step 1 first. Examples only fill the model field; Download &amp; start downloads and starts.</div><div id="model-examples" class="examples">Loading examples…</div></article>
 <article class="card page-target" id="service-panel"><h2>STEP 3 - START SERVICE</h2><p class="muted small" id="service-guidance">After Step 1, choose a model in Step 2. Download & start downloads the model and starts the server.</p><div class="actions"><button class="primary" data-action="start">Start service</button><button data-action="stop">Stop service</button><button data-action="restart">Restart service</button></div><div class="links" id="service-links"></div></article>
 </section>
+<section class="card page-target" id="requirements-panel"><h2>DOCKER AND GPU READINESS</h2><p class="muted small">Docker Engine and Compose v2 are required to install and run the server. Internet access and free disk space are needed for image and model downloads. NVIDIA CUDA is optional; CPU mode works without a GPU.</p><div class="grid two"><div class="card"><h3>DOCKER</h3><div id="docker-readiness" class="value">Checking...</div><div class="muted small">Resolve the Docker status here before retrying an install or service action.</div></div><div class="card"><h3>GPU</h3><div id="gpu-readiness" class="value">Checking...</div><div class="muted small">CUDA setup checks the host driver and Docker GPU support before installation.</div></div></div><p id="requirements-guidance" class="muted small" role="status">Checking system readiness...</p></section>
 <section class="card"><div class="split"><h2>LIVE ACTIVITY</h2><div class="actions"><button id="copy-log">Copy log</button><button id="clear-log">Clear log</button></div></div><pre id="log">Waiting for activity…</pre></section>
 <section class="card"><div class="split"><h2>MODEL FILES</h2><button id="clear-cache">Remove downloaded cache</button></div><div id="model-files" class="muted small">Loading model files…</div><p class="muted small">Manual files are kept. The cache action only removes tool-downloaded files and requires the service to be stopped.</p></section>
+<section class="card"><h2>SETTINGS</h2><form id="settings-form"><label for="context-preset">Context window</label><div class="row"><select id="context-preset"><option value="4096">4,096 tokens</option><option value="8192">8,192 tokens</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option><option value="65536">65,536 tokens</option><option value="custom">Custom value</option></select><input id="context" class="hidden" type="number" min="512" max="1048576" step="512" placeholder="512–1,048,576"><button type="submit">Save context</button></div></form><p class="muted small">Changing the context window affects memory use. Restart the service to apply the setting.</p><div class="actions" style="margin-top:14px"><button data-action="uninstall">Remove server image</button></div></section>
 <section class="card"><h2>OPENCODE INTEGRATIONS</h2><div id="integration-status" class="muted small">No integration operation has run in this session.</div><div class="grid two"><div><label for="target">OpenCode target</label><input id="target" placeholder="wsl:kali-linux" value="wsl:kali-linux"></div><div><label for="discovery">Model discovery</label><select id="discovery"><option value="current">Current model</option><option value="router">All cached models (router)</option></select></div></div><div class="actions" style="margin-top:12px"><button data-integration="opencode">Connect llama.cpp models</button><button data-integration="web-search">Install web search</button><button data-integration="rag">Connect local RAG</button></div></section>
 <section class="card"><div class="split"><div><h2 style="margin-bottom:3px">FULL RESET</h2><div class="muted small">Remove containers, images, settings, downloads, and integrations.</div></div><button class="danger" id="reset">Review full reset</button></div><label class="small"><input id="remove-models" type="checkbox" style="width:auto;margin-right:6px"> Also delete manual and downloaded models</label></section>
+
 </main><script>
-const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)]; let busy=false;
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)]; let busy=false, actionPending=false, refreshing=false, imageChoiceInitialized=false, contextChoiceInitialized=false, backendChoicePending=false, modelChoicePending=false, lastModelRefresh=0, suggestionsLoaded=false, actionNotice='', actionNoticeUntil=0;
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function focusPanel(selector){const target=document.querySelector(selector);if(!target)return;target.scrollIntoView({behavior:'smooth',block:'center'});target.classList.remove('attention');void target.offsetWidth;target.classList.add('attention');target.setAttribute('tabindex','-1');target.focus({preventScroll:true});if(selector==='#model-panel')window.setTimeout(()=>document.querySelector('#model')?.focus(),450);window.setTimeout(()=>target.classList.remove('attention'),1900)}
 document.addEventListener('click',event=>{const link=event.target.closest('a.status-card');if(!link)return;const target=document.querySelector(link.getAttribute('href'));if(!target)return;event.preventDefault();target.scrollIntoView({behavior:'smooth',block:'center'});history.replaceState(null,'',link.getAttribute('href'));target.classList.remove('attention');void target.offsetWidth;target.classList.add('attention');target.setAttribute('tabindex','-1');target.focus({preventScroll:true});window.setTimeout(()=>target.classList.remove('attention'),1900)})
 async function get(path){let r=await fetch(path);return r.json()}
 async function post(path,data){let r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data||{})});return r.json()}
-function status(s){window.currentStatus=s;let cls=s.service_state==='RUNNING'?'good':(s.service_state==='FAILED'?'bad':'warn');let serviceHref=!s.image_installed?'#backend-panel':(s.model||s.router_mode?'#service-panel':'#model-panel');$('#status').innerHTML=`<a class="card status-card" href="${serviceHref}" aria-label="${serviceHref==='#backend-panel'?'Install the server image before continuing':serviceHref==='#model-panel'?'Choose a model before starting':'Go to service controls'}"><h2>SERVICE</h2><div class="value ${cls}">${esc(s.service_state)}</div><div class="muted small">${esc(s.service_detail)}</div></a><a class="card status-card" href="#backend-panel" aria-label="Go to backend and image settings"><h2>BACKEND</h2><div class="value">${esc(s.backend)}</div><div class="muted small">${esc(s.image||'No image selected')}</div></a><a class="card status-card" href="${s.image_installed?'#model-panel':'#backend-panel'}" aria-label="${s.image_installed?'Go to model selection':'Install the server image first'}"><h2>MODEL</h2><div class="value">${esc(s.model||'Not selected')}</div><div class="muted small">${esc(s.port?'Host port '+s.port:'Choose a model to start')}</div></a><a class="card status-card" href="#status" aria-label="Go to Docker and GPU readiness"><h2>DOCKER / GPU</h2><div class="value">${esc(s.docker)}</div><div class="muted small">${esc(s.gpu)}</div></a>`;const needsModel=!s.model&&!s.router_mode;$('#image-guidance').textContent=s.image_installed?'Step 1 complete. The selected server image is installed; continue to Step 2.':'Install the server image here before downloading a model.';if(!s.image_installed)$('#model-feedback').textContent='Step 1 is required: install the server image above. Then choose a model and download it.';$('#service-guidance').textContent=!s.image_installed?'Install the server image in Step 1 first.':needsModel?'Choose or download a model in Step 2 before starting.':s.router_mode&&!s.model?'Router mode is enabled; you can start now and load a model afterward.':'Model selected. Start or restart the service when ready.';$('[data-action="start"]').textContent=needsModel?'Choose model first':'Start service';let links=[];if(s.port){links.push(`<a href="http://localhost:${s.port}/" target="_blank">Open llama.cpp chat</a>`,`<a href="http://localhost:${s.port}/v1/models" target="_blank">Model API</a>`)}$('#service-links').innerHTML=links.join(' · ')||'<span class="muted small">Start the service to see its browser links.</span>';let states=Object.entries(s.integrations||{});$('#integration-status').innerHTML=states.length?states.map(([k,v])=>`<div class="${v.ok?'good':'bad'}"><b>${esc(k)}</b>: ${esc(v.message)}</div>`).join(''):'No integration operation has run in this session.'}
-function operation(o){busy=!!o.running;let e=$('#operation');e.className='op '+(o.running?'running':o.success===true?'done':o.success===false?'failed':'');if(o.success===false)e.title='See the Live Activity log below for the full error details.';let detail=o.latest?` — ${o.latest}`:'';let elapsed=o.elapsed?` (${Math.floor(o.elapsed)}s)`:'';e.textContent=o.running?`Working: ${o.name}${elapsed}${detail}`:o.success===true?`${o.name}: completed successfully${detail}`:o.success===false?`Failed: ${o.latest&&o.latest!=='Starting.'?o.latest:'See Live Activity below for details.'}`:o.name||'Ready.';$$('button').forEach(b=>{if(b.id!=='copy-log'&&b.id!=='clear-log')b.disabled=busy})}
+function status(s) {
+  window.currentStatus = s;
+  if (!imageChoiceInitialized) {
+    $('#profile').value = s.backend_profile || 'cpu';
+    $('#mode').value = s.image_mode || 'prebuilt';
+    imageChoiceInitialized = true;
+  }
+  if (backendChoicePending && s.backend_profile === $('#profile').value && s.image_mode === $('#mode').value) {
+    backendChoicePending = false;
+  }
+  if (modelChoicePending && s.model && $('#model').value.trim() === s.model) {
+    modelChoicePending = false;
+  }
+  if (!contextChoiceInitialized) {
+    const current = String(s.context || '8192');
+    const hasPreset = [...$('#context-preset').options].some(option => option.value === current);
+    $('#context-preset').value = hasPreset ? current : 'custom';
+    if (!hasPreset) {
+      $('#context').value = current;
+      $('#context').classList.remove('hidden');
+    }
+    contextChoiceInitialized = true;
+  }
+
+  const serviceClass = s.service_state === 'RUNNING' ? 'good' : s.service_state === 'FAILED' ? 'bad' : 'warn';
+  const serviceHref = !s.image_installed || backendChoicePending ? '#backend-panel' : (!s.model && !s.router_mode ? '#model-panel' : '#service-panel');
+  const modelValue = s.model || (s.router_mode ? 'Router mode' : 'Not selected');
+  const imageMismatch = Boolean(s.running_image && s.image_installed && s.running_image !== s.image);
+  const imageDetail = backendChoicePending
+    ? 'Selection changed; install to apply'
+    : !s.image_installed
+    ? 'Selected image missing: ' + s.image
+    : imageMismatch
+      ? 'Running service uses ' + s.running_image + '; start to switch'
+      : s.image;
+  const modelDetail = s.router_mode && !s.model
+    ? 'Models load on demand'
+    : s.port
+      ? 'Host port ' + s.port
+      : 'Choose a model to start';
+
+  $('#status').innerHTML =
+    '<a class="card status-card" href="' + serviceHref + '" aria-label="Go to the next service setup step">' +
+      '<h2>SERVICE</h2><div class="value ' + serviceClass + '">' + esc(s.service_state) + '</div>' +
+      '<div class="muted small">' + esc(s.service_detail) + '</div></a>' +
+    '<a class="card status-card" href="#backend-panel" aria-label="Go to backend and image settings">' +
+      '<h2>BACKEND</h2><div class="value">' + esc(s.backend) + '</div>' +
+      '<div class="muted small">' + esc(imageDetail || 'No image selected') + '</div></a>' +
+    '<a class="card status-card" href="' + (s.image_installed && !backendChoicePending ? '#model-panel' : '#backend-panel') + '" aria-label="' +
+      (s.image_installed && !backendChoicePending ? 'Go to model selection' : 'Install the server image first') + '">' +
+      '<h2>MODEL</h2><div class="value">' + esc(modelValue) + '</div>' +
+      '<div class="muted small">' + esc(modelDetail) + '</div></a>' +
+    '<a class="card status-card" href="#requirements-panel" aria-label="Docker and GPU readiness">' +
+      '<h2>DOCKER / GPU</h2><div class="value">' + esc(s.docker) + '</div>' +
+      '<div class="muted small">' + esc(s.gpu) + '</div></a>';
+  const needsImage = !s.image_installed || backendChoicePending;
+  const needsModel = !s.model && !s.router_mode;
+  const dockerReady = String(s.docker || '').startsWith('Ready');
+  $('#docker-readiness').textContent = s.docker || 'Status unavailable';
+  $('#gpu-readiness').textContent = s.gpu || 'Status unavailable';
+  $('#requirements-guidance').textContent = dockerReady
+    ? 'Docker is ready. Image installation and model downloads can continue.'
+    : 'Docker is required before installation or service start. Check the Docker status above, fix it, then retry.';
+  $('#image-guidance').textContent = needsImage
+    ? backendChoicePending
+      ? 'Apply your selected backend and image here before choosing or downloading a model.'
+      : 'Install the selected server image here before downloading a model.'
+    : 'Step 1 complete. The selected server image is installed; continue to Step 2.';
+  $('#backend-panel h2').textContent = needsImage ? 'STEP 1 - INSTALL SERVER IMAGE' : 'STEP 1 COMPLETE - SERVER IMAGE';
+  $('#image-form button[type=submit]').textContent = backendChoicePending ? 'Install selected image' : needsImage ? 'Install server image' : 'Reinstall selected image';
+  if (needsImage && !$('#model-feedback').textContent.startsWith('Selected example filled the field.')) {
+    $('#model-feedback').textContent = 'Step 1 is required: install the server image above. Then choose a model and download it.';
+  } else if ($('#model-feedback').textContent.startsWith('Step 1 is required:') || $('#model-feedback').textContent.startsWith('Nothing was downloaded.') || $('#model-feedback').textContent.startsWith('Install the server image in Step 1 first.') || $('#model-feedback').textContent.startsWith('Install the selected server image in Step 1')) {
+    $('#model-feedback').textContent = 'Step 1 complete. Choose an example to fill the model field, then click Download & start.';
+  }
+  $('#service-guidance').textContent = needsImage
+    ? 'Install the server image in Step 1 first.'
+    : imageMismatch
+      ? 'The selected image is ready, but the running service uses ' + s.running_image + '. Start or restart to switch.'
+      : needsModel
+        ? 'Choose or download a model in Step 2 before starting.'
+        : s.router_mode && !s.model
+          ? 'Router mode is enabled. Start now, then load a model afterward.'
+          : 'Model selected. Start or restart the service when ready.';
+  $('[data-action="start"]').textContent = needsImage ? 'Install image first' : needsModel ? 'Choose model first' : 'Start service';
+
+  const links = [];
+  if (s.port) {
+    links.push('<a href="http://localhost:' + s.port + '/" target="_blank" rel="noopener">Open llama.cpp chat</a>');
+    links.push('<a href="http://localhost:' + s.port + '/v1/models" target="_blank" rel="noopener">Model API</a>');
+  }
+  $('#service-links').innerHTML = links.join(' | ') || '<span class="muted small">Start the service to see its browser links.</span>';
+  const states = Object.entries(s.integrations || {});
+  $('#integration-status').innerHTML = states.length
+    ? states.map(([key, value]) => '<div class="' + (value.ok ? 'good' : 'bad') + '"><b>' + esc(key) + '</b>: ' + esc(value.message) + '</div>').join('')
+    : 'No integration operation has run in this session.';
+  updatePrimaryStep();
+}
+function updatePrimaryStep() {
+  const s = window.currentStatus || {};
+  const imageButton = $('#image-form button[type=submit]');
+  const modelButton = $('#model-form button[type=submit]');
+  const startButton = $('[data-action="start"]');
+  [imageButton, modelButton, startButton].forEach(button => button.classList.remove('primary'));
+  if (!s.image_installed || backendChoicePending) imageButton.classList.add('primary');
+  else if ((!s.model && !s.router_mode) || modelChoicePending) modelButton.classList.add('primary');
+  else startButton.classList.add('primary');
+}
+function backendSelectionChanged() {
+  const s = window.currentStatus || {};
+  backendChoicePending = !s.backend_profile || $('#profile').value !== s.backend_profile || $('#mode').value !== s.image_mode;
+  if (window.currentStatus) status(s);
+  else updatePrimaryStep();
+}
+function emphasizeModelStep() {
+  if (!window.currentStatus?.image_installed || backendChoicePending) return;
+  modelChoicePending = true;
+  updatePrimaryStep();
+}
+$('#profile').onchange = backendSelectionChanged;
+$('#mode').onchange = backendSelectionChanged;
+$('#model').addEventListener('input', emphasizeModelStep);
+document.addEventListener('click', event => {
+  if (event.target.closest('[data-example-model]')) emphasizeModelStep();
+});
+function operation(o){busy=!!o.running;if(actionPending&&(o.running||o.success!==null))actionPending=false;let e=$('#operation');e.className='op '+(o.running?'running':o.success===true?'done':o.success===false?'failed':'');if(o.success===false)e.title='See the Live Activity log below for the full error details.';let detail=o.latest?` — ${o.latest}`:'';let elapsed=o.elapsed?` (${Math.floor(o.elapsed)}s)`:'';e.textContent=o.running?`Working: ${o.name}${elapsed}${detail}`:o.success===true?`${o.name}: completed successfully${detail}`:o.success===false?`Failed: ${o.latest&&o.latest!=='Starting.'?o.latest:'See Live Activity below for details.'}`:o.name||'Ready.';if(actionNotice&&Date.now()<actionNoticeUntil){e.className='op failed';e.textContent=actionNotice}else if(Date.now()>=actionNoticeUntil)actionNotice='';$$('button').forEach(b=>{if(b.id!=='copy-log'&&b.id!=='clear-log')b.disabled=busy||actionPending})}
 function models(items){$('#model-files').innerHTML=items.length?items.map(m=>`<div class="file-row ${m.downloaded?'downloaded':'manual'}"><span class="file-meta"><b>${m.downloaded?'DOWNLOADED':'MANUAL'}</b> · ${esc(m.name)} <span class="muted">(${esc(m.category)} · ${esc(m.size)})</span></span>${m.downloaded?`<button class="file-delete" data-delete-model="${esc(m.name)}" data-delete-category="${esc(m.category)}">Delete file</button>`:''}</div>`).join(''):'No model files found yet.';$$('[data-delete-model]').forEach(b=>b.onclick=()=>{if(confirm('Delete this downloaded model file?'))action('delete-model',{name:b.dataset.deleteModel,category:b.dataset.deleteCategory})})}
 function suggestions(items){$('#model-examples').innerHTML=items.length?items.map(m=>`<button type="button" data-example-model="${esc(m.model)}">Use ${esc(m.title)} <span class="muted">(${esc(m.size)})</span></button>`).join(''):'No examples available.';$$('[data-example-model]').forEach(b=>b.onclick=()=>{$('#model').value=b.dataset.exampleModel;$('#model-feedback').textContent='Selected example filled the field. Review it, then click Download & start to download the model and start the service.';$('#model').focus()})}
-async function refresh(){try{let [s,o,l,m,x]=await Promise.all([get('/api/status'),get('/api/operation'),get('/api/logs'),get('/api/models'),get('/api/suggestions')]);status(s);models(m.items||[]);suggestions(x.items||[]);operation(o);$('#log').textContent=l.lines||'Waiting for activity…';$('#log').scrollTop=$('#log').scrollHeight}catch(e){$('#operation').textContent='Dashboard connection lost. Refresh the page.'}}
-async function action(name,data){if(busy)return;let r=await post('/api/action',Object.assign({action:name},data||{}));if(r.error)alert(r.error);refresh()}
-$$('[data-action]').forEach(b=>b.onclick=()=>{if(['start','restart'].includes(b.dataset.action)&&!window.currentStatus?.model&&!window.currentStatus?.router_mode){focusPanel('#model-panel');return}action(b.dataset.action)});
-$('#model-form').onsubmit=e=>{e.preventDefault();if(!window.currentStatus?.image_installed){$('#model-feedback').textContent='Nothing was downloaded. Complete Step 1 above by installing the server image, then return here.';focusPanel('#backend-panel');return}let model=$('#model').value.trim();if(!model)return alert('Choose an example or enter a model repository first.');action('model',{model})};
+async function refresh(forceModels=false){if(refreshing)return;refreshing=true;try{let shouldLoadModels=forceModels||Date.now()-lastModelRefresh>15000;let [s,o,l,m,x]=await Promise.all([get('/api/status'),get('/api/operation'),get('/api/logs'),shouldLoadModels?get('/api/models'):Promise.resolve(null),suggestionsLoaded?Promise.resolve(null):get('/api/suggestions')]);status(s);if(m){models(m.items||[]);lastModelRefresh=Date.now()}if(x){suggestions(x.items||[]);suggestionsLoaded=true}operation(o);$('#log').textContent=l.lines||'Waiting for activity.';$('#log').scrollTop=$('#log').scrollHeight}catch(e){$('#operation').textContent='Dashboard connection lost. Refresh the page.'}finally{refreshing=false}}
+function announceActionError(message){actionNotice=message;actionNoticeUntil=Date.now()+15000;let e=$('#operation');e.className='op failed';e.textContent=message}
+async function action(name,data){if(busy||actionPending)return;actionPending=true;$$('button').forEach(b=>{if(b.id!=='copy-log'&&b.id!=='clear-log')b.disabled=true});try{let r=await post('/api/action',Object.assign({action:name},data||{}));if(r.error){actionPending=false;await refresh(true);announceActionError(r.error);if(name==='model'){$('#model-feedback').textContent=r.error;if(r.error.includes('Step 1'))focusPanel('#backend-panel');else focusPanel('#model-panel')}else if(['start','restart'].includes(name)){if(r.error.includes('Step 1'))focusPanel('#backend-panel');else if(r.error.includes('Step 2'))focusPanel('#model-panel')}$$('button').forEach(b=>{if(b.id!=='copy-log'&&b.id!=='clear-log')b.disabled=busy});return}await refresh(true)}catch(e){actionPending=false;announceActionError('The request could not reach the manager. Check the connection and try again.');$$('button').forEach(b=>{if(b.id!=='copy-log'&&b.id!=='clear-log')b.disabled=busy})}}
+$$('[data-action]').forEach(b=>b.onclick=()=>{const name=b.dataset.action;if(name==='uninstall'&&!confirm('Remove the llama.cpp container and project images? Your .env file and all downloaded and manual model files will be kept.'))return;if(['start','restart'].includes(name)){if(!window.currentStatus?.image_installed||backendChoicePending){focusPanel('#backend-panel');return}if(!window.currentStatus?.model&&!window.currentStatus?.router_mode){focusPanel('#model-panel');return}}action(name)});
+$('#model-form').onsubmit=e=>{e.preventDefault();if(!window.currentStatus?.image_installed||backendChoicePending){$('#model-feedback').textContent='Nothing was downloaded. Complete Step 1 above by installing the selected server image, then return here.';focusPanel('#backend-panel');return}let model=$('#model').value.trim();if(!model){$('#model-feedback').textContent='Choose an example or enter a Hugging Face model repository first.';focusPanel('#model-panel');$('#model').focus();return}action('model',{model})};
 $('#image-form').onsubmit=e=>{e.preventDefault();action('install',{profile:$('#profile').value,mode:$('#mode').value})};
 $('#context-preset').onchange=()=>{$('#context').classList.toggle('hidden',$('#context-preset').value!=='custom')};
-$('#settings-form').onsubmit=e=>{e.preventDefault();let value=$('#context-preset').value==='custom'?$('#context').value:$('#context-preset').value;if(!value)return alert('Enter a custom context value first.');action('context',{context:value})};
+$('#settings-form').onsubmit=e=>{e.preventDefault();let value=$('#context-preset').value==='custom'?$('#context').value:$('#context-preset').value;if(!value){announceActionError('Enter a custom context window between 512 and 1,048,576 tokens.');$('#context').focus();return}action('context',{context:value})};
 $('#clear-cache').onclick=()=>{if(confirm('Remove downloaded model files? Manual models are kept.'))action('clear-cache')};
 $('#copy-log').onclick=async()=>{let text=$('#log').textContent||'';try{await navigator.clipboard.writeText(text);alert('The complete activity log was copied.')}catch(e){let area=document.createElement('textarea');area.value=text;document.body.appendChild(area);area.select();document.execCommand('copy');area.remove();alert('The complete activity log was copied.')}};
 $$('[data-integration]').forEach(b=>b.onclick=()=>action(b.dataset.integration,{target:$('#target').value.trim(),discovery:$('#discovery').value}));
-$('#reset').onclick=()=>{if(confirm('This removes project resources. Continue?'))action('reset',{remove_models:$('#remove-models').checked})};$('#clear-log').onclick=()=>post('/api/logs/clear').then(refresh);refresh();setInterval(refresh,2000);
+$('#reset').onclick=()=>{let removeModels=$('#remove-models').checked;let message='Full reset removes project containers and images, .env settings, generated data, and app-managed OpenCode integrations. ';message+=removeModels?'It will also permanently delete manual and downloaded models.':'Manual and downloaded model files will be kept.';if(confirm(message+' Continue?'))action('reset',{remove_models:removeModels})};$('#clear-log').onclick=()=>post('/api/logs/clear').then(()=>refresh());refresh(true);setInterval(()=>refresh(false),4000);
 </script></body></html>'''
 
 
@@ -155,22 +281,43 @@ class Dashboard:
         container = self.manager.inspect()
         state = (container or {}).get("State", {})
         status, _ = self.manager.container_status(state) if container else ("NOT INSTALLED", "gray")
+        health = str((state.get("Health") or {}).get("Status", "not available")).lower()
+        if not container:
+            service_state = "NOT INSTALLED"
+        elif health == "unhealthy" or status == "FAILED":
+            service_state = "FAILED"
+        elif health == "starting":
+            service_state = "STARTING"
+        elif state.get("Running"):
+            service_state = "RUNNING"
+        else:
+            service_state = status
         port = self.manager.container_port(container) if container else ""
         profile, mode = self.manager.selected_backend(container)
         images = self.manager.installed_images()
         env = self.manager.env()
-        image_installed = self.manager.image_for(profile, mode) in images
+        selected_image = self.manager.image_for(profile, mode)
+        image_installed = selected_image in images
         gpu, gpu_status = self.manager.nvidia(check_docker=False)
         return {
-            "service_state": "RUNNING" if state.get("Running") else ("FAILED" if status == "FAILED" else status),
+            "service_state": service_state,
             "service_detail": f"{status} · port {port}" if port else "Start the service from this dashboard.",
             "backend": f"{profile.upper()} · {mode}",
-            "image": ((container or {}).get("Config") or {}).get("Image", "") or (images[0] if images else ""),
+            "image": selected_image if image_installed else f"Missing: {selected_image}",
+            "running_image": ((container or {}).get("Config") or {}).get("Image", ""),
+            "backend_profile": profile,
+            "image_mode": mode,
             "image_installed": image_installed,
             "model": env.get("LLAMA_MODEL", ""),
             "router_mode": env.get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on"),
+            "context": env.get("LLAMA_CTX", "8192"),
             "port": port or env.get("LLAMA_PORT", ""),
-            "docker": "Available" if self.manager.docker("info", quiet=True).returncode == 0 else "Unavailable",
+            "docker": (
+                "CLI not installed" if shutil.which("docker") is None
+                else "Engine unavailable" if self.manager.docker("info", quiet=True).returncode
+                else "Compose v2 unavailable" if self.manager.docker("compose", "version", quiet=True).returncode
+                else "Ready · Compose v2"
+            ),
             "gpu": gpu[0].get("name", "GPU available") if gpu else gpu_status,
             "integrations": dict(self.integration_state),
         }
@@ -363,18 +510,26 @@ class Handler(BaseHTTPRequestHandler):
             if not self.dashboard.start_operation(name, fn): self.send_json({"error": "Another operation is already running."}, 409)
             else: self.send_json({"ok": True})
         if action in ("start", "restart"):
+            profile, mode = manager.selected_backend(manager.inspect())
+            if manager.image_for(profile, mode) not in manager.installed_images():
+                self.send_json({"error": "Install the selected server image in Step 1 before starting the service."}, 400); return
             if not manager.env().get("LLAMA_MODEL") and manager.env().get("LLAMA_ROUTER_MODE", "false").lower() not in ("true", "1", "yes", "on"):
-                self.send_json({"error": "Choose a model first. Enter it in the Model card, then choose Download & start."}, 400); return
+                self.send_json({"error": "Choose or download a model in Step 2 before starting the service."}, 400); return
             start("Starting service" if action == "start" else "Restarting service", lambda: manager.start_service(restart=action == "restart", force=action == "restart")); return
         if action == "stop": start("Stopping service", manager.stop_service); return
-        if action == "install": start("Installing server image", lambda: manager.install(str(data.get("profile", "cpu")), str(data.get("mode", "prebuilt")))); return
+        if action == "install":
+            profile = str(data.get("profile", "cpu"))
+            mode = str(data.get("mode", "prebuilt"))
+            if profile not in ("cpu", "cuda") or mode not in ("prebuilt", "source"):
+                self.send_json({"error": "Choose CPU or CUDA and either the official prebuilt image or source build."}, 400); return
+            start("Installing server image", lambda: manager.install(profile, mode)); return
         if action == "uninstall": start("Removing server image", lambda: manager.uninstall(confirmed=True)); return
         if action == "model":
             model = str(data.get("model", "")).strip()
             if not re.fullmatch(r"[^/\s]+/[^/\s]+(?::[^/\s]+)?", model): self.send_json({"error": "Use owner/repository or owner/repository:quantization."}, 400); return
             profile, mode = manager.selected_backend(manager.inspect())
             if manager.image_for(profile, mode) not in manager.installed_images():
-                self.send_json({"error": "Install the llama.cpp server image first. Choose a backend and image in Server Image, install it, then return to Step 1."}, 400); return
+                self.send_json({"error": "Install the selected server image in Step 1, then return to Step 2 to download a model."}, 400); return
             def choose_model() -> Any:
                 manager.set_env({"LLAMA_MODEL": model, "LLAMA_ROUTER_MODE": "false", "LLAMA_ARG_HF_FILE": ""})
                 return manager.start_service(force=True)

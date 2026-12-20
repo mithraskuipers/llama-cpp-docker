@@ -494,8 +494,8 @@ class ManagerTui(App[int]):
                         yield Static("Step 1: install the server image. Step 2: choose a model. Step 3: download it and start the service.", classes="action-description")
                         with Grid(id="overview-actions"):
                             yield Button("Step 1: Install server image", id="install", variant="primary")
-                            yield Button("Step 2: Choose model", id="models", variant="primary")
-                            yield Button("Step 3: Start service", id="start", variant="primary")
+                            yield Button("Step 2: Choose model", id="models")
+                            yield Button("Step 3: Start service", id="start")
                             yield Button("Stop service", id="stop")
                             yield Button("Restart service", id="restart")
                             yield Button("Details", id="details")
@@ -548,7 +548,8 @@ class ManagerTui(App[int]):
         self._apply_layout(self.size.width)
         env = self.manager.env()
         has_model = bool(env.get("LLAMA_MODEL")) or env.get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on")
-        has_image = bool(self.manager.installed_images())
+        selected_profile, selected_mode = self.manager.selected_backend(self.manager.inspect())
+        has_image = self.manager.image_for(selected_profile, selected_mode) in self.manager.installed_images()
         first_action = "#start" if has_model else "#models"
         if not has_image:
             first_action = "#install"
@@ -710,9 +711,9 @@ class ManagerTui(App[int]):
         if container or images:
             profile, mode = self.manager.selected_backend(container)
             image_mode = "Prebuilt" if mode == "prebuilt" else "Source build"
-            backend = f"{profile.upper()} · {image_mode}"
-            running_image = ((container or {}).get("Config") or {}).get("Image", "")
             selected_image = self.manager.image_for(profile, mode)
+            backend = f"{profile.upper()} · {image_mode}" if selected_image in images else f"Not installed · {profile.upper()} {image_mode} image is missing"
+            running_image = ((container or {}).get("Config") or {}).get("Image", "")
             if container and running_image and running_image != selected_image:
                 running_profile, _ = self.manager.backend(container)
                 backend += f" · running {running_profile.upper()} until next start"
@@ -732,18 +733,26 @@ class ManagerTui(App[int]):
         self._backend_label = backend
         self._docker_label = docker
         start_button = self._dashboard_query_one("#start", Button)
+        models_button = self._dashboard_query_one("#models", Button)
         details_button = self._dashboard_query_one("#details", Button)
         install_button = self._dashboard_query_one("#install", Button)
+        install_button.label = "Step 1: Install server image" if backend.startswith("Not installed") else "Reinstall or change image"
+        models_button.variant = "default"
         start_button.variant = "default"
         details_button.variant = "default"
         install_button.variant = "default"
         if docker.startswith("Ready"):
-            if backend == "Not installed":
+            if backend.startswith("Not installed"):
                 install_button.variant = "primary"
-            elif service.lower() == "stopped" or service.lower().startswith("not started"):
-                start_button.variant = "primary"
-            elif "running" in service.lower():
-                details_button.variant = "primary"
+            else:
+                env = self.manager.env()
+                has_model = bool(env.get("LLAMA_MODEL")) or env.get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on")
+                if not has_model:
+                    models_button.variant = "primary"
+                elif service.lower() == "stopped" or service.lower().startswith("not started"):
+                    start_button.variant = "primary"
+                elif "running" in service.lower():
+                    details_button.variant = "primary"
         service_widget = self._dashboard_query_one("#service-value", Static)
         chat_url_widget = self._dashboard_query_one("#chat-url", Static)
         backend_widget = self._dashboard_query_one("#backend-value", Static)
@@ -762,7 +771,7 @@ class ManagerTui(App[int]):
         else:
             service_widget.styles.color = "#b9c2cf"
         backend_widget.update(backend)
-        backend_widget.styles.color = "#a8b2c0" if backend == "Not installed" or backend == "Not available" else "#ffffff"
+        backend_widget.styles.color = "#a8b2c0" if backend.startswith("Not installed") or backend == "Not available" else "#ffffff"
         docker_widget.update(docker)
         docker_widget.styles.color = "#3fb950" if docker.startswith("Ready") else "#d29922"
         gpu_widget.update(gpu)
@@ -784,10 +793,7 @@ class ManagerTui(App[int]):
             "context-tab-open": "context", "token-tab-open": "token",
             "deleteall-tab-open": "deleteall",
         }.get(action, action)
-        if action == "start" and self._service_label.lower() == "not installed":
-            self.notify("Install the llama.cpp image first, then return here to start the service.", title="Installation required", severity="warning", timeout=8)
-            return
-        if action == "models" and self._backend_label == "Not installed":
+        if action in ("start", "restart", "models") and self._backend_label.startswith("Not installed"):
             self.push_screen(InstallScreen(self))
             return
         needs_docker = {"start", "stop", "restart", "install", "uninstall", "models"}
@@ -847,6 +853,8 @@ class ManagerTui(App[int]):
         model = model.strip()
         if not re.fullmatch(r"[^/\s]+/[^/\s]+(?::[^/\s]+)?", model):
             self.notify("Enter a Hugging Face model as owner/repository or owner/repository:quantization.", title="Check the model name", severity="warning")
+            return
+        if not self._require_selected_image():
             return
         active = next((job for job in self.download_jobs if job["model"].lower() == model.lower() and job["state"] in ("Queued", "Preparing", "Downloading", "Pausing")), None)
         if active:
@@ -1137,9 +1145,10 @@ class ManagerTui(App[int]):
         env = self.manager.env()
         if self.manager.docker("info", quiet=True).returncode or self.manager.docker("compose", "version", quiet=True).returncode:
             return False
-        if not self.manager.installed_images():
-            return False
         container = self.manager.inspect()
+        profile, mode = self.manager.selected_backend(container)
+        if self.manager.image_for(profile, mode) not in self.manager.installed_images():
+            return False
         is_router = any(item.startswith("LLAMA_ROUTER_MODE=") and item.split("=", 1)[1].lower() in ("1", "true", "yes", "on") for item in ((container or {}).get("Config") or {}).get("Env", []))
         if container and (container.get("State") or {}).get("Running") and is_router:
             port = self.manager.container_port(container)
@@ -1153,7 +1162,6 @@ class ManagerTui(App[int]):
         # Router mode must not inherit a stale --hf-file override from a prior
         # single-model selection; it makes every download "succeed" with no bytes.
         self.manager.set_env({"LLAMA_ROUTER_MODE": "true", "LLAMA_MODELS_MAX": env.get("LLAMA_MODELS_MAX") or "1", "LLAMA_ARG_HF_FILE": ""})
-        profile, mode = self.manager.selected_backend(container)
         if not self.manager.start_compose(profile, mode, build=False, quiet=True):
             return False
         deadline = time.monotonic() + 180
@@ -1169,6 +1177,20 @@ class ManagerTui(App[int]):
                 except (urllib.error.URLError, TimeoutError, OSError):
                     pass
             time.sleep(2)
+        return False
+
+    def _require_selected_image(self) -> bool:
+        container = self.manager.inspect()
+        profile, mode = self.manager.selected_backend(container)
+        if self.manager.image_for(profile, mode) in self.manager.installed_images():
+            return True
+        self.notify(
+            "Install the selected server image in Step 1 before downloading or starting a model.",
+            title="Server image required",
+            severity="warning",
+            timeout=8,
+        )
+        self.push_screen(InstallScreen(self))
         return False
 
     def pause_model_download(self, job_id: str) -> None:
@@ -2027,22 +2049,23 @@ class InstallScreen(Screen[None]):
     def __init__(self, manager_app: ManagerTui) -> None:
         super().__init__()
         self.manager_app = manager_app
+        self.profile, self.mode = self.manager_app.manager.selected_backend(self.manager_app.manager.inspect())
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
         with Vertical(id="settings-page"):
             with Vertical(classes="settings-card"):
-                yield Static("Step 1 of 2 · Install server image", classes="settings-title")
+                yield Static("STEP 1 OF 3 - INSTALL SERVER IMAGE", classes="settings-title")
                 yield Static("Choose a backend and image type. This installs the server image only; no model is downloaded and no service starts.", classes="settings-note")
                 yield Static("COMPUTE BACKEND", classes="card-label")
-                yield Select([("CPU · works without an NVIDIA GPU", "cpu"), ("NVIDIA CUDA · checks GPU and Docker before build", "cuda")], value="cpu", id="install-profile")
+                yield Select([("CPU · works without an NVIDIA GPU", "cpu"), ("NVIDIA CUDA · checks GPU and Docker before build", "cuda")], value=self.profile, id="install-profile")
                 if self.manager_app.manager.windows:
                     yield Static("Windows setup: NVIDIA driver on Windows + Docker Desktop WSL 2 engine. Kali/OpenCode needs no CUDA install; CUDA runtime is in the Docker image.", classes="settings-note")
                 else:
                     yield Static("Linux setup: NVIDIA driver on this host + NVIDIA Container Toolkit for Docker.", classes="settings-note")
                 yield Static("CPU and CUDA images can both stay installed. The latest choice is used on the next service start; you do not need to remove the other image.", classes="settings-note")
                 yield Static("IMAGE TYPE", classes="card-label")
-                yield Select([("Official prebuilt image · fastest setup", "prebuilt"), ("Build from source · customizable", "source")], value="prebuilt", id="install-mode")
+                yield Select([("Official prebuilt image · fastest setup", "prebuilt"), ("Build from source · customizable", "source")], value=self.mode, id="install-mode")
                 with Horizontal(classes="settings-actions"):
                     yield Button("Install server image", id="install-image", variant="primary")
                     yield Button("Back", id="back")
@@ -2053,6 +2076,14 @@ class InstallScreen(Screen[None]):
             self.app.pop_screen()
             return
         if event.button.id == "install-image":
+            if not self.manager_app._docker_label.startswith("Ready"):
+                self.manager_app.notify(
+                    self.manager_app._docker_label or "Checking Docker readiness. Wait for the status check, then try again.",
+                    title="Docker is not ready",
+                    severity="warning",
+                    timeout=8,
+                )
+                return
             profile = str(self.query_one("#install-profile", Select).value)
             mode = str(self.query_one("#install-mode", Select).value)
             self.manager_app._run_flow("install", lambda: self.manager_app.manager.install(profile, mode))
@@ -2486,6 +2517,8 @@ class ModelDownloadScreen(Screen[None]):
                 choice = entered
             elif selected:
                 choice = str(selected[0])
+            if choice and (choice.startswith("local:") or self.purpose == "start") and not self.manager_app._require_selected_image():
+                return
             if choice.startswith("local:"):
                 self.manager_app.use_local_model(choice.removeprefix("local:"))
                 self.app.pop_screen()
