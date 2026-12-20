@@ -392,7 +392,16 @@ class Manager:
         self.say("Needed to install or download: access to the selected image source and Hugging Face, plus free disk space.")
         self.say("Optional: NVIDIA GPU + Docker GPU access for CUDA. CPU mode works without these.")
         if self.windows:
-            self.say("Windows: use Docker Desktop with Linux containers. CUDA additionally needs the Windows NVIDIA driver, current WSL 2 kernel, and Docker Desktop's WSL 2 backend; Kali/OpenCode needs no Linux NVIDIA driver or CUDA Toolkit.")
+            self.say("Windows setup: Docker Desktop must run Linux containers. CUDA additionally requires the Windows WSL 2 feature/kernel, the Windows NVIDIA driver, and Docker Desktop's WSL 2 engine (Settings > General > Use WSL 2 based engine > Apply & restart).")
+            self.say("You do not need to install or open a separate Ubuntu/Kali WSL Linux distribution when launching with start.bat; Docker Desktop manages the Linux container environment.", "gray")
+            wsl_engine = self.docker_desktop_wsl_engine_status()
+            if wsl_engine == "enabled":
+                self.say("Docker Desktop WSL 2 engine setting: enabled.", "green")
+            elif wsl_engine == "disabled":
+                self.say("Docker Desktop WSL 2 engine setting: disabled. CUDA GPU passthrough will not work until enabled and Docker Desktop is restarted.", "yellow")
+            else:
+                self.say("Docker Desktop WSL 2 engine setting: not confirmed from its local settings file; verify it in Settings > General.", "yellow")
+            self.say("Kali/OpenCode needs no Linux NVIDIA driver or CUDA Toolkit; the CUDA runtime is inside the Docker image.", "gray")
         issues: list[str] = []
         if sys.version_info < (3, 10):
             issues.append(f"Python 3.10 or later is required; this launcher is using {sys.version.split()[0]}.")
@@ -402,6 +411,8 @@ class Manager:
         if not docker_issues:
             self.say("Docker check: Linux Engine and Compose v2 are available.", "green")
             profile, mode = self.selected_backend(self.inspect())
+            if self.windows and profile == "cuda" and self.docker_desktop_wsl_engine_status() == "disabled":
+                issues.append("CUDA is selected, but Docker Desktop's WSL 2 engine setting is disabled. Enable Settings > General > Use WSL 2 based engine, select Apply & restart, or select CPU mode.")
             config = self.docker(*self.compose(profile, mode)[1:], "config", "--quiet", quiet=True, timeout=30)
             if config.returncode:
                 detail = " ".join((config.stdout or "").split())
@@ -481,11 +492,51 @@ class Manager:
         selected = diagnostic[-max_lines:] if diagnostic else lines[-max_lines:]
         return "\n".join(selected)[-max_chars:]
 
+    def docker_desktop_wsl_engine_status(self) -> str:
+        """Read Docker Desktop's saved WSL-engine setting when its config exposes it."""
+        if not self.windows:
+            return "not applicable"
+        appdata = os.environ.get("APPDATA", "")
+        if not appdata:
+            return "not reported"
+        docker_settings = Path(appdata) / "Docker"
+        for path in (docker_settings / "settings-store.json", docker_settings / "settings.json"):
+            try:
+                settings = json.loads(path.read_text(encoding="utf-8-sig"))
+            except (OSError, json.JSONDecodeError):
+                continue
+
+            def find_setting(value: Any) -> bool | None:
+                if isinstance(value, dict):
+                    for key, item in value.items():
+                        if key == "wslEngineEnabled":
+                            if isinstance(item, dict):
+                                item = item.get("value")
+                            if isinstance(item, bool):
+                                return item
+                            if isinstance(item, str) and item.lower() in ("true", "false"):
+                                return item.lower() == "true"
+                        found = find_setting(item)
+                        if found is not None:
+                            return found
+                elif isinstance(value, list):
+                    for item in value:
+                        found = find_setting(item)
+                        if found is not None:
+                            return found
+                return None
+
+            enabled = find_setting(settings)
+            if enabled is not None:
+                return "enabled" if enabled else "disabled"
+        return "not reported"
+
     def _windows_gpu_context(self) -> dict[str, str]:
         """Collect read-only WSL and Docker facts to explain a Windows GPU handoff failure."""
-        context = {"windows_build": "", "wsl_status": "", "docker_os": "", "docker_server_version": "", "compose_version": ""}
+        context = {"windows_build": "", "wsl_status": "", "docker_os": "", "docker_server_version": "", "compose_version": "", "docker_wsl_engine": ""}
         if not self.windows:
             return context
+        context["docker_wsl_engine"] = self.docker_desktop_wsl_engine_status()
         try:
             version = sys.getwindowsversion()
             context["windows_build"] = f"{version.major}.{version.minor} (build {version.build})"
@@ -516,6 +567,10 @@ class Manager:
             category = "windows_containers"
             summary = "Docker is using Windows containers; this project needs the Linux engine."
             steps = ["In Docker Desktop, switch to Linux containers, then rerun the GPU check."]
+        elif context.get("docker_wsl_engine") == "disabled":
+            category = "docker_wsl2_engine_disabled"
+            summary = "Docker Desktop's WSL 2 engine is disabled; Windows CUDA GPU passthrough requires it."
+            steps = ["In Docker Desktop, open Settings > General, enable Use WSL 2 based engine, then select Apply & restart.", "A separate Ubuntu/Kali WSL distribution is not required when you launch this project from Windows.", "After Docker Desktop restarts, run `wsl --update` and `wsl --shutdown` in PowerShell if the GPU test still fails."]
         elif any(token in lowered for token in ("no adapters were found", "no adapters found", "gpu access blocked by the operating system")):
             category = "wsl_gpu_adapter_unavailable"
             summary = "WSL could not expose the NVIDIA GPU to the Docker Linux engine."
@@ -546,6 +601,7 @@ class Manager:
             "docker_os": docker_os,
             "docker_server_version": context.get("docker_server_version", ""),
             "compose_version": context.get("compose_version", ""),
+            "docker_wsl_engine": context.get("docker_wsl_engine", ""),
             "wsl_status": context.get("wsl_status", ""),
             "docker_output": docker_output or "Docker returned no diagnostic output.",
             "next_steps": steps,
@@ -646,6 +702,8 @@ class Manager:
                 self.say(f"Docker Engine version: {diagnostic['docker_server_version']}", "gray")
             if diagnostic.get("compose_version"):
                 self.say(f"Docker Compose version: {diagnostic['compose_version']}", "gray")
+            if diagnostic.get("docker_wsl_engine"):
+                self.say(f"Docker Desktop WSL 2 engine setting: {diagnostic['docker_wsl_engine']}", "gray")
             if diagnostic.get("driver"):
                 self.say(f"Windows NVIDIA driver: {diagnostic['driver']}", "gray")
             if diagnostic.get("wsl_status"):
@@ -656,7 +714,8 @@ class Manager:
             for step in diagnostic.get("next_steps", []):
                 self.say(f"Next: {step}", "yellow")
             self.say("Install/update the NVIDIA display driver on Windows: https://www.nvidia.com/drivers/", "yellow")
-            self.say("In PowerShell: `wsl --update`, then `wsl --shutdown`; fully quit and restart Docker Desktop. Reboot Windows if the driver was just installed.", "yellow")
+            self.say("Docker Desktop: Settings > General > enable Use WSL 2 based engine, then Apply & restart. In PowerShell, run `wsl --update` then `wsl --shutdown` if needed. Reboot Windows if the driver was just installed.", "yellow")
+            self.say("You do not need a separate Ubuntu/Kali WSL distribution to launch this project from Windows.", "gray")
             self.say("Verify with the exact command: `docker run --rm --pull=missing --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi -L`.", "cyan")
             self.say("Do not install a Linux NVIDIA driver or CUDA Toolkit in Kali for this setup. Docker runs the CUDA image; OpenCode in WSL only connects to the server.", "gray")
         else:

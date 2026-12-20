@@ -2073,6 +2073,7 @@ class InstallScreen(Screen[None]):
                 f"Windows build: {diagnostic.get('windows_build', 'unknown')}",
                 f"Docker engine OS: {diagnostic.get('docker_os', 'unknown')}",
                 f"Docker Engine / Compose: {diagnostic.get('docker_server_version', 'unknown')} / {diagnostic.get('compose_version', 'unknown')}",
+                f"Docker Desktop WSL 2 engine setting: {diagnostic.get('docker_wsl_engine', 'not reported')}",
                 f"Windows NVIDIA driver: {diagnostic.get('driver', 'unknown')}",
                 f"WSL: {diagnostic.get('wsl_status', 'not checked')}",
                 f"Docker output: {diagnostic.get('docker_output', self.manager_app.manager.gpu_error)}",
@@ -2097,7 +2098,7 @@ class InstallScreen(Screen[None]):
                 yield Select([("CPU · works without an NVIDIA GPU", "cpu"), ("NVIDIA CUDA · checks GPU and Docker before build", "cuda")], value=self.profile, id="install-profile")
                 yield Static(self._readiness_text(), id="install-cuda-readiness", classes="settings-note")
                 if self.manager_app.manager.windows:
-                    yield Static("Windows CUDA needs an NVIDIA Windows driver, current WSL 2 kernel, Docker Desktop WSL 2 backend, and Linux containers. Kali/OpenCode needs no Linux NVIDIA driver or CUDA Toolkit; CUDA runtime is in the Docker image.", classes="settings-note")
+                    yield Static("Windows CUDA needs Linux containers, the Windows NVIDIA driver, the WSL 2 feature/kernel, and Docker Desktop Settings > General > Use WSL 2 based engine > Apply & restart. You do not need a separate Ubuntu/Kali WSL distribution to launch from Windows. Kali/OpenCode needs no Linux NVIDIA driver or CUDA Toolkit.", classes="settings-note")
                 else:
                     yield Static("Linux setup: NVIDIA driver on this host + NVIDIA Container Toolkit for Docker.", classes="settings-note")
                 yield Static("CPU and CUDA images can both stay installed. The latest choice is used on the next service start; you do not need to remove the other image.", classes="settings-note")
