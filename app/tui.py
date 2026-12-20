@@ -491,7 +491,7 @@ class ManagerTui(App[int]):
                             yield Static("Checking NVIDIA hardware...", id="gpu-value", classes="card-value")
                     with Vertical(classes="action-group"):
                         yield Static("GETTING STARTED", classes="section-title")
-                        yield Static("Step 1: install the server image. Step 2: choose a model. Step 3: download it and start the service.", classes="action-description")
+                        yield Static("Step 1: install the server image. Step 2: choose a model. Step 3: download it if needed and start the service; it is ready after the model loads.", classes="action-description")
                         with Grid(id="overview-actions"):
                             yield Button("Step 1: Install server image", id="install", variant="primary")
                             yield Button("Step 2: Choose model", id="models")
@@ -698,7 +698,11 @@ class ManagerTui(App[int]):
         container = self.manager.inspect()
         state = (container or {}).get("State", {})
         if not container:
-            service = "Not installed" if not self.manager.installed_images() else "Stopped"
+            profile, mode = self.manager.selected_backend()
+            image_ready = self.manager.image_for(profile, mode) in self.manager.installed_images()
+            env = self.manager.env()
+            has_model = bool(env.get("LLAMA_MODEL")) or env.get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on")
+            service = "Image not installed" if not image_ready else "Image installed · choose model" if not has_model else "Image installed · service not started"
         else:
             service, _ = self.manager.container_status(state)
             service = service.replace("RUNNING and healthy", "Running and ready")
@@ -753,7 +757,7 @@ class ManagerTui(App[int]):
                 has_model = bool(env.get("LLAMA_MODEL")) or env.get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on")
                 if not has_model:
                     models_button.variant = "primary"
-                elif service.lower() == "stopped" or service.lower().startswith("not started"):
+                elif service.lower() == "stopped" or service.lower().startswith("not started") or service.lower().startswith("image installed · service not started"):
                     start_button.variant = "primary"
                 elif "running" in service.lower():
                     details_button.variant = "primary"
@@ -771,6 +775,8 @@ class ManagerTui(App[int]):
         elif "ready" in service_lower or "running" in service_lower:
             service_widget.styles.color = "#3fb950"
         elif "starting" in service_lower:
+            service_widget.styles.color = "#d29922"
+        elif "choose model" in service_lower or "not started" in service_lower:
             service_widget.styles.color = "#d29922"
         else:
             service_widget.styles.color = "#b9c2cf"

@@ -161,10 +161,10 @@ function status(s) {
     : imageMismatch
       ? 'The selected image is ready, but the running service uses ' + s.running_image + '. Start or restart to switch.'
       : needsModel
-        ? 'Choose or download a model in Step 2 before starting.'
+        ? 'Choose a model in Step 2. Download & start fetches it if needed, then starts the service; it is ready after the model loads.'
         : s.router_mode && !s.model
           ? 'Router mode is enabled. Start now, then load a model afterward.'
-          : 'Model selected. Start or restart the service when ready.';
+          : 'Model selected. Start or restart; an uncached model downloads while the service starts.';
   $('[data-action="start"]').textContent = needsImage ? 'Install image first' : needsModel ? 'Choose model first' : 'Start service';
 
   const links = [];
@@ -328,22 +328,39 @@ class Dashboard:
         state = (container or {}).get("State", {})
         status, _ = self.manager.container_status(state) if container else ("NOT INSTALLED", "gray")
         health = str((state.get("Health") or {}).get("Status", "not available")).lower()
-        if not container:
-            service_state = "NOT INSTALLED"
-        elif health == "unhealthy" or status == "FAILED":
-            service_state = "FAILED"
-        elif health == "starting":
-            service_state = "STARTING"
-        elif state.get("Running"):
-            service_state = "RUNNING"
-        else:
-            service_state = status
         port = self.manager.container_port(container) if container else ""
         profile, mode = self.manager.selected_backend(container)
         images = self.manager.installed_images()
         env = self.manager.env()
         selected_image = self.manager.image_for(profile, mode)
         image_installed = selected_image in images
+        model = env.get("LLAMA_MODEL", "")
+        router_mode = env.get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on")
+        if not container:
+            if not image_installed:
+                service_state = "IMAGE NOT INSTALLED"
+                service_detail = "Install the server image in Step 1 to begin."
+            elif not model and not router_mode:
+                service_state = "IMAGE INSTALLED"
+                service_detail = "Next choose a model in Step 2. Download & start downloads it, then starts the service."
+            elif router_mode and not model:
+                service_state = "READY TO START"
+                service_detail = "Router mode can start without a default model; load a model after the service starts."
+            else:
+                service_state = "READY TO START"
+                service_detail = "Start the service. The selected model downloads during startup if it is not cached yet."
+        elif health == "unhealthy" or status == "FAILED":
+            service_state = "FAILED"
+            service_detail = f"{status} - review the container output and retry."
+        elif health == "starting":
+            service_state = "STARTING"
+            service_detail = "The model is loading; the service will be ready when startup completes."
+        elif state.get("Running"):
+            service_state = "RUNNING"
+            service_detail = f"{status} - host port {port}." if port else f"{status} - no host port is published."
+        else:
+            service_state = status
+            service_detail = f"{status} - choose Start service to run the installed container."
         gpu, gpu_status = self.manager.nvidia(check_docker=True)
         docker_issues = self.manager.docker_requirement_issues()
         cuda_ready = bool(gpu and gpu_status == "available")
@@ -357,15 +374,15 @@ class Dashboard:
             cuda_detail = f"UNAVAILABLE — {self.manager.gpu_error or 'No NVIDIA GPU/driver detected; CPU mode remains available.'}"
         return {
             "service_state": service_state,
-            "service_detail": f"{status} · port {port}" if port else "Start the service from this dashboard.",
+            "service_detail": service_detail,
             "backend": f"{profile.upper()} · {mode}",
             "image": selected_image if image_installed else f"Missing: {selected_image}",
             "running_image": ((container or {}).get("Config") or {}).get("Image", ""),
             "backend_profile": profile,
             "image_mode": mode,
             "image_installed": image_installed,
-            "model": env.get("LLAMA_MODEL", ""),
-            "router_mode": env.get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on"),
+            "model": model,
+            "router_mode": router_mode,
             "context": env.get("LLAMA_CTX", "8192"),
             "port": port or env.get("LLAMA_PORT", ""),
             "docker": "Ready · Linux engine + Compose v2" if not docker_issues else docker_issues[0],

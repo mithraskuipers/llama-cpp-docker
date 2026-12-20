@@ -1840,7 +1840,7 @@ class Manager:
                     self.say("Choose 1 to start the service.", "gray")
                 self.say(f"Image: {container.get('Config', {}).get('Image', 'unknown')}", "gray")
             elif self.installed_images():
-                self.say("Service: NOT RUNNING. Choose 1 to start it from the installed image.", "gray")
+                self.say("Image installed; service not started. Choose 1 to select a model if needed and start the service. An uncached model downloads before the service is ready.", "gray")
             else:
                 self.say("Service: NOT INSTALLED. Choose 5 to install llama.cpp.", "gray")
             env = self.env()
