@@ -33,7 +33,8 @@ IMAGE_TAGS = {
     "cuda-prebuilt": "local/llama-cpp:cuda-prebuilt",
 }
 SUGGESTIONS = [
-    ("DeepSeek R1 Distill Qwen 1.5B Abliterated, basic chat, Q4_K_M", "mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF:Q4_K_M", 1_200_000_000),
+    ("Qwen2.5 Coder 7B Instruct, recommended for OpenCode, Q4_K_M", "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", 4_680_000_000),
+    ("DeepSeek R1 Distill Qwen 1.5B Abliterated, basic chat only, Q4_K_M", "mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF:Q4_K_M", 1_200_000_000),
     ("Huihui Qwen3 VL 8B Abliterated, image + text, Q4_K_M", "noctrex/Huihui-Qwen3-VL-8B-Instruct-abliterated-GGUF:Q4_K_M", 5_800_000_000),
 ]
 
@@ -1094,28 +1095,34 @@ class Manager:
         self.say("Downloaded models: ./models/downloaded | Your own GGUF files: ./models/manual")
         if router:
             self.say("Router mode stays enabled. The selected model will download into its cache and become available automatically.", "cyan")
-        self.say("OpenCode tip: the 1.5B DeepSeek is very small and unreliable for coding-agent instructions and tool calls. Use the 8B Qwen3 suggestion for OpenCode.", "yellow")
+        self.say("For OpenCode, choose the Qwen2.5 Coder 7B recommendation when your memory can hold its ~4.7 GB model file. The 1.5B option is basic chat only and often cannot follow coding-agent or tool instructions.", "yellow")
         for index, (label, model, size) in enumerate(SUGGESTIONS, 1):
             cache = "cached locally" if self.model_cached(model) else f"download required, about {self.format_size(size)}"
             self.say(f"  {index}. {label} [{cache}]\n     {model}")
-        options: list[tuple[str, str]] = [("1", "Use suggested DeepSeek text model"), ("2", "Use suggested Qwen vision model")]
+        options: list[tuple[str, str]] = [
+            ("1", "Use suggested Qwen coding model (best fit for OpenCode)"),
+            ("2", "Use suggested DeepSeek basic-chat model"),
+            ("3", "Use suggested Qwen vision model"),
+        ]
+        suggested_models = {str(index): model for index, (_label, model, _size) in enumerate(SUGGESTIONS, 1)}
         if configured:
             cache = "cached locally" if self.model_cached(configured) else "selecting it downloads model files"
             self.say(f"Configured model: {configured} [{cache}]")
-            options.append((str(len(options) + 1), "Use currently configured model"))
+            configured_choice = str(len(options) + 1)
+            options.append((configured_choice, "Use currently configured model"))
+        else:
+            configured_choice = ""
         custom = str(len(options) + 1); options.append((custom, "Enter a different Hugging Face model"))
         local_choice = str(len(options) + 1); options.append((local_choice, f"Use a local GGUF file [{len(local)} found]"))
         defer = str(len(options) + 1); options.append((defer, "Defer setup and exit without starting"))
         for number, label in options:
             self.say(f"  {number}. {label}")
-        default = "3" if configured and self.model_cached(configured) else ("1" if self.model_cached(SUGGESTIONS[0][1]) else defer)
+        default = configured_choice if configured and self.model_cached(configured) else "1"
         choice = self.ask(f"Choose [1-{defer}] (default {default}): ", default)
         hf_file = ""
-        if choice == "1":
-            model = SUGGESTIONS[0][1]
-        elif choice == "2":
-            model = SUGGESTIONS[1][1]
-        elif configured and choice == "3":
+        if choice in suggested_models:
+            model = suggested_models[choice]
+        elif configured and choice == configured_choice:
             model = configured
         elif choice == custom:
             model = self.ask("Hugging Face model (user/model or user/model:quantization): ")
@@ -1151,7 +1158,7 @@ class Manager:
             return None
         if router:
             self.set_env({"LLAMA_ROUTER_MODE": "true", "LLAMA_ARG_HF_FILE": ""})
-        elif configured and choice == "3":
+        elif configured and choice == configured_choice:
             hf_file = env.get("LLAMA_ARG_HF_FILE", "")
         self.set_env({"LLAMA_MODEL": model, "LLAMA_ARG_HF_FILE": hf_file})
         self.say(f"Selected model: {model}", "green")

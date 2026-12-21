@@ -20,20 +20,22 @@ if [[ -z "$model" && "${router_mode,,}" != true && -t 0 ]]; then
   if [[ "$choice" =~ ^[0-9]+$ ]] && ((choice >= 1 && choice <= ${#files[@]})); then
     model="${files[$((choice-1))]}"
   elif [[ "$choice" == d || "$choice" == D ]]; then
-    echo '  1) mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF:Q4_K_M (small, basic chat; weak for OpenCode, about 1.2 GB)'
-    echo '  2) ggml-org/gemma-3-1b-it-GGUF (small)'
-    echo '  3) ggml-org/gemma-3-4b-it-GGUF'
-    echo '  4) bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M'
-    echo '  5) ggml-org/gemma-3-12b-it-GGUF (large)'
-    echo '  6) Enter repository (user/repo or user/repo:quant)'
+    echo '  1) Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M (recommended for OpenCode, about 4.7 GB)'
+    echo '  2) mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF:Q4_K_M (basic chat only; weak for OpenCode, about 1.2 GB)'
+    echo '  3) ggml-org/gemma-3-1b-it-GGUF (small)'
+    echo '  4) ggml-org/gemma-3-4b-it-GGUF'
+    echo '  5) bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M'
+    echo '  6) ggml-org/gemma-3-12b-it-GGUF (large)'
+    echo '  7) Enter repository (user/repo or user/repo:quant)'
     read -r -p 'Model [1]: ' choice || choice=1
     case "${choice:-1}" in
-      1) model=mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF:Q4_K_M ;;
-      2) model=ggml-org/gemma-3-1b-it-GGUF ;;
-      3) model=ggml-org/gemma-3-4b-it-GGUF ;;
-      4) model=bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M ;;
-      5) model=ggml-org/gemma-3-12b-it-GGUF ;;
-      6) read -r -p 'Hugging Face repo: ' model ;;
+      1) model=Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M ;;
+      2) model=mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF:Q4_K_M ;;
+      3) model=ggml-org/gemma-3-1b-it-GGUF ;;
+      4) model=ggml-org/gemma-3-4b-it-GGUF ;;
+      5) model=bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M ;;
+      6) model=ggml-org/gemma-3-12b-it-GGUF ;;
+      7) read -r -p 'Hugging Face repo: ' model ;;
       *) echo 'Invalid model choice.' >&2; exit 2 ;;
     esac
   else echo 'Invalid selection.' >&2; exit 2; fi

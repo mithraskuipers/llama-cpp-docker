@@ -240,28 +240,48 @@ def patch_server(path: Path, server_name: str) -> bool:
                 insertion = f'{newline}{member_indent}"protocol": "legacy",{newline}{member_indent}'
             updated = raw[:open_end] + insertion + raw[open_end:]
     json.loads(strip_jsonc_comments(updated))
-    mode = stat.S_IMODE(path.stat().st_mode)
-    prefix = "\ufeff" if had_bom else ""
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="", dir=path.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        stream.write(prefix + updated)
-    os.chmod(temporary, mode)
-    os.replace(temporary, path)
+    write_config(path, updated, had_bom=had_bom)
     return True
 
 
-def write_config(path: Path, source: str) -> None:
-    """Atomically write a validated JSONC config while preserving its mode/BOM."""
-    json.loads(strip_jsonc_comments(source))
-    had_bom = path.exists() and path.read_bytes().startswith(b"\xef\xbb\xbf")
-    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
-    prefix = "\ufeff" if had_bom else ""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="", dir=path.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        stream.write(prefix + source)
-    os.chmod(temporary, mode)
-    os.replace(temporary, path)
+def write_config(path: Path, source: str, *, had_bom: bool | None = None) -> None:
+    """Atomically write validated JSONC, preserving its BOM and POSIX mode."""
+    temporary: Path | None = None
+    stage = "validating the config"
+    try:
+        json.loads(strip_jsonc_comments(source))
+        stage = "inspecting the existing config"
+        exists = path.exists()
+        if had_bom is None:
+            had_bom = exists and path.read_bytes().startswith(b"\xef\xbb\xbf")
+        mode = stat.S_IMODE(path.stat().st_mode) if exists else 0o600
+        if os.name == "nt" and exists and mode & stat.S_IREAD and not mode & stat.S_IWRITE:
+            raise PermissionError(f"OpenCode config is marked read-only: {path}")
+        prefix = "\ufeff" if had_bom else ""
+        stage = "creating the temporary config"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="", dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(prefix + source)
+            stream.flush()
+        # Windows only maps chmod to the read-only attribute. The temporary
+        # file inherits the profile directory's ACL, so applying POSIX mode
+        # bits there is both unnecessary and can fail with EINVAL on Windows.
+        if os.name != "nt":
+            stage = "preserving file permissions"
+            os.chmod(temporary, mode)
+        stage = "replacing the OpenCode config"
+        os.replace(temporary, path)
+        temporary = None
+    except OSError as error:
+        detail = error.strerror or str(error)
+        raise OSError(error.errno, f"{detail} while {stage} at {path}") from error
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def insert_member(source: str, parent_path: tuple[str, ...], key: str, value: object) -> str:

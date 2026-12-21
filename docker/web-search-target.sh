@@ -11,10 +11,18 @@ target_script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 
 # Prefer a native WSL OpenCode binary. A Windows shim under /mnt/... would read
 # and write the Windows config, while this script manages the WSL profile.
-if [[ -x "$HOME/.opencode/bin/opencode" ]]; then
-  PATH="$HOME/.opencode/bin:$PATH"
-  export PATH
-fi
+for dir in \
+  "$HOME/.opencode/bin" "$HOME/.local/bin" "$HOME/bin" "$HOME/.bun/bin" \
+  "$HOME/.npm-global/bin" "$HOME/.volta/bin" "$HOME/.asdf/shims" "$HOME/.cargo/bin" "$HOME/go/bin" \
+  "$HOME/.nix-profile/bin" "/nix/var/nix/profiles/default/bin" \
+  "$HOME/.local/share/pnpm" "$HOME/.local/share/mise/shims" \
+  "$HOME/.config/yarn/global/node_modules/.bin" "$HOME/.nvm/versions/node/"*/bin \
+  "$HOME/.local/share/fnm/node-versions/"*/installation/bin \
+  "$HOME/.fnm/node-versions/"*/installation/bin \
+  "$HOME/.local/share/mise/installs/node/"*/bin; do
+  [[ -d "$dir" ]] && PATH="$dir:$PATH"
+done
+export PATH
 
 opencode_bin="$(command -v opencode 2>/dev/null || true)"
 if [[ -n "$opencode_bin" ]]; then

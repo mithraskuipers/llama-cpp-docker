@@ -43,10 +43,14 @@ function Invoke-Wsl([string]$Command, [string]$Distro) {
     $wrapper = "printf %s $encoded | base64 -d | sh"
     $previous = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
-        $bashCheck = @(& $script:wslCommand.Source --distribution $Distro --exec sh -c 'command -v bash 2>/dev/null || true' 2>$null)
-        if ($bashCheck.Count -gt 0 -and [string]$bashCheck[0]) { $output = @(& $script:wslCommand.Source --distribution $Distro --exec bash -lc $wrapper 2>&1) }
-        else { $output = @(& $script:wslCommand.Source --distribution $Distro --exec sh -c $wrapper 2>&1) }
+        $arguments = @('--distribution', $Distro, '--exec', 'bash', '-lc', $wrapper)
+        $output = @(& $script:wslCommand.Source @arguments 2>&1)
         $exitCode = $LASTEXITCODE
+        if ($exitCode -ne 0 -and ($output -join "`n") -match '(?i)execvpe\(bash\).*failed|bash:.*(not found|no such file)') {
+            $arguments = @('--distribution', $Distro, '--exec', 'sh', '-c', $wrapper)
+            $output = @(& $script:wslCommand.Source @arguments 2>&1)
+            $exitCode = $LASTEXITCODE
+        }
     } catch { $output = @($_.Exception.Message); $exitCode = 1 }
     finally { $ErrorActionPreference = $previous }
     return [pscustomobject]@{ Output = ($output -join [Environment]::NewLine); ExitCode = $exitCode }
@@ -253,6 +257,22 @@ function Wait-SearxngReady {
     docker logs --tail 60 llama-cpp-searxng
     return $false
 }
+function Get-WslOpenCodeBootstrap {
+    return 'for dir in "$HOME/.opencode/bin" "$HOME/.local/bin" "$HOME/bin" "$HOME/.bun/bin" "$HOME/.npm-global/bin" "$HOME/.volta/bin" "$HOME/.asdf/shims" "$HOME/.cargo/bin" "$HOME/go/bin" "$HOME/.nix-profile/bin" "/nix/var/nix/profiles/default/bin" "$HOME/.local/share/pnpm" "$HOME/.local/share/mise/shims" "$HOME/.config/yarn/global/node_modules/.bin" "$HOME/.nvm/versions/node/"*/bin "$HOME/.local/share/fnm/node-versions/"*/installation/bin "$HOME/.fnm/node-versions/"*/installation/bin "$HOME/.local/share/mise/installs/node/"*/bin; do [ -d "$dir" ] && PATH="$dir:$PATH"; done; export PATH;'
+}
+function Get-WslOpenCodeProbeCommand {
+    $bootstrap = Get-WslOpenCodeBootstrap
+    return $bootstrap + ' opencode_bin="$(command -v opencode 2>/dev/null || true)"; if [ -z "$opencode_bin" ]; then for candidate in "$HOME/.opencode/bin/opencode" "$HOME/.local/bin/opencode" "$HOME/.bun/bin/opencode"; do if [ -x "$candidate" ]; then opencode_bin="$candidate"; break; fi; done; fi; [ -n "$opencode_bin" ] || exit 1; resolved="$(readlink -f "$opencode_bin" 2>/dev/null || printf "%s" "$opencode_bin")"; case "$resolved" in /mnt/*|*.exe) exit 1 ;; esac; printf "%s\n" "$opencode_bin"'
+}
+function Get-WslOpenCodeConfigCommand {
+    $bootstrap = Get-WslOpenCodeBootstrap
+    return $bootstrap + ' config_root="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"; cli_config="$(opencode debug paths config 2>/dev/null | tail -n 1 | tr -d "\r" || true)"; if [ -z "$cli_config" ]; then cli_config="$(opencode path config 2>/dev/null | tail -n 1 | tr -d "\r" || true)"; fi; case "$cli_config" in /*) if [ -d "$cli_config" ]; then config_root="$cli_config"; elif [ -f "$cli_config" ]; then config_root="$(dirname -- "$cli_config")"; fi ;; esac; printf "%s\n" "$config_root"'
+}
+function Get-WslProfileProbeCommand {
+    $probe = Get-WslOpenCodeProbeCommand
+    $config = Get-WslOpenCodeConfigCommand
+    return 'opencode_bin="$(' + $probe + ' 2>/dev/null || true)"; opencode_available=false; version=""; if [ -n "$opencode_bin" ]; then opencode_available=true; version="$(opencode --version 2>/dev/null | head -n 1 || true)"; fi; config_root="$(' + $config + ')"; config_available=false; [ -d "$config_root" ] && config_available=true; docker_available=false; command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker_available=true; python_available=false; command -v python3 >/dev/null 2>&1 && python_available=true; search_configured=false; [ -f "$config_root/.llama-cpp-docker-websearch.state" ] && search_configured=true; printf "opencode=%s\nversion=%s\nconfig=%s\ndocker=%s\npython=%s\nconfigured=%s\n" "$opencode_available" "$version" "$config_available" "$docker_available" "$python_available" "$search_configured"'
+}
 function Restart-Searxng {
     Invoke-NativeStream 'docker' @('compose','--project-name','llama-cpp-websearch','--env-file','.env','-f','docker/docker-compose.searxng.yml','restart','searxng')
     if ($script:nativeStreamExitCode -ne 0) { throw 'Docker could not restart SearXNG.' }
@@ -278,14 +298,12 @@ function Get-ProfileTargets {
         foreach ($raw in $list) {
             $distro = ([string]$raw -replace "`0",'').Trim().TrimStart('*').Trim(); if (-not $distro) { continue }
             if ($distro -match '^(?i:docker-desktop(?:-data)?)$') { continue }
-            $probe = Invoke-Wsl 'command -v opencode >/dev/null 2>&1 || test -x "$HOME/.opencode/bin/opencode"' $distro
-            $configProbe = Invoke-Wsl 'test -d "${XDG_CONFIG_HOME:-$HOME/.config}/opencode"' $distro
-            $dockerProbe = Invoke-Wsl 'docker info >/dev/null 2>&1' $distro
-            $pythonProbe = Invoke-Wsl 'command -v python3 >/dev/null 2>&1' $distro
-            $pluginProbe = Invoke-Wsl 'cfg="$(opencode debug paths config 2>/dev/null | tail -n 1 | tr -d "\r")"; case "$cfg" in /*) [ -d "$cfg" ] || cfg="$(dirname -- "$cfg")" ;; *) cfg="${XDG_CONFIG_HOME:-$HOME/.config}/opencode" ;; esac; test -f "$cfg/.llama-cpp-docker-websearch.state"' $distro
-            $available = ($probe.ExitCode -eq 0)
-            $hasConfig = ($configProbe.ExitCode -eq 0)
-            $targets += [pscustomobject]@{ Label="WSL: $distro"; Distro=$distro; OpenCode=if($available){'CLI available'}elseif($hasConfig){'Config found'}else{'Not detected'}; Docker=if($dockerProbe.ExitCode -eq 0){'Available'}else{'Unavailable'}; Python=if($pythonProbe.ExitCode -eq 0){'Available'}else{'Unavailable'}; Configured=($pluginProbe.ExitCode -eq 0); Command=$null; Available=$available }
+            $probe = Invoke-Wsl (Get-WslProfileProbeCommand) $distro
+            $values = @{}
+            foreach ($line in ($probe.Output -split "`r?`n")) { if ($line -match '^([a-z]+)=(.*)$') { $values[$matches[1]] = $matches[2] } }
+            $available = $values.opencode -eq 'true'
+            $hasConfig = $values.config -eq 'true'
+            $targets += [pscustomobject]@{ Label="WSL: $distro"; Distro=$distro; OpenCode=if($available){'CLI available'}elseif($hasConfig){'Config found'}else{'Not detected'}; Docker=if($values.docker -eq 'true'){'Available'}else{'Unavailable'}; Python=if($values.python -eq 'true'){'Available'}else{'Unavailable'}; Configured=($values.configured -eq 'true'); Command=$null; Available=$available }
         }
     }
     return $targets

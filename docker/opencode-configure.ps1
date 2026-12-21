@@ -120,7 +120,9 @@ function Undo-WindowsPlugin([string]$Directory) {
 
 function Undo-WslPlugin([string]$Directory, [string]$Distro) {
     $sourceHash = Get-FileHashHex (Join-Path $root 'docker/opencode-plugin/index.ts')
-    $command = 'set -eu; config="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins"; target="$config"; plugin="$target/llama-cpp-discovery.ts"; settings="$target/llama-cpp-discovery.settings.json"; manifest="$target/llama-cpp-docker.manifest"; if [ -f "$manifest" ]; then grep -qx "APP_ID=llama-cpp-docker" "$manifest" || exit 4; expected_plugin=$(sed -n "s/^PLUGIN_SHA256=//p" "$manifest"); expected_settings=$(sed -n "s/^SETTINGS_SHA256=//p" "$manifest"); if [ -f "$plugin" ]; then [ "$(sha256sum "$plugin" | cut -d" " -f1)" = "$expected_plugin" ] || exit 5; rm "$plugin"; fi; if [ -f "$settings" ]; then [ "$(sha256sum "$settings" | cut -d" " -f1)" = "$expected_settings" ] || exit 5; rm "$settings"; fi; rm "$manifest"; echo removed; elif [ -f "$plugin" ] && [ "$(sha256sum "$plugin" | cut -d" " -f1)" = "' + $sourceHash + '" ]; then rm "$plugin"; if [ -f "$settings" ] && grep -q "\\\"baseURL\\\"" "$settings" && grep -q "\\\"context\\\"" "$settings" && grep -q "\\\"routerMode\\\"" "$settings" && ! grep -q "\\\"managedBy\\\"" "$settings"; then rm "$settings"; fi; echo legacy; else echo absent; fi'
+    $bootstrap = Get-WslOpenCodeBootstrap
+    $configRootCommand = Get-WslOpenCodeConfigCommand
+    $command = 'set -eu; ' + $bootstrap + ' config_root="$(' + $configRootCommand + ')"; target="$config_root/plugins"; plugin="$target/llama-cpp-discovery.ts"; settings="$target/llama-cpp-discovery.settings.json"; manifest="$target/llama-cpp-docker.manifest"; if [ -f "$manifest" ]; then grep -qx "APP_ID=llama-cpp-docker" "$manifest" || exit 4; expected_plugin=$(sed -n "s/^PLUGIN_SHA256=//p" "$manifest"); expected_settings=$(sed -n "s/^SETTINGS_SHA256=//p" "$manifest"); if [ -f "$plugin" ]; then [ "$(sha256sum "$plugin" | cut -d" " -f1)" = "$expected_plugin" ] || exit 5; rm "$plugin"; fi; if [ -f "$settings" ]; then [ "$(sha256sum "$settings" | cut -d" " -f1)" = "$expected_settings" ] || exit 5; rm "$settings"; fi; rm "$manifest"; echo removed; elif [ -f "$plugin" ] && [ "$(sha256sum "$plugin" | cut -d" " -f1)" = "' + $sourceHash + '" ]; then rm "$plugin"; if [ -f "$settings" ] && grep -q "\\\"baseURL\\\"" "$settings" && grep -q "\\\"context\\\"" "$settings" && grep -q "\\\"routerMode\\\"" "$settings" && ! grep -q "\\\"managedBy\\\"" "$settings"; then rm "$settings"; fi; echo legacy; else echo absent; fi'
     $result = Invoke-Wsl $command $Distro
     if ($result.ExitCode -ne 0) { Write-Host 'WSL plugin files were customized or failed ownership checks, so they were kept.' -ForegroundColor Yellow; return $false }
     if ($result.Output -match '^(removed|legacy)') { Write-Host "Removed the llama.cpp model discovery plugin from WSL: $Distro" -ForegroundColor Green; return $true }
@@ -165,14 +167,47 @@ function Invoke-Wsl([string]$Command, [string]$Distro = '') {
     $previousPreference = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        if ($Distro) { $output = @(& $script:wslCommand.Source --distribution $Distro --exec sh -c $wrapper 2>&1) }
-        else { $output = @(& $script:wslCommand.Source --exec sh -c $wrapper 2>&1) }
+        $arguments = @()
+        if ($Distro) { $arguments += @('--distribution', $Distro) }
+        $arguments += @('--exec', 'bash', '-lc', $wrapper)
+        $output = @(& $script:wslCommand.Source @arguments 2>&1)
         $exitCode = $LASTEXITCODE
+        if ($exitCode -ne 0 -and ($output -join "`n") -match '(?i)execvpe\(bash\).*failed|bash:.*(not found|no such file)') {
+            $arguments = @()
+            if ($Distro) { $arguments += @('--distribution', $Distro) }
+            $arguments += @('--exec', 'sh', '-c', $wrapper)
+            $output = @(& $script:wslCommand.Source @arguments 2>&1)
+            $exitCode = $LASTEXITCODE
+        }
     } catch {
         $output = @($_.Exception.Message)
         $exitCode = 1
     } finally { $ErrorActionPreference = $previousPreference }
     return [pscustomobject]@{ Output = ($output -join [Environment]::NewLine); ExitCode = $exitCode }
+}
+
+function Get-WslOpenCodeBootstrap {
+    # WSL's non-interactive shell does not necessarily load ~/.bashrc, where
+    # npm, bun, pnpm, mise, or the official installer commonly add OpenCode.
+    # Add known user install locations before probing; reject Windows .exe
+    # shims so the Windows app is not mistaken for a Linux WSL installation.
+    return 'for dir in "$HOME/.opencode/bin" "$HOME/.local/bin" "$HOME/bin" "$HOME/.bun/bin" "$HOME/.npm-global/bin" "$HOME/.volta/bin" "$HOME/.asdf/shims" "$HOME/.cargo/bin" "$HOME/go/bin" "$HOME/.nix-profile/bin" "/nix/var/nix/profiles/default/bin" "$HOME/.local/share/pnpm" "$HOME/.local/share/mise/shims" "$HOME/.config/yarn/global/node_modules/.bin" "$HOME/.nvm/versions/node/"*/bin "$HOME/.local/share/fnm/node-versions/"*/installation/bin "$HOME/.fnm/node-versions/"*/installation/bin "$HOME/.local/share/mise/installs/node/"*/bin; do [ -d "$dir" ] && PATH="$dir:$PATH"; done; export PATH;'
+}
+
+function Get-WslOpenCodeProbeCommand {
+    $bootstrap = Get-WslOpenCodeBootstrap
+    return $bootstrap + ' opencode_bin="$(command -v opencode 2>/dev/null || true)"; if [ -z "$opencode_bin" ]; then for candidate in "$HOME/.opencode/bin/opencode" "$HOME/.local/bin/opencode" "$HOME/.bun/bin/opencode"; do if [ -x "$candidate" ]; then opencode_bin="$candidate"; break; fi; done; fi; [ -n "$opencode_bin" ] || exit 1; resolved="$(readlink -f "$opencode_bin" 2>/dev/null || printf "%s" "$opencode_bin")"; case "$resolved" in /mnt/*|*.exe) exit 1 ;; esac; printf "%s\n" "$opencode_bin"'
+}
+
+function Get-WslOpenCodeConfigCommand {
+    $bootstrap = Get-WslOpenCodeBootstrap
+    return $bootstrap + ' config_root="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"; cli_config="$(opencode debug paths config 2>/dev/null | tail -n 1 | tr -d "\r" || true)"; if [ -z "$cli_config" ]; then cli_config="$(opencode path config 2>/dev/null | tail -n 1 | tr -d "\r" || true)"; fi; case "$cli_config" in /*) if [ -d "$cli_config" ]; then config_root="$cli_config"; elif [ -f "$cli_config" ]; then config_root="$(dirname -- "$cli_config")"; fi ;; esac; printf "%s\n" "$config_root"'
+}
+
+function Get-WslProfileProbeCommand {
+    $probe = Get-WslOpenCodeProbeCommand
+    $config = Get-WslOpenCodeConfigCommand
+    return 'opencode_bin="$(' + $probe + ' 2>/dev/null || true)"; opencode_available=false; version=""; if [ -n "$opencode_bin" ]; then opencode_available=true; version="$(opencode --version 2>/dev/null | head -n 1 || true)"; fi; config_root="$(' + $config + ')"; config_available=false; [ -d "$config_root" ] && config_available=true; docker_available=false; command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker_available=true; python_available=false; command -v python3 >/dev/null 2>&1 && python_available=true; plugin_configured=false; { [ -f "$config_root/plugins/llama-cpp-docker.manifest" ] || [ -f "$config_root/plugins/llama-cpp-discovery.ts" ]; } && plugin_configured=true; printf "opencode=%s\nversion=%s\nconfig=%s\ndocker=%s\npython=%s\nconfigured=%s\n" "$opencode_available" "$version" "$config_available" "$docker_available" "$python_available" "$plugin_configured"'
 }
 
 function Invoke-WslStream([string]$Command, [string]$Distro) {
@@ -194,7 +229,9 @@ function Install-WslPlugin([string]$BaseURL, [int]$Context, [bool]$RouterMode, [
     $settings64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($settingsText))
     $sourceHash = Get-FileHashHex (Join-Path $root 'docker/opencode-plugin/index.ts')
     $legacyCheck = 'if [ -e "$target/llama-cpp-discovery.ts" ] || [ -e "$target/llama-cpp-discovery.settings.json" ]; then [ -f "$target/llama-cpp-discovery.ts" ] && [ "$(sha256sum "$target/llama-cpp-discovery.ts" | cut -d" " -f1)" = "' + $sourceHash + '" ] || exit 4; if [ -f "$target/llama-cpp-discovery.settings.json" ]; then grep -q "\\\"baseURL\\\"" "$target/llama-cpp-discovery.settings.json" && grep -q "\\\"context\\\"" "$target/llama-cpp-discovery.settings.json" && grep -q "\\\"routerMode\\\"" "$target/llama-cpp-discovery.settings.json" && ! grep -q "\\\"managedBy\\\"" "$target/llama-cpp-discovery.settings.json" || exit 4; fi; fi; '
-    $command = 'set -eu; config="${XDG_CONFIG_HOME:-$HOME/.config}"; target="$config/opencode/plugins"; mkdir -p "$target"; if [ -f "$target/llama-cpp-docker.manifest" ]; then grep -qx "APP_ID=llama-cpp-docker" "$target/llama-cpp-docker.manifest" || exit 4; [ "$(sha256sum "$target/llama-cpp-discovery.ts" | cut -d" " -f1)" = "$(sed -n "s/^PLUGIN_SHA256=//p" "$target/llama-cpp-docker.manifest")" ] || exit 5; [ "$(sha256sum "$target/llama-cpp-discovery.settings.json" | cut -d" " -f1)" = "$(sed -n "s/^SETTINGS_SHA256=//p" "$target/llama-cpp-docker.manifest")" ] || exit 5; else ' + $legacyCheck + 'fi; printf %s ' + $plugin64 + ' | base64 -d > "$target/llama-cpp-discovery.ts"; printf %s ' + $settings64 + ' | base64 -d > "$target/llama-cpp-discovery.settings.json"; chmod 600 "$target/llama-cpp-discovery.settings.json"; printf "APP_ID=llama-cpp-docker\nPLUGIN_SHA256=%s\nSETTINGS_SHA256=%s\n" "$(sha256sum "$target/llama-cpp-discovery.ts" | cut -d" " -f1)" "$(sha256sum "$target/llama-cpp-discovery.settings.json" | cut -d" " -f1)" > "$target/llama-cpp-docker.manifest"; chmod 600 "$target/llama-cpp-docker.manifest"; printf "Installed model discovery in %s; WSL host address will be refreshed whenever OpenCode starts.\n" "$target"'
+    $bootstrap = Get-WslOpenCodeBootstrap
+    $configRootCommand = Get-WslOpenCodeConfigCommand
+    $command = 'set -eu; ' + $bootstrap + ' config_root="$(' + $configRootCommand + ')"; target="$config_root/plugins"; mkdir -p "$target"; if [ -f "$target/llama-cpp-docker.manifest" ]; then grep -qx "APP_ID=llama-cpp-docker" "$target/llama-cpp-docker.manifest" || exit 4; [ "$(sha256sum "$target/llama-cpp-discovery.ts" | cut -d" " -f1)" = "$(sed -n "s/^PLUGIN_SHA256=//p" "$target/llama-cpp-docker.manifest")" ] || exit 5; [ "$(sha256sum "$target/llama-cpp-discovery.settings.json" | cut -d" " -f1)" = "$(sed -n "s/^SETTINGS_SHA256=//p" "$target/llama-cpp-docker.manifest")" ] || exit 5; else ' + $legacyCheck + 'fi; printf %s ' + $plugin64 + ' | base64 -d > "$target/llama-cpp-discovery.ts"; printf %s ' + $settings64 + ' | base64 -d > "$target/llama-cpp-discovery.settings.json"; chmod 600 "$target/llama-cpp-discovery.settings.json"; printf "APP_ID=llama-cpp-docker\nPLUGIN_SHA256=%s\nSETTINGS_SHA256=%s\n" "$(sha256sum "$target/llama-cpp-discovery.ts" | cut -d" " -f1)" "$(sha256sum "$target/llama-cpp-discovery.settings.json" | cut -d" " -f1)" > "$target/llama-cpp-docker.manifest"; chmod 600 "$target/llama-cpp-docker.manifest"; printf "Installed model discovery in %s; WSL host address will be refreshed whenever OpenCode starts.\n" "$target"'
     Write-Host "Installing model discovery in WSL profile '$Distro'..." -ForegroundColor Cyan
     Invoke-WslStream $command $Distro
     if ($script:wslStreamExitCode -ne 0) { throw "Could not install the OpenCode plugin in WSL distribution '$Distro'. Exit code: $($script:wslStreamExitCode)." }
@@ -241,14 +278,14 @@ if ($script:wslCommand) {
         $distro = ([string]$rawDistro -replace "`0", '').Trim().TrimStart('*').Trim()
         if (-not $distro) { continue }
         if ($verboseList -match ('(?m)^\s*\*\s*' + [regex]::Escape($distro) + '\s')) { $wslDefaultDistro = $distro }
-        $probe = Invoke-Wsl 'command -v opencode >/dev/null 2>&1' $distro
-        $configProbe = Invoke-Wsl 'config="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"; test -d "$config"' $distro
-        $available = ($probe.ExitCode -eq 0) -or ($configProbe.ExitCode -eq 0)
-        $version = ''
-        if ($probe.ExitCode -eq 0) { $version = (Invoke-Wsl 'opencode --version 2>/dev/null || true' $distro).Output.Trim() }
-        $pluginProbe = Invoke-Wsl 'config="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins"; test -f "$config/llama-cpp-docker.manifest" || test -f "$config/llama-cpp-discovery.ts"' $distro
-        $openCodeState = if($probe.ExitCode -eq 0){'CLI available'}elseif($configProbe.ExitCode -eq 0){'Config found'}else{'Not detected'}
-            $wslProfiles += [pscustomobject]@{ Distro = $distro; Available = $available; Version = $version; OpenCode = $openCodeState; Configured = ($pluginProbe.ExitCode -eq 0) }
+        $probe = Invoke-Wsl (Get-WslProfileProbeCommand) $distro
+        $values = @{}
+        foreach ($line in ($probe.Output -split "`r?`n")) { if ($line -match '^([a-z]+)=(.*)$') { $values[$matches[1]] = $matches[2] } }
+        $cliAvailable = $values.opencode -eq 'true'
+        $configAvailable = $values.config -eq 'true'
+        $available = $cliAvailable -or $configAvailable
+        $openCodeState = if($cliAvailable){'CLI available'}elseif($configAvailable){'Config found'}else{'Not detected'}
+        $wslProfiles += [pscustomobject]@{ Distro = $distro; Available = $available; Version = $values.version; OpenCode = $openCodeState; Configured = ($values.configured -eq 'true') }
     }
 }
 
@@ -284,7 +321,11 @@ foreach ($profile in $wslProfiles) {
     if ($profile.Available) { $targets += [pscustomobject]@{ Label = "WSL: $($profile.Distro)"; Id = "wsl:$($profile.Distro)"; Distro = $profile.Distro; Configured = $profile.Configured; OpenCode = $profile.OpenCode } }
 }
 if ($ListTargetsJson) {
-    [ordered]@{ Profiles = @($targets | ForEach-Object { [ordered]@{ Label=$_.Label; Id=$_.Id; Distro=$_.Distro; Configured=[bool]$_.Configured; OpenCode=$_.OpenCode } }) } | ConvertTo-Json -Compress -Depth 4
+    $jsonProfiles = @($targets | ForEach-Object { [ordered]@{ Label=$_.Label; Id=$_.Id; Distro=$_.Distro; Configured=[bool]$_.Configured; OpenCode=$_.OpenCode; Available=$true } })
+    foreach ($profile in $wslProfiles | Where-Object { -not $_.Available }) {
+        $jsonProfiles += [ordered]@{ Label="WSL: $($profile.Distro)"; Id="wsl:$($profile.Distro)"; Distro=$profile.Distro; Configured=[bool]$profile.Configured; OpenCode=$profile.OpenCode; Available=$false; Diagnostic='OpenCode CLI or profile was not found in this distro. Checked login-shell PATH and common native install locations.' }
+    }
+    [ordered]@{ Profiles = $jsonProfiles } | ConvertTo-Json -Compress -Depth 4
     exit 0
 }
 Write-Host ''
@@ -327,7 +368,9 @@ if ($Action -eq 'reset-profile') {
         $null = New-Item -ItemType Directory -Force -Path $profileConfig
         Write-Host "Erased all OpenCode settings in $profileConfig and recreated an empty profile folder." -ForegroundColor Green
     } else {
-        $resetCommand = 'set -eu; config_base="${XDG_CONFIG_HOME:-$HOME/.config}"; case "$config_base" in /*) ;; *) printf "OpenCode config base must be an absolute path. No files were removed.\n" >&2; exit 2 ;; esac; config_base="$(realpath -m -- "$config_base")"; [ "$config_base" != "/" ] && [ "$config_base" != "$HOME" ] || { printf "Refusing to erase an unsafe OpenCode config path.\n" >&2; exit 2; }; profile_config="$config_base/opencode"; rm -rf -- "$profile_config"; mkdir -p -- "$profile_config"; printf "Erased all OpenCode settings in %s and recreated an empty profile folder.\n" "$profile_config"'
+        $bootstrap = Get-WslOpenCodeBootstrap
+        $configRootCommand = Get-WslOpenCodeConfigCommand
+        $resetCommand = 'set -eu; ' + $bootstrap + ' profile_config="$(' + $configRootCommand + ')"; case "$profile_config" in /*) ;; *) printf "OpenCode config path must be absolute. No files were removed.\n" >&2; exit 2 ;; esac; profile_config="$(realpath -m -- "$profile_config")"; [ "$profile_config" != "/" ] && [ "$profile_config" != "$HOME" ] || { printf "Refusing to erase an unsafe OpenCode config path.\n" >&2; exit 2; }; rm -rf -- "$profile_config"; mkdir -p -- "$profile_config"; printf "Erased all OpenCode settings in %s and recreated an empty profile folder.\n" "$profile_config"'
         Write-Host "Erasing the full OpenCode config for WSL '$($selectedTarget.Distro)'..." -ForegroundColor Cyan
         Invoke-WslStream $resetCommand $selectedTarget.Distro
         if ($script:wslStreamExitCode -ne 0) { throw "Could not reset the OpenCode profile in WSL '$($selectedTarget.Distro)' (exit code $($script:wslStreamExitCode))." }
@@ -399,8 +442,22 @@ if ($health) {
     if ($inventory -and $inventory.data) { $modelIds = @($inventory.data | ForEach-Object { if ($_.id) { [string]$_.id } }) }
     Write-Host "llama.cpp: running on port $port; API currently lists $modelCount model(s)." -ForegroundColor Green
     if ($modelIds.Count -gt 0) { Write-Host ('Available model: ' + ($modelIds -join ', ')) -ForegroundColor Gray }
-    if (($modelIds -join ' ') -match '(?i)1\.5B') {
-        Write-Host 'OpenCode warning: the active 1.5B model is very small and unreliable for coding-agent instructions and tool calls. Switch to the suggested 8B Qwen3 model for a better OpenCode experience.' -ForegroundColor Yellow
+    if (-not $routerMode) {
+        $toolTemplateDetected = $false
+        try {
+            $props = Invoke-RestMethod -Uri "http://127.0.0.1:$port/props" -TimeoutSec 4
+            $toolTemplateDetected = ($props.chat_template_tool_use -eq $true) -or ($props.chat_template_tool_use -is [string] -and -not [string]::IsNullOrWhiteSpace($props.chat_template_tool_use))
+        } catch { }
+        if ($toolTemplateDetected) {
+            Write-Host 'llama.cpp reports an OpenCode tool-use chat template for the active model.' -ForegroundColor Green
+        } else {
+            Write-Host 'OpenCode tools will be disabled for this model because llama.cpp did not report a tool-use chat template. Plain chat can still work.' -ForegroundColor Yellow
+        }
+        if (($modelIds -join ' ') -match '(?i)1\.5B|deepseek-r1-distill-qwen-1\.5') {
+            Write-Host 'OpenCode warning: the active 1.5B model is for basic chat and is too small for dependable coding-agent instructions or tool calls. Switch to Qwen2.5 Coder 7B Instruct (about 4.7 GB) for a better fit.' -ForegroundColor Yellow
+        }
+    } else {
+        Write-Host 'Router mode: model tool support is read from each model entry; models without tool support remain chat-only.' -ForegroundColor Gray
     }
 } else { Write-Host "llama.cpp: not reachable on port $port. The connection cannot be verified until the service starts." -ForegroundColor Yellow }
 if ($Action -eq 'configure' -and (-not $health -or $modelCount -lt 1)) {

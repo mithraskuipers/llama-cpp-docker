@@ -234,6 +234,15 @@ for candidate in "${endpoint_candidates[@]}"; do
 done
 if [[ -n "$endpoint_url" ]]; then
   printf 'llama.cpp: verified at %s; API currently lists %s model(s)\n' "$endpoint_url" "$model_count"
+  props="$(curl -fsS --max-time 4 "$endpoint_url/props" 2>/dev/null || true)"
+  tool_template="$(printf '%s' "$props" | python3 -c 'import json,sys; v=json.load(sys.stdin).get("chat_template_tool_use"); print("yes" if v is True or isinstance(v,str) and v.strip() else "no")' 2>/dev/null || printf unknown)"
+  if [[ "$tool_template" == yes ]]; then
+    printf 'llama.cpp reports an OpenCode tool-use chat template for the active model.\n'
+  elif [[ "$tool_template" == no ]]; then
+    printf 'OpenCode tools will be disabled for this model because no tool-use chat template was detected. Plain chat can still work.\n'
+  else
+    printf 'The active model chat-template capability could not be checked; OpenCode will retry this check when it loads.\n'
+  fi
 else
   printf 'llama.cpp is stopped, unreachable, or has no model loaded on host port %s.\n' "$port"
 fi
@@ -249,7 +258,7 @@ if [[ "$requested_action" != configure ]]; then
 fi
 printf '\nMODEL DISCOVERY\n'
 printf 'OpenCode tool use depends on the model following instructions and its llama.cpp chat template. Very small models may print fake tool commands instead of calling tools.\n'
-printf 'The suggested 1.5B DeepSeek is for basic chat; use the 8B Qwen3 suggestion for a better OpenCode experience.\n'
+printf 'The suggested 1.5B DeepSeek is for basic chat; use Qwen2.5 Coder 7B Instruct (~4.7 GB) for a better OpenCode fit.\n'
 printf '  1. Discover the model currently served by llama.cpp\n'
 printf '  2. Discover all cached models using llama.cpp multi-model router mode\n'
 printf '     Router mode loads at most one model at a time to limit memory use.\n'
