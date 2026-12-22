@@ -17,6 +17,34 @@ SPEC.loader.exec_module(HELPER)
 
 
 class OpenCodeMcpConfigTests(unittest.TestCase):
+    def test_v1_uses_flat_mcp_entries_without_v2_options(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            profile = Path(temporary)
+            version = HELPER.search_config_version("v1.2.34\n")
+            path = HELPER.add_server(profile, "search", "docker", "network", "image", version)
+            servers = json.loads(path.read_text(encoding="utf-8"))["mcp"]
+            self.assertEqual(list(servers), ["search"])
+            self.assertNotIn("protocol", servers["search"])
+            self.assertNotIn("codemode", servers["search"])
+            self.assertTrue(HELPER.server_exists(profile, "search"))
+
+    def test_retry_migrates_existing_managed_v2_entry_to_v1(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            profile = Path(temporary)
+            path = profile / "opencode.jsonc"
+            path.write_text('{\n  // Keep this comment\n  "theme":"dark",\n  "mcp":{"custom":{"type":"remote","url":"https://example.com"}}\n}', encoding="utf-8")
+            HELPER.add_server(profile, "search", "docker", "network", "image")
+            HELPER.replace_managed_server(profile, "search", "/mnt/c/docker.exe", "network", "image", 1)
+            content = path.read_text(encoding="utf-8")
+            config = json.loads(HELPER.strip_jsonc_comments(content))
+            self.assertIn("// Keep this comment", content)
+            self.assertEqual(config["theme"], "dark")
+            self.assertEqual(config["mcp"]["custom"]["url"], "https://example.com")
+            self.assertNotIn("servers", config["mcp"])
+            self.assertEqual(config["mcp"]["search"]["command"][0], "/mnt/c/docker.exe")
+            self.assertEqual(HELPER.remove_server(profile, "search", "network|image"), 1)
+            self.assertFalse(HELPER.server_exists(profile, "search"))
+
     def test_add_server_to_new_windows_profile_preserves_executable_path(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             profile = Path(temporary)

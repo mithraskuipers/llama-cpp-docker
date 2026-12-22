@@ -307,21 +307,25 @@ function Configure-WindowsTarget {
     if (-not (Test-Path -LiteralPath $python)) { throw 'The project Python environment is missing. Restart the manager from start.bat, then retry.' }
     $dockerCommand = Get-Command docker -ErrorAction SilentlyContinue
     if (-not $dockerCommand) { throw 'Docker CLI is unavailable on Windows. Start Docker Desktop and verify docker info before connecting OpenCode.' }
+    $version = 'unknown'
+    $openCode = Get-Command opencode -ErrorAction SilentlyContinue
+    if ($openCode) {
+        $versionProbe = Invoke-NativeCapture $openCode.Source @('--version')
+        if ($versionProbe.ExitCode -eq 0 -and $versionProbe.Output.Trim()) { $version = $versionProbe.Output.Trim() }
+    }
+    Write-Host "OpenCode version for Web Search configuration: $version"
     $null = New-Item -ItemType Directory -Force -Path $configRoot,(Join-Path $configRoot 'commands')
     if (Test-Path -LiteralPath $statePath) {
         $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
         foreach ($item in $state.ConfigFiles) { $file=Join-Path $configRoot $item.Name; $current=if(Test-Path $file){Get-Hash $file}else{'missing'}; if($current -ne $item.AfterHash){throw 'OpenCode config changed since setup; it was left untouched.'} }
         if (Test-Path $commandPath) { if ((Get-Hash $commandPath) -ne $state.CommandHash) { throw 'The /llama-search command changed since setup; it was left untouched.' } }
-        $replace = Invoke-NativeCapture $python @((Join-Path $root 'docker/set-opencode-mcp-protocol.py'),'--replace-managed',$configRoot,$mcpServer,$dockerCommand.Source,$networkName,$mcpImage)
+        $replace = Invoke-NativeCapture $python @((Join-Path $root 'docker/set-opencode-mcp-protocol.py'),'--replace-managed',$configRoot,$mcpServer,$dockerCommand.Source,$networkName,$mcpImage,$version)
         if ($replace.ExitCode -ne 0) { throw $replace.Output }
-        $patch = Invoke-NativeCapture $python @((Join-Path $root 'docker/set-opencode-mcp-protocol.py'),$configRoot,$mcpServer)
-        if ($patch.ExitCode -ne 0) { throw $patch.Output }
         foreach ($item in $state.ConfigFiles) { $file=Join-Path $configRoot $item.Name; if (Test-Path $file) { $item.AfterHash=Get-Hash $file } }
         Write-WindowsSearchCommand
         $state.CommandHash = Get-Hash $commandPath
         [System.IO.File]::WriteAllText($statePath,($state | ConvertTo-Json -Depth 8),[System.Text.UTF8Encoding]::new($false))
         Write-Host $replace.Output
-        Write-Host $patch.Output
         Verify-WindowsOpenCodeMcp
         return
     }
@@ -334,18 +338,12 @@ function Configure-WindowsTarget {
         if ($exists) { Copy-Item -LiteralPath $path -Destination (Join-Path $configRoot $backupName) -Force }
         $backups += [pscustomobject]@{ Name=$name; BeforeExists=$exists; BeforeHash=$before; AfterHash=''; BackupName=$backupName }
     }
-    $addArguments = @((Join-Path $root 'docker/set-opencode-mcp-protocol.py')) + @('--add',$configRoot,$mcpServer,$dockerCommand.Source,$networkName,$mcpImage)
+    $addArguments = @((Join-Path $root 'docker/set-opencode-mcp-protocol.py')) + @('--add',$configRoot,$mcpServer,$dockerCommand.Source,$networkName,$mcpImage,$version)
     $add = Invoke-NativeCapture -Executable $python -Arguments $addArguments
     if ($add.ExitCode -ne 0) {
         Write-Host $add.Output -ForegroundColor Red
         foreach ($item in $backups) { $path=Join-Path $configRoot $item.Name; if($item.BeforeExists){Copy-Item (Join-Path $configRoot $item.BackupName) $path -Force}else{Remove-Item $path -Force -ErrorAction SilentlyContinue}; Remove-Item (Join-Path $configRoot $item.BackupName) -Force -ErrorAction SilentlyContinue }
         throw 'OpenCode could not add the SearXNG MCP server.'
-    }
-    $patch = Invoke-NativeCapture $python @((Join-Path $root 'docker/set-opencode-mcp-protocol.py'),$configRoot,$mcpServer)
-    if ($patch.ExitCode -ne 0) {
-        Write-Host $patch.Output -ForegroundColor Red
-        foreach ($item in $backups) { $path=Join-Path $configRoot $item.Name; if($item.BeforeExists){Copy-Item (Join-Path $configRoot $item.BackupName) $path -Force}else{Remove-Item $path -Force -ErrorAction SilentlyContinue}; Remove-Item (Join-Path $configRoot $item.BackupName) -Force -ErrorAction SilentlyContinue }
-        throw 'OpenCode MCP server was not configured because the compatibility setting could not be applied.'
     }
     $changed = @(); foreach ($item in $backups) { $path=Join-Path $configRoot $item.Name; if(Test-Path $path){$after=Get-Hash $path;if($after -ne $item.BeforeHash){$item.AfterHash=$after;$changed+=$item}} }
     if ($changed.Count -eq 0) { throw 'OpenCode reported success, but no global config file changed. Review OpenCode output.' }
@@ -353,7 +351,6 @@ function Configure-WindowsTarget {
     $state = @{ AppId='llama-cpp-docker-websearch'; ConfigFiles=$changed; CommandHash=(Get-Hash $commandPath) }
     [System.IO.File]::WriteAllText($statePath,($state | ConvertTo-Json -Depth 8),[System.Text.UTF8Encoding]::new($false))
     Write-Host $add.Output
-    Write-Host $patch.Output
     Verify-WindowsOpenCodeMcp
 }
 function Undo-WindowsTarget {
@@ -397,7 +394,7 @@ function Verify-WindowsOpenCodeMcp {
     if ($listed.ExitCode -ne 0) { throw "OpenCode mcp list failed with exit code $($listed.ExitCode). Review the output above, then verify the profile in /mcps." }
     $serverLine = @($listed.Output -split '\r?\n' | Where-Object { $_ -match [regex]::Escape($mcpServer) }) | Select-Object -First 1
     if (-not $serverLine) { throw "OpenCode mcp list did not show '$mcpServer'. The config entry is in $configRoot; verify that this is the profile used by OpenCode." }
-    if ($serverLine -match '(?i)failed|disconnected|error|timeout') { throw "OpenCode listed '$mcpServer' but did not connect: $serverLine" }
+    if ($serverLine -notmatch '\bconnected\b' -or $serverLine -match 'not connected|failed|disconnected|disabled|error|timeout') { throw "OpenCode listed '$mcpServer' but did not connect: $serverLine" }
     Write-Host "OpenCode mcp list verified '$mcpServer'. Restart OpenCode and confirm it in /mcps." -ForegroundColor Green
 }
 

@@ -101,10 +101,6 @@ run_config_helper() {
   if [[ -n "$protocol_patcher_b64" ]]; then rm -f "$helper"; fi
   return "$status"
 }
-set_legacy_protocol() {
-  command -v python3 >/dev/null 2>&1 || { echo 'Python 3 is required in this WSL distro to safely update OpenCode JSONC config.' >&2; return 1; }
-  run_config_helper "$config_root" "$server_name"
-}
 state_value() { grep -F "${1}=" "$state_file" 2>/dev/null | tail -n 1 | cut -d= -f2- || true; }
 state_set() {
   local key="$1" value="$2" tmp="${state_file}.tmp"
@@ -145,7 +141,7 @@ verify_mcp_registration() {
     return 0
   fi
   local listed server_line
-  if ! listed="$(opencode mcp list 2>&1)"; then
+  if ! listed="$(cd "$HOME" && "$opencode_bin" mcp list 2>&1)"; then
     printf '%s\n' "$listed" >&2
     echo 'OpenCode could not start or list its MCP servers. The config entry is present; use /mcps after restarting OpenCode and review this error if it remains disconnected.' >&2
     return 1
@@ -156,7 +152,8 @@ verify_mcp_registration() {
     echo "OpenCode mcp list did not show '$server_name'. Check that this CLI uses $config_root, then restart OpenCode and retry." >&2
     return 1
   fi
-  if [[ "$server_line" =~ [Ff]ailed|[Dd]isconnected|[Ee]rror|[Tt]imeout ]]; then
+  if ! printf '%s\n' "$server_line" | grep -iqw connected ||
+     printf '%s\n' "$server_line" | grep -Eiq 'not connected|failed|disconnected|disabled|error|timeout'; then
     echo "OpenCode listed '$server_name' but did not connect: $server_line" >&2
     return 1
   fi
@@ -175,7 +172,9 @@ check_managed_config() {
   return 0
 }
 configure_search() {
-  local status f before after changed=0 docker_bin
+  local status f before after changed=0 docker_bin version=''
+  if [[ -n "$opencode_bin" ]]; then version="$("$opencode_bin" --version 2>/dev/null || true)"; fi
+  printf 'OpenCode version for Web Search configuration: %s\n' "${version:-unavailable}"
   docker_bin="$windows_docker_bin"
   if [[ -z "$docker_bin" ]]; then
     docker_bin="$(command -v docker 2>/dev/null || true)"
@@ -190,12 +189,8 @@ configure_search() {
   fi
   if [[ -f "$state_file" ]]; then
     if check_managed_config; then
-      if ! run_config_helper --replace-managed "$config_root" "$server_name" "$docker_bin" "$network_name" "$mcp_image"; then
+      if ! run_config_helper --replace-managed "$config_root" "$server_name" "$docker_bin" "$network_name" "$mcp_image" "$version"; then
         echo 'Could not safely refresh the app-managed SearXNG connector command. No unrelated OpenCode entries were changed.' >&2
-        return 1
-      fi
-      if ! set_legacy_protocol; then
-        echo 'Could not apply the MCP compatibility protocol. No success was reported; review the OpenCode config and retry setup.' >&2
         return 1
       fi
       for f in opencode.json opencode.jsonc; do
@@ -205,10 +200,14 @@ configure_search() {
       write_search_command
       state_set COMMAND_SHA256 "$(file_hash "$command_file")"
       verify_mcp_registration
-      echo 'Web search is configured for this OpenCode profile using the compatible legacy MCP handshake.'
+      echo 'Web search is configured for this OpenCode profile and verified by the profile check.'
       return 0
     else
-      # The config may differ only because the command file was never created.
+      if [[ -f "$command_file" && "$(file_hash "$command_file")" != "$(state_value COMMAND_SHA256)" ]]; then
+        echo 'The /llama-search command changed since setup; it was left untouched.' >&2
+        return 1
+      fi
+      # Repair only a recognized managed entry even if other settings changed.
       # Inspect the actual MCP path instead of matching a name in comments.
       if run_config_helper --check "$config_root" "$server_name" >/dev/null 2>&1; then
         echo 'OpenCode config changed since setup. The managed entry is missing; review it before updating or undoing.' >&2
@@ -216,13 +215,10 @@ configure_search() {
       else
         status=$?
         if (( status != 3 )); then echo 'OpenCode config could not be inspected safely.' >&2; return 1; fi
-        if ! run_config_helper --replace-managed "$config_root" "$server_name" "$docker_bin" "$network_name" "$mcp_image"; then
+        if ! run_config_helper --replace-managed "$config_root" "$server_name" "$docker_bin" "$network_name" "$mcp_image" "$version"; then
           echo 'Could not safely refresh the app-managed SearXNG connector command. No unrelated OpenCode entries were changed.' >&2
           return 1
         fi
-        for f in opencode.json opencode.jsonc; do
-          if [[ -f "$config_root/$f" ]]; then state_set "AFTER_$f" "$(file_hash "$config_root/$f")"; fi
-        done
         write_search_command
         state_set COMMAND_SHA256 "$(file_hash "$command_file")"
         verify_mcp_registration
@@ -253,7 +249,7 @@ configure_search() {
     else state_set "BEFORE_EXISTS_$f" false; fi
   done
   echo 'Adding SearXNG to the global OpenCode profile (CLI or Desktop)...'
-  if ! run_config_helper --add "$config_root" "$server_name" "$docker_bin" "$network_name" "$mcp_image"; then
+  if ! run_config_helper --add "$config_root" "$server_name" "$docker_bin" "$network_name" "$mcp_image" "$version"; then
     echo 'OpenCode could not add the MCP server. Restoring config files changed during setup.' >&2
     for f in opencode.json opencode.jsonc; do
       if [[ "$(state_value "BEFORE_EXISTS_$f")" == true ]]; then cp -p "$config_root/.llama-cpp-docker-websearch-backup.$f" "$config_root/$f"; else rm -f "$config_root/$f"; fi

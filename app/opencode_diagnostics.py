@@ -144,7 +144,10 @@ def inspect_profile(profile, search_port=None, live=False):
         try:
             config = json.loads(config_helper.strip_jsonc_comments(files[key].read_text(encoding="utf-8-sig")))
             mcp = config.get("mcp", {})
-            servers.update(mcp.get("servers", mcp))
+            servers.update({name: mcp[name] for name in SERVERS.values() if name in mcp})
+            nested = mcp.get("servers")
+            if isinstance(nested, dict):
+                servers.update(nested)
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             error = f"{files[key].name}: {exc}"
     for name, key in SERVERS.items():
