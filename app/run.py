@@ -68,7 +68,8 @@ def check_for_updates() -> None:
         )
 
     try:
-        if git("rev-parse", "--is-inside-work-tree").stdout.strip() != "true":
+        top_level = git("rev-parse", "--show-toplevel")
+        if top_level.returncode or not top_level.stdout.strip() or Path(top_level.stdout.strip()).resolve() != ROOT:
             offer_manual_update_check("This is a ZIP/source folder without Git history; check the project page for a newer download.")
             return
         if not git("remote", "get-url", "origin").stdout.strip():

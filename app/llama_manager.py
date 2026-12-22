@@ -12,6 +12,8 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -26,6 +28,7 @@ from download import RouterError, is_gated_error, ModelDownloader
 
 ROOT = Path(__file__).resolve().parent.parent
 ENV_FILE = ROOT / ".env"
+ENV_WRITE_LOCK = threading.Lock()
 IMAGE_TAGS = {
     "cpu-source": "local/llama-cpp:cpu",
     "cuda-source": "local/llama-cpp:cuda",
@@ -226,21 +229,33 @@ class Manager:
         return values
 
     def set_env(self, updates: dict[str, str]) -> None:
-        self.ensure_env()
-        lines = ENV_FILE.read_text(encoding="utf-8-sig", errors="replace").splitlines()
-        written: set[str] = set()
-        output: list[str] = []
-        for line in lines:
-            match = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=", line)
-            if match and match.group(1) in updates:
-                name = match.group(1)
-                if name not in written:
-                    output.append(f"{name}={updates[name]}")
-                    written.add(name)
-            else:
-                output.append(line)
-        output.extend(f"{name}={value}" for name, value in updates.items() if name not in written)
-        ENV_FILE.write_text("\n".join(output) + "\n", encoding="utf-8")
+        with ENV_WRITE_LOCK:
+            self.ensure_env()
+            lines = ENV_FILE.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+            written: set[str] = set()
+            output: list[str] = []
+            for line in lines:
+                match = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=", line)
+                if match and match.group(1) in updates:
+                    name = match.group(1)
+                    if name not in written:
+                        output.append(f"{name}={updates[name]}")
+                        written.add(name)
+                else:
+                    output.append(line)
+            output.extend(f"{name}={value}" for name, value in updates.items() if name not in written)
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-8", prefix=".env.", dir=ENV_FILE.parent, delete=False
+                ) as stream:
+                    temporary = Path(stream.name)
+                    stream.write("\n".join(output) + "\n")
+                os.chmod(temporary, ENV_FILE.stat().st_mode & 0o777)
+                temporary.replace(ENV_FILE)
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
 
     def ensure_env(self) -> None:
         if not ENV_FILE.exists():
@@ -820,7 +835,6 @@ class Manager:
                 pass
 
     def start_compose(self, profile: str, mode: str, *, build: bool, quiet: bool = False) -> bool:
-        self.prepare_legacy_cache(quiet=quiet)
         env = self.env()
         try:
             context = int(env.get("LLAMA_CTX", "8192"))
@@ -844,6 +858,8 @@ class Manager:
             if not quiet:
                 self.say("LLAMA_PORT must be a number from 1 to 65535.", "red")
             return False
+        os.environ["LLAMA_BIND"] = env.get("LLAMA_BIND") or "127.0.0.1"
+        self.prepare_legacy_cache(quiet=quiet)
         command = self.compose(profile, mode)
         existing = self.inspect()
         existing_state = (existing or {}).get("State") or {}
@@ -1411,6 +1427,11 @@ class Manager:
     def container_uses_router(cls, container: dict[str, Any] | None) -> bool:
         return cls.router_enabled(cls.container_env(container))
 
+    @staticmethod
+    def container_bind(container: dict[str, Any] | None) -> str:
+        bindings = (((container or {}).get("HostConfig") or {}).get("PortBindings") or {}).get("8080/tcp") or []
+        return str(bindings[0].get("HostIp") or "0.0.0.0") if bindings else ""
+
     def opencode_uses_model_library(self) -> bool:
         try:
             state = (ROOT / ".llama-cpp-docker-opencode.state").read_text(encoding="utf-8-sig")
@@ -1432,6 +1453,10 @@ class Manager:
         router = self.router_enabled(env)
         if container and self.container_uses_router(container) != router:
             self.say("Applying the saved llama.cpp model library setting.", "cyan")
+            force = True
+        bind = self.container_bind(container)
+        if bind and bind != (env.get("LLAMA_BIND") or "127.0.0.1"):
+            self.say("Applying the saved llama.cpp network access setting.", "cyan")
             force = True
         runtime = self.container_env(container)
         if container and (

@@ -303,6 +303,7 @@ if ($script:wslCommand) {
     foreach ($rawDistro in $listOutput) {
         $distro = ([string]$rawDistro -replace "`0", '').Trim().TrimStart('*').Trim()
         if (-not $distro) { continue }
+        if ($distro -match '^(?i:docker-desktop(?:-data)?)$') { continue }
         if ($verboseList -match ('(?m)^\s*\*\s*' + [regex]::Escape($distro) + '\s')) { $wslDefaultDistro = $distro }
         $users = @(Get-WslProfileUsers $distro)
         $distroProfiles = @()

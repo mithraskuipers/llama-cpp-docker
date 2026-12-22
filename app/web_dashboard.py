@@ -38,49 +38,49 @@ PAGE = r'''<!doctype html>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>llama.cpp — Local inference studio</title>
 <style>
-
-:root{color-scheme:light;--canvas:#f5f5f7;--surface:rgba(255,255,255,.82);--surface-solid:#fff;--line:#e4e4e8;--text:#1d1d1f;--muted:#6e6e73;--blue:#007aff;--green:#248a3d;--amber:#b25000;--red:#d70015;--shadow:0 12px 36px rgba(28,35,48,.07);--shadow-hover:0 18px 42px rgba(28,35,48,.12)}
-*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:160px}body{margin:0;background:radial-gradient(ellipse at 50% -20%,#fff 0%,var(--canvas) 58%);color:var(--text);font:15px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased}
-header{position:sticky;top:0;z-index:20;padding:14px clamp(18px,4vw,58px) 12px;background:rgba(250,250,252,.86);border-bottom:1px solid rgba(220,220,225,.8);backdrop-filter:saturate(180%) blur(22px);-webkit-backdrop-filter:saturate(180%) blur(22px)}.header-inner,.activity-ribbon{max-width:1320px;margin:0 auto}.header-inner{display:flex;align-items:center;justify-content:space-between;gap:18px}.brand{display:flex;align-items:center;gap:12px}.brand-mark{display:grid;place-items:center;width:40px;height:40px;border-radius:13px;background:linear-gradient(145deg,#2c8cff,#0066d6);color:#fff;font-size:25px;font-weight:650;box-shadow:0 5px 14px #007aff35}.brand-copy h1{margin:0;font-size:19px;line-height:1.15;letter-spacing:-.025em;font-weight:700}.brand-copy p{margin:3px 0 0;color:var(--muted);font-size:12px}.global-readiness{display:inline-flex;align-items:center;gap:9px;padding:8px 13px;border:1px solid var(--line);border-radius:999px;background:#ffffffb8;color:var(--muted);font-size:13px;font-weight:650}.global-readiness.ready{color:var(--green);background:#effaf1;border-color:#cfe9d4}.global-readiness.attention{color:var(--amber);background:#fff7eb;border-color:#f0ddbd}.global-readiness.failed{color:var(--red);background:#fff1f1;border-color:#f0cccc}
-.activity-ribbon{display:grid;grid-template-columns:minmax(210px,auto) minmax(0,1fr) auto;align-items:center;gap:12px;margin-top:12px;padding:9px 12px;border:1px solid #e6e7eb;border-radius:14px;background:#ffffffb8;box-shadow:0 3px 12px #1d1d1f08}.activity-live{display:flex;align-items:center;gap:9px;min-width:0}.activity-led{width:8px;height:8px;flex:0 0 auto;border-radius:50%;background:#a1a1a6;box-shadow:0 0 0 3px #a1a1a61c}.activity-led.running{background:var(--blue);box-shadow:0 0 0 3px #007aff1c;animation:blink 1.4s ease-in-out infinite}.activity-led.done{background:var(--green);box-shadow:0 0 0 3px #248a3d1c}.activity-led.failed{background:var(--red);box-shadow:0 0 0 3px #d700151c}.activity-led.blocked{background:var(--amber);box-shadow:0 0 0 3px #b250001c}@keyframes blink{50%{opacity:.45}}#operation{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:650;color:var(--text)}#operation.running{color:var(--blue)}#operation.done{color:var(--green)}#operation.failed{color:var(--red)}#operation.blocked{color:var(--amber)}.activity-latest{min-width:0;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;max-height:2.7em;line-height:1.35;color:var(--muted);font-size:12px;overflow-wrap:anywhere}.activity-ribbon a{color:var(--blue);text-decoration:none;font-size:12px;font-weight:650;white-space:nowrap}.activity-ribbon a:hover{text-decoration:underline}
-main{max-width:1436px;margin:0 auto;padding:24px clamp(18px,4vw,58px) 68px}.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}.two{grid-template-columns:repeat(2,minmax(0,1fr))}.card{padding:22px;border:1px solid rgba(224,225,230,.9);border-radius:20px;background:var(--surface);box-shadow:var(--shadow);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px)}section{margin-top:20px}.page-target{scroll-margin-top:155px;transition:border-color .2s ease,box-shadow .2s ease,transform .2s ease}.page-target.attention{border-color:#80b8ff;box-shadow:0 0 0 4px #007aff1c,var(--shadow-hover);animation:target-pulse 1.4s ease-out}@keyframes target-pulse{0%{box-shadow:0 0 0 7px #007aff30,var(--shadow-hover)}100%{box-shadow:0 0 0 2px #007aff08,var(--shadow)}}
-.status-card{position:relative;display:flex;flex-direction:column;min-height:166px;padding:19px 20px;color:var(--text);text-decoration:none;border:1px solid #e3e4e8;border-radius:19px;background:linear-gradient(150deg,#fff,#fbfbfd);box-shadow:var(--shadow);transition:transform .18s ease,border-color .18s ease,box-shadow .18s ease}.status-card:hover,.status-card:focus-visible{transform:translateY(-3px);border-color:#9fcaff;box-shadow:var(--shadow-hover);outline:none}.status-card:focus-visible{box-shadow:0 0 0 4px #007aff24,var(--shadow-hover)}.status-card.is-ok{border-color:#d6e8d9}.status-card.is-pending{border-color:#f0e2c9}.status-card.is-error{border-color:#f0d2d2}.status-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:17px}.status-index{display:grid;place-items:center;width:30px;height:30px;border-radius:10px;background:#f1f3f5;color:#77777c;font-size:12px;font-weight:700}.status-card h2{margin:0 0 5px;font-size:18px;letter-spacing:-.025em;font-weight:700}.status-card .status-detail{margin:0;color:var(--muted);font-size:12px;line-height:1.4;overflow-wrap:anywhere}.status-card .status-foot{margin-top:auto;padding-top:13px;color:var(--blue);font-size:12px;font-weight:650}.status-chip{display:inline-flex;align-items:center;gap:7px;min-height:27px;padding:4px 9px;border:1px solid #e3e4e8;border-radius:999px;background:#f5f5f7;color:#68686d;font-size:11px;font-weight:700;line-height:1.2;white-space:nowrap}.status-chip.ok{background:#eff8f0;border-color:#d1e8d4;color:#287a38}.status-chip.pending{background:#fff7eb;border-color:#f1e0c4;color:#925000}.status-chip.error{background:#fff0f0;border-color:#f0d0d0;color:#b42331}.status-chip.neutral{background:#f4f4f6;border-color:#e4e4e8;color:#69696f}.status-dot{width:7px;height:7px;flex:0 0 auto;border-radius:50%;background:currentColor;box-shadow:0 0 0 3px color-mix(in srgb,currentColor 13%,transparent)}
-.section-head{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:0 0 13px}.section-head h2{margin:0;color:var(--text);font-size:21px;letter-spacing:-.035em;font-weight:700}.eyebrow{margin:0 0 3px;color:#8a8a90;font-size:10px;letter-spacing:.11em;text-transform:uppercase;font-weight:750}.section-intro{margin:0 0 18px;color:var(--muted)}h3{margin:0 0 8px;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:#68686e}.value{font-size:17px;font-weight:700}.muted{color:var(--muted)}.good{color:var(--green)}.warn{color:var(--amber)}.bad{color:var(--red)}.small{font-size:13px}.hidden{display:none}
-.actions{display:flex;flex-wrap:wrap;gap:9px}button,.button{min-height:40px;padding:9px 15px;border:1px solid #d5d6db;border-radius:11px;background:linear-gradient(#fff,#f6f6f8);color:var(--text);font:inherit;font-size:13px;font-weight:650;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;box-shadow:0 1px 2px #0000000a;transition:background .16s ease,border-color .16s ease,transform .16s ease,box-shadow .16s ease}button:hover,.button:hover{background:#fff;border-color:#b9bbc2;box-shadow:0 4px 12px #0000000d;transform:translateY(-1px)}button:active,.button:active{transform:translateY(0)}button.primary,.button.primary{background:linear-gradient(#1684ff,#0077ed);border-color:#0071e3;color:#fff;box-shadow:0 4px 12px #007aff28}button.primary:hover,.button.primary:hover{background:linear-gradient(#2b91ff,#0878e8)}button.danger{background:linear-gradient(#fff,#fff5f5);border-color:#efc9c9;color:#b42331}button.danger:hover{background:#fff0f0;border-color:#e6aaaa}button:disabled{opacity:.48;cursor:not-allowed;transform:none;box-shadow:none}.actions .primary{box-shadow:0 4px 14px #007aff26}button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #007aff35;outline-offset:2px}
-label{display:block;color:var(--muted);font-size:12px;font-weight:600;margin:12px 0 6px}input,select{width:100%;min-height:42px;padding:10px 12px;border:1px solid #d9dae0;border-radius:11px;background:rgba(255,255,255,.92);color:var(--text);font:inherit;box-shadow:inset 0 1px 2px #1d1d1f08}input::placeholder{color:#a1a1a6}form{max-width:680px}.row{display:flex;align-items:end;gap:10px}.row>*{flex:1}.row button{flex:0 0 auto}.links{display:flex;flex-wrap:wrap;gap:14px;margin-top:14px}.links a{color:var(--blue);font-weight:600;text-decoration:none}.links a:hover{text-decoration:underline}.examples{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.examples button{min-height:35px;padding:7px 11px;background:#f4f8ff;border-color:#d9e8fc;color:#075fbd;font-size:12px}.examples button:hover{background:#eaf3ff;border-color:#b6d4fb}
-.op{min-width:0}.file-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid #ededef}.file-row.downloaded{border-left:3px solid #35a853;padding-left:10px}.file-row.manual{border-left:3px solid #1684ff;padding-left:10px}.file-row .file-meta{min-width:0;overflow-wrap:anywhere}.file-row .file-delete{min-height:31px;padding:5px 10px;font-size:12px}.op.running{color:var(--blue)}.op.done{color:var(--green)}.op.failed{color:var(--red)}#log{height:250px;overflow:auto;margin:0;padding:16px;border:1px solid #e1e2e6;border-radius:14px;background:#f7f7f9;color:#3b3b40;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.split{display:flex;align-items:center;justify-content:space-between;gap:14px}.split h2{margin:0;font-size:18px;letter-spacing:-.025em}.links a{overflow-wrap:anywhere}details{padding:13px 15px;border:1px solid var(--line);border-radius:14px;background:#fafafd}details summary{cursor:pointer;font-weight:650;color:#45454a}pre{max-width:100%;overflow:auto;border-radius:10px;padding:12px;background:#f4f4f6;color:#333}
-@media(max-width:1000px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.activity-ribbon{grid-template-columns:minmax(160px,auto) minmax(0,1fr) auto}}
-@media(max-width:640px){header{padding:10px 14px}.brand-mark{width:36px;height:36px}.brand-copy h1{font-size:17px}.brand-copy p{font-size:11px}.global-readiness{padding:7px 9px;font-size:11px}.activity-ribbon{grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;margin-top:9px;padding:8px 10px}.activity-live{grid-column:1;grid-row:1}.activity-latest{grid-column:1;grid-row:2}.activity-ribbon a{grid-column:2;grid-row:1/3}main{padding:18px 14px 48px}.grid,.two{grid-template-columns:1fr;gap:11px}.status-card{min-height:142px}.card{padding:18px;border-radius:17px}.row{display:block}.row button{width:100%;margin-top:9px}.section-head{align-items:flex-start}.section-head .status-chip{margin-top:3px}.split{align-items:flex-start;flex-direction:column}.split button{width:100%}.file-row{align-items:flex-start;flex-direction:column}.file-row .file-delete{width:100%}.page-target{scroll-margin-top:150px}}
-@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}}
-
-.status-grid{grid-template-columns:repeat(5,minmax(0,1fr))}.search-steps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:18px}.search-step{min-width:0;padding:20px;border:1px solid #e5e6eb;border-radius:17px;background:linear-gradient(150deg,#fff,#fbfbfd)}.search-step-head{display:flex;align-items:center;gap:11px;margin-bottom:8px}.search-step-head h3{margin:0;color:var(--text);font-size:16px;letter-spacing:-.02em;text-transform:none}.step-number{display:grid;place-items:center;flex:0 0 30px;height:30px;border-radius:10px;background:#edf5ff;color:#0066cc;font-size:13px;font-weight:750}.service-status-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:14px 0 8px}.search-step .actions{margin-top:14px}.search-connect-note{margin-top:14px;padding:12px 14px;border:1px solid #dfeaf8;border-radius:12px;background:#f5f9ff;color:#4b5c72;font-size:13px;overflow-wrap:anywhere}
-.overview-copy{margin:0 0 4px}.overview-copy .eyebrow{margin-bottom:2px}.status-grid{margin-top:8px}
-@media(max-width:1100px){.status-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:640px){.status-grid,.search-steps{grid-template-columns:1fr}}
-.context-next-action:not(:disabled){border-color:#007aff;box-shadow:0 0 0 3px #007aff26}
+/* DASHBOARD_STYLES */
 </style></head>
-<body><header><div class="header-inner"><div class="brand"><div class="brand-mark" aria-hidden="true">λ</div><div class="brand-copy"><h1>llama.cpp</h1><p>Local inference studio</p></div></div><div class="global-readiness attention" id="global-readiness"><span class="status-dot"></span><span id="global-readiness-label">Checking setup</span></div></div><div class="activity-ribbon"><div class="activity-live"><span id="activity-led" class="activity-led" aria-hidden="true"></span><div id="operation" class="op" aria-live="polite">Manager open. Reviewing system readiness.</div></div><div id="activity-preview" class="activity-latest" aria-live="polite">Waiting for activity.</div><a href="#activity-panel">View log</a></div></header>
-<main>
-<div class="overview-copy"><p class="eyebrow">Setup overview</p><p class="muted small">Check system readiness first, then follow steps 1–3. Web Search is optional and configured separately.</p></div>
-<section class="grid page-target status-grid" id="status" aria-label="Setup status and navigation"></section>
-<section class="card page-target" id="requirements-panel"><div class="section-head"><div><p class="eyebrow">System</p><h2>Docker and GPU readiness</h2></div><span id="system-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small">Docker Engine must be running Linux containers and Compose v2 must be available. Windows CUDA also requires the Windows WSL 2 feature/kernel and Docker Desktop Settings &gt; General &gt; Use WSL 2 based engine &gt; Apply &amp; restart. You do not need to install a separate Ubuntu/Kali WSL distribution to launch from Windows. The manager checks CUDA access with a test container; CPU mode works without a GPU.</p><div class="grid two"><div class="card"><h3>DOCKER</h3><div id="docker-readiness" class="value">Checking...</div><div class="muted small">Docker status is rechecked before an image build and service action.</div></div><div class="card"><h3>GPU</h3><div id="gpu-readiness" class="value">Checking...</div><div class="muted small">Use the Windows NVIDIA driver. Do not install a Linux NVIDIA driver or CUDA Toolkit in Kali/OpenCode.</div><div class="actions" style="margin-top:10px"><button type="button" id="recheck-cuda">Recheck CUDA</button><button type="button" id="copy-cuda-test">Copy GPU test command</button></div></div></div><details id="cuda-diagnostics-panel" style="margin-top:12px"><summary>GPU diagnostic details and next steps</summary><p id="cuda-diagnostic-summary" class="muted small"></p><div class="muted small">Checks</div><pre id="cuda-diagnostic-facts" class="small" style="white-space:pre-wrap"></pre><div class="muted small">Recommended steps</div><ul id="cuda-next-steps" class="small"></ul><div class="muted small">Exact Docker test</div><pre id="cuda-test-command" class="small" style="white-space:pre-wrap"></pre><div class="muted small">Docker error output</div><pre id="cuda-docker-output" class="small" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details><p id="requirements-guidance" class="muted small" role="status">Checking system readiness...</p></section>
-<section class="card page-target" id="backend-panel"><div class="section-head"><div><p class="eyebrow">Step 1</p><h2>Server image</h2></div><span id="backend-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small" id="image-guidance">The server image is required before a model can be downloaded and started.</p><form id="image-form"><div class="row"><div><label for="profile">Backend</label><select id="profile"><option value="cpu">CPU</option><option value="cuda">CUDA GPU</option></select></div><div><label for="mode">Image</label><select id="mode"><option value="prebuilt">Official prebuilt</option><option value="source">Build from source</option></select></div></div><label class="small"><input id="install-allow-unverified" type="checkbox" style="width:auto;margin-right:8px">Try the install anyway if an image registry or GitHub source cannot be verified</label><div class="muted small">This override only applies to external-source checks. Docker, Compose, Linux containers, and CUDA GPU access remain required for the selected setup.</div><div class="actions" style="margin-top:12px"><button class="primary" type="submit">Install server image</button></div></form><p class="muted small">CUDA is checked before the dashboard opens and checked again before installation.</p></section>
-<section class="grid two">
-<article class="card page-target" id="model-panel"><div class="section-head"><div><p class="eyebrow">Step 2</p><h2>Model</h2></div><span id="model-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small">Install Step 1 first. Choosing an example only fills the field; Download & start runs after the server image is installed.</p><form id="model-form"><label for="model">Model repository</label><div class="row"><input id="model" placeholder="owner/repository:quantization"><button class="primary" type="submit">Download &amp; start</button></div></form><div class="muted small" style="margin-top:12px">QUICK SELECT - USE AN EXAMPLE TO FILL THE FIELD</div><div id="model-feedback" class="muted small" role="status">Install the server image in Step 1 first. Examples only fill the model field; Download &amp; start downloads and starts.</div><div id="model-examples" class="examples">Loading examples…</div>
+<body>
+<a class="skip-link" href="#workspace-main">Skip to workspace</a>
+<div class="studio">
+<aside class="studio-sidebar">
+  <a class="studio-identity" href="#overview" aria-label="Studio overview"><span class="brand-mark" aria-hidden="true">λ</span><span><strong>llama.cpp</strong><small>Local inference studio</small></span></a>
+  <nav class="studio-nav" aria-label="Workspace">
+    <a href="#overview" data-view="overview"><span aria-hidden="true">◫</span>Overview</a>
+    <a href="#requirements-panel" data-view="setup"><span aria-hidden="true">◈</span>System setup</a>
+    <a href="#model-panel" data-view="models"><span aria-hidden="true">▤</span>Models</a>
+    <a href="#opencode-panel" data-view="opencode"><span aria-hidden="true">⌘</span>OpenCode</a>
+    <a href="#web-search-panel" data-view="search"><span aria-hidden="true">◎</span>Web Search</a>
+    <a href="#settings-panel" data-view="settings"><span aria-hidden="true">⚙</span>Settings</a>
+    <a href="#activity-panel" data-view="activity"><span aria-hidden="true">≋</span>Activity</a>
+  </nav>
+</aside>
+<div class="studio-content"><header><div class="header-inner"><div class="brand-copy"><p>Workspace</p><h1 id="workspace-title">Overview</h1></div><div class="global-readiness attention" id="global-readiness"><span class="status-dot"></span><span id="global-readiness-label">Checking setup</span></div></div><div class="activity-ribbon"><div class="activity-live"><span id="activity-led" class="activity-led" aria-hidden="true"></span><div id="operation" class="op" aria-live="polite">Manager open. Reviewing system readiness.</div></div><div id="activity-preview" class="activity-latest" aria-live="polite">Waiting for activity.</div><a href="#activity-panel">View log</a></div></header>
+<main id="workspace-main" tabindex="-1">
+<section class="studio-hero page-target" id="overview" data-workspace="overview">
+  <div class="hero-copy"><p class="eyebrow">On this machine</p><h2>Your inference workspace</h2><p id="overview-detail">Checking the service and installed models…</p>
+  <div class="actions"><button type="button" class="primary" id="overview-next" data-target="#requirements-panel">Review setup</button><a class="button hidden" id="overview-chat" target="_blank" rel="noopener">Open chat</a></div></div>
+  <div class="hero-readout"><span class="eyebrow">Service context</span><strong id="overview-context">—</strong><span id="overview-context-note" class="small">Checking the active service</span></div>
+</section>
+<article class="card page-target" id="service-panel" data-workspace="overview"><div class="section-head"><div><h2>Service</h2></div><span id="service-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p id="service-context" class="muted small" hidden></p><p class="muted small" id="service-guidance">After Step 1, choose a model in Step 2. Download & start downloads the model and starts the server.</p><div class="actions"><button class="primary" data-action="start" disabled>Checking service status…</button><button data-action="stop" disabled>Stop service</button><button data-action="restart" disabled>Restart service</button></div><div class="links" id="service-links"></div></article>
+<section class="grid page-target status-grid" id="status" data-workspace="overview" aria-label="Setup status and navigation"></section>
+<section class="card page-target" id="requirements-panel" data-workspace="setup"><div class="section-head"><div><p class="eyebrow">System</p><h2>Docker and GPU readiness</h2></div><span id="system-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small">Docker Engine must be running Linux containers and Compose v2 must be available. Windows CUDA also requires the Windows WSL 2 feature/kernel and Docker Desktop Settings &gt; General &gt; Use WSL 2 based engine &gt; Apply &amp; restart. You do not need to install a separate Ubuntu/Kali WSL distribution to launch from Windows. The manager checks CUDA access with a test container; CPU mode works without a GPU.</p><div class="grid two"><div class="card"><h3>DOCKER</h3><div id="docker-readiness" class="value">Checking...</div><div class="muted small">Docker status is rechecked before an image build and service action.</div></div><div class="card"><h3>GPU</h3><div id="gpu-readiness" class="value">Checking...</div><div class="muted small">Use the Windows NVIDIA driver. Do not install a Linux NVIDIA driver or CUDA Toolkit in Kali/OpenCode.</div><div class="actions" style="margin-top:10px"><button type="button" id="recheck-cuda">Recheck CUDA</button><button type="button" id="copy-cuda-test">Copy GPU test command</button></div></div></div><details id="cuda-diagnostics-panel" style="margin-top:12px"><summary>GPU diagnostic details and next steps</summary><p id="cuda-diagnostic-summary" class="muted small"></p><div class="muted small">Checks</div><pre id="cuda-diagnostic-facts" class="small" style="white-space:pre-wrap"></pre><div class="muted small">Recommended steps</div><ul id="cuda-next-steps" class="small"></ul><div class="muted small">Exact Docker test</div><pre id="cuda-test-command" class="small" style="white-space:pre-wrap"></pre><div class="muted small">Docker error output</div><pre id="cuda-docker-output" class="small" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details><p id="requirements-guidance" class="muted small" role="status">Checking system readiness...</p></section>
+<section class="card page-target" id="backend-panel" data-workspace="setup"><div class="section-head"><div><p class="eyebrow">Step 1</p><h2>Server image</h2></div><span id="backend-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small" id="image-guidance">The server image is required before a model can be downloaded and started.</p><form id="image-form"><div class="row"><div><label for="profile">Backend</label><select id="profile"><option value="cpu">CPU</option><option value="cuda">CUDA GPU</option></select></div><div><label for="mode">Image</label><select id="mode"><option value="prebuilt">Official prebuilt</option><option value="source">Build from source</option></select></div></div><label class="small"><input id="install-allow-unverified" type="checkbox" style="width:auto;margin-right:8px">Try the install anyway if an image registry or GitHub source cannot be verified</label><div class="muted small">This override only applies to external-source checks. Docker, Compose, Linux containers, and CUDA GPU access remain required for the selected setup.</div><div class="actions" style="margin-top:12px"><button class="primary" type="submit">Install server image</button></div></form><p class="muted small">CUDA is checked before the dashboard opens and checked again before installation.</p></section>
+<article class="card page-target" id="model-panel" data-workspace="models"><div class="section-head"><div><p class="eyebrow">Step 2</p><h2>Model</h2></div><span id="model-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small">Install Step 1 first. Choosing an example only fills the field; Download & start runs after the server image is installed.</p><form id="model-form"><label for="model">Model repository</label><div class="row"><input id="model" placeholder="owner/repository:quantization"><button class="primary" type="submit">Download &amp; start</button></div></form><div class="muted small" style="margin-top:12px">QUICK SELECT - USE AN EXAMPLE TO FILL THE FIELD</div><div id="model-feedback" class="muted small" role="status">Install the server image in Step 1 first. Examples only fill the model field; Download &amp; start downloads and starts.</div><div id="model-examples" class="examples">Loading examples…</div>
 <div id="model-resume" class="hidden" style="margin-top:14px">
 <h3>Continue a download</h3>
 <p class="muted small">Resume reconnects to an active download or uses any partial files saved on disk.</p>
 <div id="model-resume-list" class="actions"></div>
 </div></article>
-<article class="card page-target" id="service-panel"><div class="section-head"><div><p class="eyebrow">Step 3</p><h2>Service</h2></div><span id="service-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p id="service-context" class="muted small" hidden></p><p class="muted small" id="service-guidance">After Step 1, choose a model in Step 2. Download & start downloads the model and starts the server.</p><div class="actions"><button class="primary" data-action="start" disabled>Checking service status…</button><button data-action="stop" disabled>Stop service</button><button data-action="restart" disabled>Restart service</button></div><div class="links" id="service-links"></div></article>
-</section>
-<section class="card"><div class="section-head"><div><p class="eyebrow">Connections</p><h2>OpenCode integrations</h2></div><span id="opencode-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><div id="integration-status" class="muted small">No integration operation has run in this session.</div><label for="target">OpenCode profile</label><div class="row"><select id="target" disabled><option>Checking available profiles.</option></select><button id="refresh-opencode-profiles" type="button">Refresh profiles</button></div><div id="opencode-profile-readiness" class="muted small" role="status">Checking Windows, macOS, Linux, and WSL OpenCode profiles.</div><p class="muted small">Connect each profile once. Downloaded models and local GGUFs appear in OpenCode’s /models menu. If the service is running in single-model mode, restart it once after connecting.</p><div class="actions" style="margin-top:12px"><button data-integration="opencode" data-ready="false" disabled>Connect model library</button><button data-integration="opencode-undo" data-ready="false" disabled>Undo model library</button><button data-integration="rag" data-ready="false" disabled>Connect local RAG</button><button data-integration="rag-undo" data-ready="false" disabled>Undo local RAG</button></div></section>
-<section class="card page-target" id="integration-diagnostics">
+
+<section class="card page-target" id="opencode-panel" data-workspace="opencode"><div class="section-head"><div><p class="eyebrow">Connections</p><h2>OpenCode integrations</h2></div><span id="opencode-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><div id="integration-status" class="muted small">No integration operation has run in this session.</div><label for="target">OpenCode profile</label><div class="row"><select id="target" disabled><option>Checking available profiles.</option></select><button id="refresh-opencode-profiles" type="button">Refresh profiles</button></div><div id="opencode-profile-readiness" class="muted small" role="status">Checking Windows, macOS, Linux, and WSL OpenCode profiles.</div><p class="muted small">Connect each profile once. Downloaded models and local GGUFs appear in OpenCode’s /models menu. If the service is running in single-model mode, restart it once after connecting.</p><div class="actions" style="margin-top:12px"><button data-integration="opencode" data-ready="false" disabled>Connect model library</button><button data-integration="opencode-undo" data-ready="false" disabled>Undo model library</button><button data-integration="rag" data-ready="false" disabled>Connect local RAG</button><button data-integration="rag-undo" data-ready="false" disabled>Undo local RAG</button></div></section>
+<section class="card page-target" id="integration-diagnostics" data-workspace="opencode">
 <div class="section-head"><div><p class="eyebrow">Troubleshooting</p><h2>OpenCode profile diagnostics</h2></div><button id="refresh-diagnostics">Scan profile configs</button></div>
 <p class="muted small">See which integrations are saved for each user. Run live checks for a profile to test its model API and MCP connections. Open a config location to inspect the files yourself.</p>
 <p id="diagnostic-status" role="status" class="muted small">Select Scan profile configs to begin.</p>
 <div id="diagnostic-profiles"></div>
 </section>
-<section class="card page-target" id="web-search-panel">
+<section class="card page-target" id="web-search-panel" data-workspace="search">
 <div class="section-head"><div><p class="eyebrow">Optional integration</p><h2>Web search</h2></div><span id="web-search-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
 <p class="muted small">Web search is independent of llama.cpp. Set up the SearXNG service first, then connect the OpenCode profile you want to use. Windows and WSL profiles share the Windows Docker Desktop service.</p>
 <div class="search-steps">
@@ -101,506 +101,17 @@ label{display:block;color:var(--muted);font-size:12px;font-weight:600;margin:12p
 </div>
 </section>
 
-<section class="card" id="activity-panel"><div class="split"><h2>Live activity</h2><div class="actions"><button id="copy-log">Copy log</button><button id="clear-log">Clear log</button></div></div><pre id="log">Waiting for activity…</pre></section>
-<section class="card"><div class="split"><h2>Model files</h2><button id="clear-cache">Remove downloaded cache</button></div><div id="model-files" class="muted small">Loading model files…</div><p class="muted small">Manual files are kept. The cache action only removes tool-downloaded files and requires the service to be stopped.</p></section>
-<section class="card page-target" id="settings-panel"><h2>Settings</h2><form id="settings-form"><label for="context-preset">Context window</label><div class="row"><select id="context-preset"><option value="4096">4,096 tokens</option><option value="8192">8,192 tokens</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option><option value="65536">65,536 tokens</option><option value="custom">Custom value</option></select><input id="context" class="hidden" type="number" min="512" max="1048576" step="512" placeholder="512–1,048,576"><button type="submit">Save context</button></div></form><p id="context-next-step" class="muted small" role="status"></p><button id="context-go-to-service" type="button" class="hidden">Go to next step</button><p class="muted small">OpenCode sends agent instructions, tool definitions and chat together. At 8,192 tokens, even a new session can compact early. Choose a larger window if your model and memory support it, then restart llama.cpp.</p><div class="actions" style="margin-top:14px"><button data-action="uninstall">Remove server image</button></div></section>
-<section class="card"><div class="split"><div><h2 style="margin-bottom:3px">Uninstall everything</h2><div class="muted small">Remove project containers and images, tool-downloaded models, generated data, settings, and app-managed OpenCode connections. Modified or unrelated config entries are preserved; project source files stay.</div></div><button class="danger" id="reset">Review full uninstall</button></div><label class="small"><input id="remove-models" type="checkbox" style="width:auto;margin-right:6px"> Also delete manually added model files</label></section>
-</main><script>
-const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)]; let busy=false, actionPending=false, refreshing=false, imageChoiceInitialized=false, contextChoiceInitialized=false, backendChoicePending=false, modelChoicePending=false, lastModelRefresh=0, suggestionsLoaded=false, actionNotice='', actionNoticeUntil=0, lastCudaCategory=null, searchProfiles=[], searchProfilesError='', openCodeProfiles=[], openCodeProfilesError='';
-let searchProfilesRequest = 0, searchProfilesLoading = false;
-let contextSave = null, savedContextThisSession = null;
-function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function setReadiness(id,state,label){const node=document.getElementById(id);if(!node)return;node.className='status-chip '+state;const copy=node.querySelector('.status-copy');if(copy)copy.textContent=label}
-function statusCard(href,title,index,state,label,headline,detail,action){return '<a class="card status-card is-'+state+'" href="'+href+'" aria-label="'+esc(title+': '+label+'. '+action)+'"><div class="status-card-top"><span class="status-index">'+index+'</span><span class="status-chip '+state+'"><span class="status-dot"></span>'+esc(label)+'</span></div><h2>'+esc(title)+'</h2><div class="value">'+esc(headline)+'</div><p class="status-detail">'+esc(detail)+'</p><div class="status-foot">'+esc(action)+' &rarr;</div></a>'}
-function renderCudaDiagnostics(d){d=d||{};let category=d.category||'unknown';if(category!==lastCudaCategory){$('#cuda-diagnostics-panel').open=d.state==='blocked';lastCudaCategory=category}$('#cuda-diagnostic-summary').textContent=d.summary||'No detailed CUDA diagnostic is available yet.';$('#cuda-diagnostic-facts').textContent=[d.host_gpus?.length?'Windows NVIDIA GPU: '+d.host_gpus.join(', '):'',d.driver?'Windows NVIDIA driver: '+d.driver:'',d.windows_build?'Windows build: '+d.windows_build:'',d.docker_os?'Docker engine OS type: '+d.docker_os:'',d.docker_server_version?'Docker Engine version: '+d.docker_server_version:'',d.compose_version?'Docker Compose version: '+d.compose_version:'',d.docker_wsl_engine?'Docker Desktop WSL 2 engine setting: '+d.docker_wsl_engine:'',d.wsl_status?'WSL version/status:\n'+d.wsl_status:''].filter(Boolean).join('\n')||'No host GPU details were reported.';$('#cuda-docker-output').textContent=d.docker_output||'No Docker error output is available.';$('#cuda-test-command').textContent=d.test_command||'The GPU test command is unavailable until an NVIDIA GPU is detected.';let steps=$('#cuda-next-steps');steps.replaceChildren();for(const step of d.next_steps||[]){let li=document.createElement('li');li.textContent=step;steps.appendChild(li)}}
-function focusPanel(selector){const target=document.querySelector(selector);if(!target)return;target.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'center'});target.classList.remove('attention');void target.offsetWidth;target.classList.add('attention');target.setAttribute('tabindex','-1');target.focus({preventScroll:true});if(selector==='#model-panel')window.setTimeout(()=>document.querySelector('#model')?.focus(),450);window.setTimeout(()=>target.classList.remove('attention'),1900)}
-document.addEventListener('click',event=>{const link=event.target.closest('a.status-card');if(!link)return;const target=document.querySelector(link.getAttribute('href'));if(!target)return;event.preventDefault();target.scrollIntoView({behavior:'smooth',block:'center'});history.replaceState(null,'',link.getAttribute('href'));target.classList.remove('attention');void target.offsetWidth;target.classList.add('attention');target.setAttribute('tabindex','-1');target.focus({preventScroll:true});window.setTimeout(()=>target.classList.remove('attention'),1900)})
-async function get(path){let r=await fetch(path);return r.json()}
-async function post(path,data){let r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data||{})});return r.json()}
-function status(s) {
-  window.currentStatus = s;
-  if (!imageChoiceInitialized) {
-    $('#profile').value = s.backend_profile || 'cpu';
-    $('#mode').value = s.image_mode || 'prebuilt';
-    imageChoiceInitialized = true;
-  }
-  if (backendChoicePending && s.backend_profile === $('#profile').value && s.image_mode === $('#mode').value) {
-    backendChoicePending = false;
-  }
-  if (modelChoicePending && s.model && $('#model').value.trim() === s.model) {
-    modelChoicePending = false;
-  }
-  if (!contextChoiceInitialized) {
-    const current = String(s.context || '8192');
-    const hasPreset = [...$('#context-preset').options].some(option => option.value === current);
-    $('#context-preset').value = hasPreset ? current : 'custom';
-    if (!hasPreset) {
-      $('#context').value = current;
-      $('#context').classList.remove('hidden');
-    }
-    contextChoiceInitialized = true;
-  }
-
-  const needsImage = !s.image_installed || backendChoicePending;
-  const needsModel = !s.model && !s.router_mode;
-  const modelSelectionPending = Boolean(modelChoicePending && $('#model').value.trim() !== (s.model || ''));
-  const dockerReady = String(s.docker || '').startsWith('Ready');
-  const cudaReady = Boolean(s.cuda_ready);
-  const selectedProfile = $('#profile').value || s.backend_profile || 'cpu';
-  const selectedMode = $('#mode').value || s.image_mode || 'prebuilt';
-  const driverParts = String(s.nvidia_driver || '').match(/\d+/g) || [];
-  const prebuiltDriverTooOld = selectedProfile === 'cuda' && selectedMode === 'prebuilt' && driverParts.length >= 2 && (Number(driverParts[0]) < 572 || (Number(driverParts[0]) === 572 && Number(driverParts[1]) < 61));
-  const systemReady = dockerReady && !s.compose_issue && (selectedProfile !== 'cuda' || (cudaReady && !prebuiltDriverTooOld));
-  const serviceReady = !needsImage && !needsModel && systemReady;
-  const serviceActive = Boolean(s.service_running);
-  const serviceRunning = serviceActive && s.service_state === 'RUNNING';
-  const serviceFailed = s.service_state === 'FAILED';
-  const serviceStarting = serviceActive && s.service_state === 'STARTING';
-  const serviceHref = needsImage ? '#backend-panel' : needsModel ? '#model-panel' : '#service-panel';
-  const modelValue = s.router_mode ? 'Model library' : s.model || 'Not selected';
-  const imageMismatch = Boolean(s.running_image && s.image_installed && s.running_image !== s.image);
-  const routerMismatch = serviceRunning && s.router_mode !== s.running_router_mode;
-  const contextMismatch = serviceActive && s.running_context !== s.context;
-  const serviceNeedsRestart = serviceRunning && (imageMismatch || routerMismatch || contextMismatch);
-  const restartDetail = contextMismatch && routerMismatch
-    ? 'Restart llama.cpp to apply the saved context window and model library settings.'
-    : contextMismatch ? 'Restart llama.cpp to apply the saved context window of ' + s.context + ' tokens.'
-    : routerMismatch ? 'Restart llama.cpp to apply the saved model library setting.'
-    : '';
-  const imageDetail = backendChoicePending
-    ? 'Selection changed; install to apply'
-    : !s.image_installed
-    ? 'Selected image missing: ' + s.image
-    : imageMismatch
-      ? 'Running service uses ' + s.running_image + '; restart to switch'
-      : s.image;
-  const modelDetail = modelSelectionPending
-    ? 'New choice is in the field; download to apply'
-    : s.router_mode && !s.model
-    ? 'Models load on demand'
-    : s.port
-      ? 'Host port ' + s.port
-      : 'Choose a model to start';
-
-  const backendState = needsImage ? 'pending' : 'ok';
-  const backendLabel = backendChoicePending ? 'Apply changes' : needsImage ? 'Install image' : 'Installed';
-  const modelState = needsImage ? 'neutral' : needsModel || modelSelectionPending ? 'pending' : 'ok';
-  const modelLabel = needsImage ? 'After image' : modelSelectionPending ? 'Review selection' : needsModel ? 'Choose model' : s.router_mode && !s.model ? 'Router ready' : 'Configured';
-  const systemLabel = !dockerReady ? 'Docker needed' : s.compose_issue ? 'Compose issue' : selectedProfile === 'cuda' && !cudaReady ? 'CUDA needed' : prebuiltDriverTooOld ? 'Driver update' : 'Checks passed';
-  const systemState = systemReady ? 'ok' : !dockerReady || s.compose_issue ? 'error' : 'pending';
-  const serviceState = serviceFailed ? 'error' : serviceNeedsRestart ? 'pending' : serviceRunning ? 'ok' : serviceStarting ? 'pending' : serviceReady ? 'ok' : 'pending';
-  const serviceLabel = serviceFailed ? 'Failed' : serviceNeedsRestart ? 'Restart to apply' : serviceRunning ? 'Running' : serviceStarting ? 'Starting' : needsImage ? 'Needs image' : needsModel ? 'Needs model' : !systemReady ? 'Check system' : 'Ready to start';
-  const serviceHeadline = serviceNeedsRestart ? 'Running · restart required' : serviceRunning ? 'Service is running' : serviceFailed ? 'Service needs attention' : serviceStarting ? 'Model is loading' : serviceReady ? 'Ready to start' : 'Setup in progress';
-  const serviceDetail = restartDetail || (serviceNeedsRestart ? 'The running service uses ' + s.running_image + '. Restart to apply ' + s.image + '.' : serviceRunning ? (s.service_detail || 'The server is online and accepting requests.') : serviceFailed ? (s.service_detail || 'Review the latest activity output for the startup error.') : serviceStarting ? (s.service_detail || 'The model is loading; wait for startup to complete.') : !systemReady ? (s.compose_issue ? 'Docker Compose needs attention: ' + s.compose_issue : selectedProfile === 'cuda' ? 'CUDA checks are not passing. Review the GPU diagnostics below.' : 'Docker is not ready. Review the system requirements below.') : s.service_detail || (needsImage ? 'Install the selected server image first.' : needsModel ? 'Choose a model to continue.' : 'Review the system checks below.'));
-  const backendHeadline = backendChoicePending ? selectedProfile.toUpperCase() + ' · ' + (selectedMode === 'prebuilt' ? 'Official image' : 'Source build') : s.backend || selectedProfile.toUpperCase();
-  const modelHeadline = modelValue;
-  const systemHeadline = dockerReady ? (selectedProfile === 'cuda' ? (s.gpu || 'CUDA GPU') : 'Docker is ready') : (s.docker || 'Docker unavailable');
-  const systemDetail = selectedProfile === 'cuda' ? (s.cuda_detail || s.gpu || 'CUDA readiness is unavailable.') : (s.compose_issue || 'Docker and Compose are ready; GPU access is optional in CPU mode.');
-  const searchService = s.searxng || {};
-  const selectedSearchProfile = searchProfiles.find(item => String(item.Label || '') === $('#search-target').value) || searchProfiles[0];
-  const searchConfigured = Boolean(selectedSearchProfile?.Configured);
-  const searchCardState = searchProfilesLoading ? 'neutral' : searchService.running ? (searchConfigured ? 'ok' : 'pending') : searchService.state === 'unavailable' ? 'error' : 'neutral';
-  const searchCardLabel = searchProfilesLoading ? 'Checking profile' : searchConfigured ? (searchService.running ? 'Configured' : 'Service stopped') : searchService.running ? 'Ready to install' : searchService.state === 'unavailable' ? 'Docker needed' : 'Optional';
-  const searchCardHeadline = searchConfigured ? 'OpenCode profile configured' : searchService.running ? 'SearXNG is running' : 'Set up local web search';
-  const searchCardDetail = searchConfigured ? (searchService.running ? 'Restart OpenCode and confirm the MCP in /mcps.' : 'Start SearXNG before using the configured connection.') : searchService.running ? 'Choose an OpenCode profile, then select Install.' : 'Start SearXNG, then install Web Search for an OpenCode profile.';
-  const statusMarkup =
-    statusCard('#requirements-panel','Docker / GPU','00',systemState,systemLabel,systemHeadline,systemDetail,systemReady?'System ready':'Review system checks') +
-    statusCard('#backend-panel','Backend','01',backendState,backendLabel,backendHeadline,imageDetail || 'No image selected',needsImage?'Review server image':'View installed image') +
-    statusCard(needsImage?'#backend-panel':'#model-panel','Model','02',modelState,modelLabel,modelHeadline,modelDetail,needsImage?'Install image first':needsModel?'Choose a model':'View model settings') +
-     statusCard(serviceHref,'Service','03',serviceState,serviceLabel,serviceHeadline,serviceDetail,serviceRunning?serviceNeedsRestart?'Restart the service':'Open service controls':serviceFailed?'Review activity':serviceReady?'Start the service':needsImage?'Install server image':needsModel?'Choose a model':'Review system checks') +
-     statusCard('#web-search-panel','Web search','04',searchCardState,searchCardLabel,searchCardHeadline,searchCardDetail,'Manage web search');
-  if ($('#status').innerHTML !== statusMarkup) $('#status').innerHTML = statusMarkup;
-  const overall = $('#global-readiness');
-  const overallLabel = $('#global-readiness-label');
-  const selectionNeedsApply = backendChoicePending || modelSelectionPending;
-  overall.className = 'global-readiness ' + (serviceFailed ? 'failed' : serviceNeedsRestart || selectionNeedsApply || !serviceReady && !serviceRunning && !serviceStarting ? 'attention' : 'ready');
-  overallLabel.textContent = serviceFailed ? 'Service needs attention' : serviceNeedsRestart ? 'Restart to apply changes' : backendChoicePending ? 'Apply backend selection' : modelSelectionPending ? 'Review model selection' : serviceRunning ? 'Service running' : serviceStarting ? 'Service starting' : serviceReady ? 'Ready to start' : systemReady ? 'Setup in progress' : 'Check requirements';
-  setReadiness('backend-readiness',needsImage?'pending':'ok',backendChoicePending?'Apply changes':needsImage?'Install image':'Installed');
-  setReadiness('model-readiness',needsImage?'neutral':needsModel||modelSelectionPending?'pending':'ok',needsImage?'After image':modelSelectionPending?'Review selection':needsModel?'Choose model':s.router_mode&&!s.model?'Router ready':'Configured');
-  setReadiness('service-readiness',serviceState,serviceLabel);
-  setReadiness('system-readiness',systemState,systemLabel);
-  $('#docker-readiness').textContent = s.docker || 'Status unavailable';
-  $('#gpu-readiness').textContent = selectedProfile === 'cuda' ? (s.cuda_detail || s.gpu || 'Status unavailable') : 'Not required for the CPU backend';
-  renderCudaDiagnostics(s.cuda_diagnostics);
-  $('#requirements-guidance').textContent = !dockerReady
-    ? 'Docker is not ready. Installations and service actions are blocked until the Linux Docker Engine and Compose v2 checks pass.'
-    : s.compose_issue
-      ? 'Docker is running, but the saved Compose configuration failed validation: ' + s.compose_issue + ' The chosen profile and image are checked again before install.'
-    : selectedProfile === 'cuda' && !cudaReady
-      ? 'CUDA is not ready: ' + (s.cuda_detail || 'Docker GPU access was not verified.') + ' Switch to CPU, or fix the NVIDIA/WSL/Docker setup and retry.'
-      : prebuiltDriverTooOld
-        ? 'Docker can access the GPU, but this prebuilt CUDA image needs NVIDIA driver 572.61 or newer; detected ' + s.nvidia_driver + '. Update the Windows driver or choose Build from source before installing.'
-      : selectedProfile === 'cuda'
-        ? 'CPU checks and the Docker CUDA smoke test passed. The image source is checked again before any build starts.'
-        : 'Base checks passed: Linux Docker Engine and Compose v2. The exact configuration and image source for your selection are checked before any build starts.';
-  $('#image-guidance').textContent = needsImage
-    ? backendChoicePending
-      ? 'Apply your selected backend and image here before choosing or downloading a model.'
-      : 'Install the selected server image here before downloading a model.'
-    : 'Step 1 complete. The selected server image is installed; continue to Step 2.';
-  $('#image-form button[type=submit]').textContent = backendChoicePending ? 'Install selected image' : needsImage ? 'Install server image' : 'Reinstall selected image';
-  if (needsImage && !$('#model-feedback').textContent.startsWith('Selected example filled the field.')) {
-    $('#model-feedback').textContent = 'Step 1 is required: install the server image above. Then choose a model and download it.';
-  } else if ($('#model-feedback').textContent.startsWith('Step 1 is required:') || $('#model-feedback').textContent.startsWith('Nothing was downloaded.') || $('#model-feedback').textContent.startsWith('Install the server image in Step 1 first.') || $('#model-feedback').textContent.startsWith('Install the selected server image in Step 1')) {
-    $('#model-feedback').textContent = 'Step 1 complete. Choose an example to fill the model field, then click Download & start.';
-  }
-  $('#service-guidance').textContent = needsImage
-    ? 'Install the server image in Step 1 first.'
-      : imageMismatch
-        ? 'The selected image is ready, but the running service uses ' + s.running_image + '. Restart the service to apply it.'
-      : needsModel
-        ? 'Choose a model in Step 2. Download & start fetches it if needed, then starts the service; it is ready after the model loads.'
-        : s.router_mode && !s.model
-          ? 'Router mode is enabled. Start now, then load a model afterward.'
-          : 'Model selected. Start or restart; an uncached model downloads while the service starts.';
-  $('[data-action="start"]').textContent = s.service_running ? 'Service already running' : needsImage ? 'Install image first' : needsModel ? 'Choose model first' : 'Start service';
-  if (s.router_mode && !needsImage && !modelChoicePending) {
-    $('#model-feedback').textContent = 'Add a model to the shared library, then choose it in OpenCode’s /models menu.';
-  }
-  $('#model-form button[type=submit]').textContent = s.router_mode ? 'Download to library' : s.service_running ? 'Download & switch model' : 'Download & start';
-  renderContextStatus(s);
-  if (s.service_running) $('#service-guidance').textContent = restartDetail || (s.service_state === 'STARTING'
-    ? 'The service is starting. Wait for the model to finish loading, or use Stop or Restart.'
-    : 'The service is already running. Use Stop or Restart below; Start is unavailable while it is running.');
-
-  const links = [];
-  if (s.port) {
-    links.push('<a href="http://localhost:' + s.port + '/" target="_blank" rel="noopener">Open llama.cpp chat</a>');
-    links.push('<a href="http://localhost:' + s.port + '/v1/models" target="_blank" rel="noopener">Model API</a>');
-  }
-  $('#service-links').innerHTML = links.join(' | ') || '<span class="muted small">Start the service to see its browser links.</span>';
-  const search = s.searxng || {};
-  const searchRunning = Boolean(search.running);
-  const searchState = String(search.state || 'checking');
-  const searchLabel = $('#searxng-state');
-  searchLabel.textContent = searchState === 'not installed' ? 'Not installed' : searchState === 'unavailable' ? 'Docker unavailable or status unknown' : searchState[0].toUpperCase() + searchState.slice(1);
-  searchLabel.className = 'value ' + (searchRunning ? 'good' : searchState === 'unavailable' ? 'bad' : 'warn');
-  setReadiness('searxng-readiness',searchRunning?'ok':searchState==='unavailable'?'error':searchState==='not installed'?'neutral':'pending',searchRunning?'Running':searchState==='unavailable'?'Docker needed':searchState==='not installed'?'Not installed':'Stopped');
-  $('#searxng-address').innerHTML = searchRunning
-    ? 'Local search page: <a href="' + esc(search.url) + '" target="_blank" rel="noopener">' + esc(search.url) + '</a>'
-    : 'SearXNG is separate from the llama.cpp model service.';
-  const searchStart = $('[data-action="searxng-start"]');
-  searchStart.textContent = searchRunning ? 'SearXNG already running' : searchState === 'not installed' ? 'Install & start SearXNG' : 'Start SearXNG';
-  searchStart.disabled = busy || actionPending || searchRunning || searchState === 'unavailable';
-  $('[data-action="searxng-stop"]').disabled = busy || actionPending || !searchRunning;
-  $('[data-action="searxng-restart"]').disabled = busy || actionPending || !searchRunning;
-  const states = Object.entries(s.integrations || {});
-  $('#integration-status').innerHTML = states.length
-    ? states.map(([key, value]) => '<div class="' + (value.ok ? 'good' : 'bad') + '"><b>' + esc(key) + '</b>: ' + esc(value.message) + '</div>').join('')
-    : 'No integration operation has run in this session.';
-  renderDownloadCheckpoints(s.download_checkpoints || []);
-  updatePrimaryStep();
-  if (searchProfiles.length) updateSearchProfileReadiness();
-}
-function renderDownloadCheckpoints(models) {
-  const panel = $('#model-resume');
-  const list = $('#model-resume-list');
-  panel.classList.toggle('hidden', !models.length);
-  const key = JSON.stringify(models);
-  if (list.dataset.models === key) return;
-  list.dataset.models = key;
-  list.replaceChildren();
-  for (const model of models) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = 'Resume ' + model;
-    button.onclick = () => action('model', {model});
-    list.append(button);
-  }
-  syncActionButtons();
-}
-function contextNextStep(s) {
-  if (s.service_running && s.running_context === s.context) return null;
-  if (!String(s.docker || '').startsWith('Ready')) {
-    return {panel: '#requirements-panel', label: 'Review requirements', detail: 'Get Docker ready, then start llama.cpp to apply it.'};
-  }
-  if (!s.image_installed || backendChoicePending) {
-    return {panel: '#backend-panel', label: 'Go to server image', detail: 'Install the server image in Step 1, then start llama.cpp to apply it.'};
-  }
-  if (!s.model && !s.router_mode) {
-    return {panel: '#model-panel', label: 'Go to model setup', detail: 'Choose a model in Step 2 and start llama.cpp to apply it.'};
-  }
-  return s.service_running
-    ? {panel: '#service-panel', label: 'Go to Restart service', detail: 'Choose Restart service to apply it. This interrupts active requests.'}
-    : {panel: '#service-panel', label: 'Go to Start service', detail: 'Choose Start service to apply it.'};
-}
-function renderContextStatus(s) {
-  const tokens = Number(s.context).toLocaleString();
-  const next = contextNextStep(s);
-  const settingsMessage = next ? 'Saved context: ' + tokens + ' tokens. ' + next.detail
-    : 'The running service is configured for ' + tokens + ' tokens.';
-  const feedback = $('#context-next-step');
-  if (feedback.textContent !== settingsMessage) feedback.textContent = settingsMessage;
-  const jump = $('#context-go-to-service');
-  jump.classList.toggle('hidden', !next);
-  if (next) jump.textContent = next.label;
-  const contextSavedHere = savedContextThisSession === Number(s.context);
-  const highlightStart = contextSavedHere && next?.panel === '#service-panel' && !s.service_running;
-  const highlightRestart = Boolean(s.service_running && s.running_context !== s.context && next?.panel === '#service-panel');
-  $('[data-action="start"]').classList.toggle('context-next-action', highlightStart);
-  $('[data-action="restart"]').classList.toggle('context-next-action', highlightRestart);
-  const serviceMessage = $('#service-context');
-  serviceMessage.hidden = false;
-  serviceMessage.textContent = s.service_running && s.running_context !== s.context
-    ? 'Context in current service: ' + Number(s.running_context).toLocaleString() + ' tokens. Saved: ' + tokens + ' tokens.'
-    : s.service_running ? 'Service context setting: ' + tokens + ' tokens.' +
-      (contextSavedHere && s.service_state === 'RUNNING' ? ' If an existing OpenCode chat still shows the old limit, open a fresh chat.' : '')
-    : 'Context on next start: ' + tokens + ' tokens.';
-}
-function finishContextSave(o) {
-  if (!contextSave || o.started !== contextSave.started || o.running) return;
-  if (o.success !== true) { contextSave = null; return; }
-  const s = window.currentStatus;
-  if (!s || Number(s.context) !== contextSave.tokens) return;
-  savedContextThisSession = contextSave.tokens;
-  contextSave = null;
-  const next = contextNextStep(s);
-  renderContextStatus(s);
-  if (next) focusPanel(next.panel);
-}
-$('#context-go-to-service').onclick = () => {
-  const next = contextNextStep(window.currentStatus || {});
-  if (next) focusPanel(next.panel);
-};
-function updatePrimaryStep() {
-  const s = window.currentStatus || {};
-  const imageButton = $('#image-form button[type=submit]');
-  const modelButton = $('#model-form button[type=submit]');
-  const startButton = $('[data-action="start"]');
-  [imageButton, modelButton, startButton].forEach(button => button.classList.remove('primary'));
-  if (!s.image_installed || backendChoicePending) imageButton.classList.add('primary');
-  else if ((!s.model && !s.router_mode) || modelChoicePending) modelButton.classList.add('primary');
-  else if (!s.service_running) startButton.classList.add('primary');
-}
-function syncActionButtons(){const running=Boolean(window.currentStatus?.service_running),searchRunning=Boolean(window.currentStatus?.searxng?.running),searchUnavailable=window.currentStatus?.searxng?.state==='unavailable';$$('button').forEach(b=>{if(b.id!=='copy-log'&&b.id!=='clear-log'){if(b.dataset.integration){b.disabled=busy||actionPending||b.dataset.ready==='false';return}const action=b.dataset.action;if(action?.startsWith('searxng-')){const name=action.slice('searxng-'.length);b.disabled=busy||actionPending||(name==='start'&&(searchRunning||searchUnavailable))||(['stop','restart'].includes(name)&&!searchRunning);return}b.disabled=busy||actionPending||(action==='start'&&running)||(['stop','restart'].includes(action)&&!running)}})}
-function updateSearchProfileReadiness() {
-  const select = $('#search-target');
-  const profile = searchProfiles.find(item => String(item.Label || item.Id || item.Distro) === select.value) || searchProfiles[0];
-  const install = $('[data-integration="web-search-install"]');
-  const repair = $('[data-integration="web-search-repair"]');
-  const undo = $('[data-integration="web-search-undo"]');
-  if (searchProfilesLoading) {
-    for (const button of [install, repair, undo]) button.dataset.ready = 'false';
-    setReadiness('web-search-readiness', 'neutral', 'Checking profile');
-    syncActionButtons();
-    return;
-  }
-  const installed = Boolean(profile?.Configured);
-  undo.dataset.ready = String(installed);
-  const service = window.currentStatus?.searxng || {};
-  const serviceRunning = Boolean(service.running);
-  if (!profile) {
-    $('#search-profile-readiness').textContent = searchProfilesError || 'No OpenCode profiles were found. Install or open OpenCode, then refresh profiles.';
-    setReadiness('web-search-readiness', service.state === 'unavailable' ? 'error' : 'neutral', service.state === 'unavailable' ? 'Docker needed' : 'Choose profile');
-    install.dataset.ready = 'false';
-    repair.dataset.ready = 'false';
-    syncActionButtons();
-    return;
-  }
-  const host = searchProfiles.find(item => item.Label === 'Windows') || searchProfiles[0];
-  const hostReady = window.searchProfilePlatform === 'windows' ? host?.Docker === 'Available' : profile.Docker === 'Available';
-  const openCodeReady = ['CLI available', 'Desktop available', 'Config found', 'desktop profile found'].includes(profile.OpenCode);
-  const requirementsReady = hostReady && openCodeReady && profile.Docker === 'Available' && profile.Python === 'Available' && !profile.Conflict;
-  const canConnect = serviceRunning && requirementsReady;
-  const blockers = [];
-  if (service.state === 'unavailable' || !hostReady) blockers.push('Docker Desktop is unavailable on Windows. Start it, verify docker info in Windows PowerShell, then refresh profiles.');
-  else if (profile.Docker !== 'Available') blockers.push(String(profile.Label).startsWith('WSL:') ? 'Windows Docker Desktop could not be reached from this WSL user. Check WSL Windows app interop; Linux Docker and Docker Desktop WSL Integration are not required.' : 'Docker is unavailable in this profile. Start Docker and verify docker info.');
-  if (!serviceRunning) blockers.push(installed ? 'Start SearXNG before repairing the connection.' : 'Start SearXNG in Step 1, then choose Install.');
-  if (!openCodeReady) blockers.push(profile.Label === 'Windows' ? 'Open or install OpenCode Desktop, or install the CLI, then refresh profiles.' : 'OpenCode was not found for this WSL user. Switch to the user that has OpenCode, then refresh profiles.');
-  if (profile.Python !== 'Available') blockers.push(profile.Label === 'Windows' ? 'The manager Python environment is missing. Restart it from start.bat, then refresh profiles.' : 'Python 3 is required for safe config updates in this WSL profile. Install it, then refresh profiles.');
-  if (profile.Conflict) blockers.push('Another OpenCode MCP entry already uses llama-cpp-web-search. Rename or remove that entry before connecting.');
-  let note = blockers.join(' ');
-  if (installed) note += (note ? ' ' : '') + 'Web Search is installed for this profile. Repair checks the connection. Undo removes the OpenCode integration.';
-  else if (!note) note = 'Web Search is not installed for this profile. Choose Install to add it.';
-  $('#search-profile-readiness').textContent = note;
-  const readinessState = canConnect ? (profile.Configured ? 'ok' : 'pending') : serviceRunning && !requirementsReady ? 'error' : 'pending';
-  const readinessLabel = installed ? (serviceRunning ? 'Installed' : 'Installed · SearXNG stopped') : canConnect ? 'Ready to install' : serviceRunning ? 'Needs attention' : 'Start SearXNG first';
-  setReadiness('web-search-readiness', readinessState, readinessLabel);
-  install.dataset.ready = String(canConnect && !installed);
-  repair.dataset.ready = String(canConnect && installed);
-  syncActionButtons();
-}
-async function loadSearchProfiles(force = false) {
-  const request = ++searchProfilesRequest;
-  searchProfilesLoading = true;
-  const readiness = $('#search-profile-readiness');
-  const select = $('#search-target');
-  readiness.textContent = 'Checking OpenCode, Docker, and Python for each profile...';
-  select.disabled = true;
-  updateSearchProfileReadiness();
-  try {
-    const data = await get('/api/web-search/profiles' + (force ? '?refresh=1' : ''));
-    if (request !== searchProfilesRequest) return;
-    window.searchProfilePlatform = data.platform || 'linux';
-    searchProfilesError = data.error || '';
-    searchProfiles = Array.isArray(data.profiles) ? data.profiles : [];
-    const previous = select.value;
-    select.replaceChildren();
-    for (const profile of searchProfiles) {
-      const option = document.createElement('option');
-      option.value = String(profile.Label || '');
-      const configState = profile.Configured ? 'MCP configured' : (profile.OpenCode || 'OpenCode missing');
-      option.textContent = profile.Label + ' - ' + configState + ' - Docker ' + (profile.Docker || 'unknown') + ' - Python ' + (profile.Python || 'unknown') + (profile.Conflict ? ' - name conflict' : '');
-      select.appendChild(option);
-    }
-    if (searchProfiles.some(item => item.Label === previous)) select.value = previous;
-  } catch (error) {
-    if (request !== searchProfilesRequest) return;
-    searchProfilesError = 'Could not check profiles. Use Refresh profiles to try again.';
-    searchProfiles = [];
-  } finally {
-    if (request === searchProfilesRequest) {
-      searchProfilesLoading = false;
-      select.disabled = !searchProfiles.length;
-      updateSearchProfileReadiness();
-      if (window.currentStatus) status(window.currentStatus);
-    }
-  }
-}
-function updateOpenCodeProfileReadiness() {
-  const select = $('#target');
-  const profile = openCodeProfiles.find(item => item.Id === select.value) || openCodeProfiles[0];
-  const detected = Boolean(profile?.OpenCode && profile.OpenCode !== 'Not detected');
-  if (profile) select.value = profile.Id;
-  $('#opencode-profile-readiness').textContent = profile
-    ? profile.Label + ' selected · ' + (profile.OpenCode || 'OpenCode not detected') +
-      (profile.Configured ? ' · llama.cpp integration configured' : '') +
-      '. Restart OpenCode after connecting or undoing an integration.'
-    : openCodeProfilesError || 'No OpenCode profile was detected. Install or open OpenCode, then refresh profiles.';
-  setReadiness('opencode-readiness',profile?.Configured?'ok':'neutral',profile?.Configured?'Connected':detected?'Available':'Optional');
-  $$('[data-integration="opencode"],[data-integration="rag"],[data-integration="rag-undo"]')
-    .forEach(button => button.dataset.ready = String(detected));
-  $('[data-integration="opencode-undo"]').dataset.ready = String(Boolean(profile?.Configured));
-  syncActionButtons();
-}
-async function loadOpenCodeProfiles(force=false){const select=$('#target'),readiness=$('#opencode-profile-readiness');readiness.textContent='Checking Windows, macOS, Linux, and WSL OpenCode profiles…';select.disabled=true;try{const data=await get('/api/opencode/profiles'+(force?'?refresh=1':''));openCodeProfilesError=data.error||'';openCodeProfiles=Array.isArray(data.profiles)?data.profiles:[];const previous=select.value;select.replaceChildren();for(const profile of openCodeProfiles){const option=document.createElement('option');option.value=profile.Id;option.textContent=profile.Label+' · '+(profile.OpenCode||'OpenCode profile')+(profile.Configured?' · llama.cpp connected':'');select.appendChild(option)}if(openCodeProfiles.some(item=>item.Id===previous))select.value=previous;select.disabled=!openCodeProfiles.length;updateOpenCodeProfileReadiness()}catch(e){openCodeProfilesError='Could not check OpenCode profiles. Use Refresh profiles to try again.';openCodeProfiles=[];updateOpenCodeProfileReadiness()}}
-function backendSelectionChanged() {
-  const s = window.currentStatus || {};
-  backendChoicePending = !s.backend_profile || $('#profile').value !== s.backend_profile || $('#mode').value !== s.image_mode;
-  if (window.currentStatus) status(s);
-  else updatePrimaryStep();
-}
-function emphasizeModelStep() {
-  if (!window.currentStatus?.image_installed || backendChoicePending) return;
-  modelChoicePending = true;
-  status(window.currentStatus);
-}
-$('#profile').onchange = backendSelectionChanged;
-$('#mode').onchange = backendSelectionChanged;
-$('#model').addEventListener('input', emphasizeModelStep);
-document.addEventListener('click', event => {
-  if (event.target.closest('[data-example-model]')) emphasizeModelStep();
-});
-let diagnosticOperation = null;
-function operation(o){const blocked=o.status==='blocked';busy=!!o.running;if(actionPending&&(o.running||o.success!==null||blocked))actionPending=false;let e=$('#operation');e.className='op '+(o.running?'running':blocked?'blocked':o.success===true?'done':o.success===false?'failed':'');e.style.color=blocked?'var(--amber)':'';if(o.success===false)e.title='The latest details stay visible here; open Live Activity for the full log.';let detail=o.latest?' - '+o.latest:'';let elapsed=o.elapsed?' ('+Math.floor(o.elapsed)+'s)':'';e.textContent=o.running?'Working: '+o.name+elapsed+detail:blocked?'Not started: '+o.latest:o.success===true?o.name+': completed successfully'+detail:o.success===false?'Failed: '+(o.latest&&o.latest!=='Starting'?o.latest:'Open Live Activity for details.'):o.name||'Ready.';if(actionNotice&&Date.now()<actionNoticeUntil){e.className='op failed';e.style.color='';e.textContent=actionNotice}else if(Date.now()>=actionNoticeUntil)actionNotice='';const led=$('#activity-led');led.className='activity-led '+(actionNotice&&Date.now()<actionNoticeUntil?'failed':o.running?'running':o.success===true?'done':o.success===false?'failed':blocked?'blocked':'');if(!o.running && o.success!==null && diagnosticOperation!==o.started && /Installing Web Search|Repairing Web Search|Connecting Web Search|Configuring opencode|Configuring rag|Undoing /.test(o.name||"")){diagnosticOperation=o.started;if(o.name.includes('Web Search'))loadSearchProfiles(true);else loadOpenCodeProfiles();scanDiagnostics()}finishContextSave(o);syncActionButtons()}
-function models(items){$('#model-files').innerHTML=items.length?items.map(m=>`<div class="file-row ${m.downloaded?'downloaded':'manual'}"><span class="file-meta"><b>${m.downloaded?'DOWNLOADED':'MANUAL'}</b> · ${esc(m.name)} <span class="muted">(${esc(m.category)} · ${esc(m.size)})</span></span>${m.downloaded?`<button class="file-delete" data-delete-model="${esc(m.name)}" data-delete-category="${esc(m.category)}">Delete file</button>`:''}</div>`).join(''):'No model files found yet.';$$('[data-delete-model]').forEach(b=>b.onclick=()=>{if(confirm('Delete this downloaded model file?'))action('delete-model',{name:b.dataset.deleteModel,category:b.dataset.deleteCategory})})}
-function suggestions(items){$('#model-examples').innerHTML=items.length?items.map(m=>`<button type="button" data-example-model="${esc(m.model)}">Use ${esc(m.title)} <span class="muted">(${esc(m.size)})</span></button>`).join(''):'No examples available.';$$('[data-example-model]').forEach(b=>b.onclick=()=>{$('#model').value=b.dataset.exampleModel;const action=window.currentStatus?.router_mode?'Download to library':window.currentStatus?.service_running?'Download & switch model':'Download & start';$('#model-feedback').textContent='Selected example filled the field. Review it, then click '+action+' to continue.';$('#model').focus()})}
-async function refresh(forceModels=false){if(refreshing)return;refreshing=true;try{let shouldLoadModels=forceModels||Date.now()-lastModelRefresh>15000;let [s,o,l,m,x]=await Promise.all([get('/api/status'),get('/api/operation'),get('/api/logs'),shouldLoadModels?get('/api/models'):Promise.resolve(null),suggestionsLoaded?Promise.resolve(null):get('/api/suggestions')]);status(s);if(m){models(m.items||[]);lastModelRefresh=Date.now()}if(x){suggestions(x.items||[]);suggestionsLoaded=true}operation(o);const logText=String(l.lines||'Waiting for activity.');$('#log').textContent=logText;const latest=logText.trim().split(/\r?\n/).filter(Boolean).slice(-1)[0]||'Waiting for activity.';const activityLine=o.running?(o.latest&&o.latest!=='Starting'?o.latest:'Working: '+(o.name||'the current operation')):latest;$('#activity-preview').textContent=activityLine;$('#activity-preview').title=activityLine;$('#log').scrollTop=$('#log').scrollHeight}catch(e){$('#operation').textContent='Dashboard connection lost. Refresh the page.';$('#activity-preview').textContent='The manager connection was lost; refresh this page to reconnect.';$('#activity-led').className='activity-led failed'}finally{refreshing=false}}
-function announceActionError(message){actionNotice=message;actionNoticeUntil=Date.now()+15000;let e=$('#operation');e.className='op failed';e.textContent=message;$('#activity-led').className='activity-led failed'}
-async function action(name,data){if(busy||actionPending)return;actionPending=true;syncActionButtons();const labels={'check-cuda':'Checking CUDA and Docker GPU access',install:'Installing the server image',model:window.currentStatus?.router_mode?'Downloading to the model library':'Downloading the model and starting the service',start:'Starting the service',stop:'Stopping the service',restart:'Restarting the service',context:'Saving service settings','web-search-install':'Installing Web Search in OpenCode','web-search-repair':'Repairing Web Search in OpenCode','web-search-undo':'Undoing Web Search','opencode-undo':'Undoing the model library','rag-undo':'Undoing Local RAG',opencode:'Connecting OpenCode','rag':'Setting up local RAG','searxng-start':'Installing or starting SearXNG','searxng-stop':'Stopping SearXNG','searxng-restart':'Restarting SearXNG',uninstall:'Removing the selected image','clear-cache':'Removing downloaded model files','delete-model':'Deleting the selected model'};$('#operation').className='op running';$('#operation').textContent='Sending request: '+(labels[name]||name);$('#activity-led').className='activity-led running';$('#activity-preview').textContent='Request sent. Live output will appear here as it arrives.';try{let r=await post('/api/action',Object.assign({action:name},data||{}));if(r.error){actionPending=false;await refresh(true);announceActionError(r.error);if(name.startsWith('web-search-')){focusPanel('#web-search-panel');loadSearchProfiles(true)}else if(name==='model'){$('#model-feedback').textContent=r.error;if(r.error.includes('Step 1'))focusPanel('#backend-panel');else focusPanel('#model-panel')}else if(['start','restart'].includes(name)){if(r.error.includes('Step 1'))focusPanel('#backend-panel');else if(r.error.includes('Step 2'))focusPanel('#model-panel')}syncActionButtons();return}if(name==='model'&&window.currentStatus?.router_mode){modelChoicePending=false}if(name==='context')contextSave={started:r.started,tokens:Number(data.context)};await refresh(true)}catch(e){actionPending=false;announceActionError('The request could not reach the manager. Check the connection and try again.');if(name.startsWith('web-search-'))focusPanel('#web-search-panel');syncActionButtons()}}
-$$('[data-action]').forEach(b=>b.onclick=()=>{const name=b.dataset.action;if(name==='uninstall'&&!confirm('Remove the llama.cpp container and project images? Your .env file and all downloaded and manual model files will be kept.'))return;if(name==='start'&&window.currentStatus?.service_running){announceActionError('The service is already running. Use Stop or Restart instead.');return}if(['start','restart'].includes(name)){if(!window.currentStatus?.image_installed||backendChoicePending){focusPanel('#backend-panel');return}if(!window.currentStatus?.model&&!window.currentStatus?.router_mode){focusPanel('#model-panel');return}}action(name)});
-$('#model-form').onsubmit=e=>{e.preventDefault();if(!window.currentStatus?.image_installed||backendChoicePending){$('#model-feedback').textContent='Nothing was downloaded. Complete Step 1 above by installing the selected server image, then return here.';focusPanel('#backend-panel');return}let model=$('#model').value.trim();if(!model){$('#model-feedback').textContent='Choose an example or enter a Hugging Face model repository first.';focusPanel('#model-panel');$('#model').focus();return}action('model',{model})};
-$('#image-form').onsubmit=e=>{e.preventDefault();action('install',{profile:$('#profile').value,mode:$('#mode').value,allow_unverified:$('#install-allow-unverified').checked})};
-$('#profile').onchange=backendSelectionChanged;$('#mode').onchange=backendSelectionChanged;
-$('#recheck-cuda').onclick=()=>action('check-cuda');
-$('#copy-cuda-test').onclick=async()=>{let command=window.currentStatus?.cuda_diagnostics?.test_command||'';if(!command){alert('The CUDA test command is not available until an NVIDIA GPU is detected.');return}try{await navigator.clipboard.writeText(command);alert('GPU test command copied. Run it in Windows PowerShell to verify the Docker GPU handoff.')}catch(e){prompt('Copy this GPU test command into Windows PowerShell:',command)}};
-$('#context-preset').onchange=()=>{$('#context').classList.toggle('hidden',$('#context-preset').value!=='custom')};
-$('#settings-form').onsubmit=e=>{e.preventDefault();let value=$('#context-preset').value==='custom'?$('#context').value:$('#context-preset').value;if(!value){announceActionError('Enter a custom context window between 512 and 1,048,576 tokens.');$('#context').focus();return}action('context',{context:value})};
-$('#clear-cache').onclick=()=>{if(confirm('Remove downloaded model files? Manual models are kept.'))action('clear-cache')};
-$('#copy-log').onclick=async()=>{let text=$('#log').textContent||'';try{await navigator.clipboard.writeText(text);alert('The complete activity log was copied.')}catch(e){let area=document.createElement('textarea');area.value=text;document.body.appendChild(area);area.select();document.execCommand('copy');area.remove();alert('The complete activity log was copied.')}};
-$$('[data-integration]').forEach(b=>b.onclick=()=>action(b.dataset.integration,{target:b.dataset.integration.startsWith('web-search-')?$('#search-target').value.trim():$('#target').value.trim()}));
-$('#search-target').onchange=()=>{updateSearchProfileReadiness();if(window.currentStatus)status(window.currentStatus)};$('#refresh-search-profiles').onclick=()=>loadSearchProfiles(true);$('#target').onchange=updateOpenCodeProfileReadiness;$('#refresh-opencode-profiles').onclick=()=>loadOpenCodeProfiles(true);
-function renderDiagnosticReport(container, report) {
-  container.innerHTML = '';
-  for (const root of report.roots) {
-    const path = document.createElement('p');
-    path.className = 'muted small';
-    path.style.overflowWrap = 'anywhere';
-    path.textContent = root;
-    container.append(path);
-  }
-  for (const check of report.checks) {
-    const row = document.createElement('div');
-    row.className = 'file-row';
-    const line = document.createElement('div');
-    const label = document.createElement('strong');
-    label.textContent = check.name + ' · ' + check.status;
-    label.className = ['Passed', 'Configured'].includes(check.status) ? 'good' : ['Failed', 'Incomplete'].includes(check.status) ? 'bad' : 'muted';
-    const detail = document.createElement('div');
-    detail.className = 'muted small';
-    detail.style.whiteSpace = 'pre-wrap';
-    detail.style.overflowWrap = 'anywhere';
-    detail.textContent = check.detail;
-    line.style.minWidth = '0';
-    line.append(label, detail);
-    row.append(line);
-    container.append(row);
-  }
-}
-async function scanDiagnostics(force = false) {
-  const button = $('#refresh-diagnostics');
-  const statusLine = $('#diagnostic-status');
-  const list = $('#diagnostic-profiles');
-  if (button.dataset.scanning === 'yes') return;
-  button.dataset.scanning = 'yes';
-  statusLine.textContent = 'Scanning Windows and Linux user profiles. WSL may take a moment to respond.';
-  try {
-    const data = await get('/api/integration-diagnostics' + (force ? '?refresh=1' : ''));
-    if (data.error) throw new Error(data.error);
-    list.replaceChildren();
-    for (const profile of data.profiles) {
-      const card = document.createElement('article');
-      card.className = 'search-step';
-      card.style.marginBottom = '12px';
-      const title = document.createElement('h3');
-      title.textContent = profile.label + ' · ' + profile.opencode;
-      const report = document.createElement('div');
-      renderDiagnosticReport(report, profile.report);
-      const actions = document.createElement('div');
-      actions.className = 'actions';
-      const live = document.createElement('button');
-      live.textContent = 'Run live checks';
-      const feedback = document.createElement('p');
-      feedback.className = 'muted small';
-      feedback.setAttribute('role', 'status');
-      live.onclick = async () => {
-        live.disabled = true;
-        feedback.textContent = 'Checking the model API, SearXNG, and OpenCode MCP. This may take up to a minute.';
-        try {
-          const result = await post('/api/integration-diagnostics', {profile:profile.id});
-          if (result.error) throw new Error(result.error);
-          renderDiagnosticReport(report, result.report);
-          feedback.textContent = 'Live checks finished. Review each result above.';
-        } catch (error) { feedback.textContent = error.message; }
-        finally { live.disabled = false; }
-      };
-      actions.append(live);
-      for (const file of profile.report.files) {
-        const open = document.createElement('button');
-        open.textContent = 'Open ' + file.path.split(/[\\/]/).pop();
-        open.title = file.path;
-        open.onclick = async () => {
-          try {
-            const result = await post('/api/integration-config-location', {profile:profile.id, file:file.key});
-            if (result.error) throw new Error(result.error);
-            feedback.textContent = result.path;
-          } catch (error) { feedback.textContent = error.message; }
-        };
-        actions.append(open);
-      }
-      card.append(title, report, actions, feedback);
-      list.append(card);
-    }
-    statusLine.textContent = data.profiles.length ? 'Profile files scanned. Run live checks to verify connectivity.' : 'No OpenCode profiles were found.';
-    if (data.warning) statusLine.textContent += ' ' + data.warning;
-  } catch (error) {
-    statusLine.textContent = error.message;
-  } finally { button.dataset.scanning = 'no'; }
-}
-$('#refresh-diagnostics').onclick = () => scanDiagnostics(true);
-setTimeout(() => scanDiagnostics(), 0);
-$('#reset').onclick=()=>{let removeModels=$('#remove-models').checked;let message='Full uninstall removes the project containers and images, all models downloaded by the tool, settings, generated RAG and search data, and app-managed OpenCode connections in Windows, the current macOS/Linux profile, and every registered WSL profile. A RAG-installed Python 3.12 package is removed only when its ownership record confirms the app installed it. ';message+=removeModels?'It will also permanently delete manually added model files.':'Manually added model files will be kept.';message+=' Modified or unrecognized OpenCode entries are left untouched. The project source and Git history remain.';if(confirm(message+' Continue?'))action('reset',{remove_models:removeModels})};$('#clear-log').onclick=()=>post('/api/logs/clear').then(()=>refresh());refresh(true);loadSearchProfiles();loadOpenCodeProfiles();setInterval(()=>refresh(false),4000);
+<section class="card" id="activity-panel" data-workspace="activity"><div class="split"><h2>Live activity</h2><div class="actions"><button id="copy-log">Copy log</button><button id="clear-log">Clear log</button></div></div><pre id="log">Waiting for activity…</pre></section>
+<section class="card page-target" id="model-files-panel" data-workspace="models"><div class="split"><h2>Model files</h2><button id="clear-cache">Remove downloaded cache</button></div><div id="model-files" class="muted small">Loading model files…</div><p class="muted small">Manual files are kept. The cache action only removes tool-downloaded files and requires the service to be stopped.</p></section>
+<section class="card page-target" id="settings-panel" data-workspace="settings"><h2>Settings</h2><form id="settings-form"><label for="context-preset">Context window</label><div class="row"><select id="context-preset"><option value="4096">4,096 tokens</option><option value="8192">8,192 tokens</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option><option value="65536">65,536 tokens</option><option value="custom">Custom value</option></select><input id="context" class="hidden" type="number" min="512" max="1048576" step="512" placeholder="512–1,048,576"><button type="submit">Save context</button><button type="submit" id="context-apply" value="restart" class="hidden">Save and restart</button></div></form><p id="context-next-step" class="muted small" role="status"></p><button id="context-go-to-service" type="button" class="hidden">Go to next step</button><p class="muted small">OpenCode sends agent instructions, tool definitions and chat together. At 8,192 tokens, even a new session can compact early. Choose a larger window if your model and memory support it. Applying it recreates the container with the installed image and keeps your downloaded models.</p><div class="actions" style="margin-top:14px"><button data-action="uninstall">Remove server image</button></div></section>
+<section class="card page-target maintenance-card" id="uninstall-panel" data-workspace="settings"><div class="split"><div><h2 style="margin-bottom:3px">Uninstall everything</h2><div class="muted small">Remove project containers and images, tool-downloaded models, generated data, settings, and app-managed OpenCode connections. Modified or unrelated config entries are preserved; project source files stay.</div></div><button class="danger" id="reset">Review full uninstall</button></div><label class="small"><input id="remove-models" type="checkbox" style="width:auto;margin-right:6px"> Also delete manually added model files</label></section>
+</main></div></div><script>
+/* DASHBOARD_SCRIPT */
 </script></body></html>'''
+_ASSETS = Path(__file__).with_name("web_assets")
+PAGE = PAGE.replace("/* DASHBOARD_STYLES */", (_ASSETS / "dashboard.css").read_text(encoding="utf-8"))
+PAGE = PAGE.replace("/* DASHBOARD_SCRIPT */", (_ASSETS / "dashboard.js").read_text(encoding="utf-8"))
+
 
 
 class WebManager(Manager):
@@ -851,6 +362,8 @@ class Dashboard:
             "running_router_mode": self.manager.container_uses_router(container),
             "context": env.get("LLAMA_CTX", "8192"),
             "running_context": self.manager.container_env(container).get("LLAMA_CTX", "8192"),
+            "saved_bind": env.get("LLAMA_BIND", "127.0.0.1"),
+            "running_bind": self.manager.container_bind(container),
             "port": port or env.get("LLAMA_PORT", ""),
             "docker": "Ready · Linux engine + Compose v2" if not docker_issues else docker_issues[0],
             "gpu": gpu[0].get("name", "NVIDIA GPU detected") if gpu else "CPU available",
@@ -955,6 +468,12 @@ class Dashboard:
         return [{"title": title, "model": model, "size": self.manager.format_size(size)} for title, model, size in self.manager.suggestions]
 
     def delete_model_file(self, category: str, name: str) -> bool:
+        if self.manager.docker("info", quiet=True, timeout=5).returncode:
+            self.log("Docker is unavailable. Connect Docker so the manager can verify llama.cpp is stopped.")
+            return False
+        if ((self.manager.inspect() or {}).get("State") or {}).get("Running"):
+            self.log("Stop llama.cpp before deleting model files.")
+            return False
         if category == "Downloaded":
             root = ROOT / "models" / "downloaded"
         elif category == "Legacy cache":
@@ -984,14 +503,16 @@ class Dashboard:
             snapshot = dict(self.operation)
         started = float(snapshot.get("started") or 0)
         if started:
-            snapshot["elapsed"] = max(0.0, (time.time() if snapshot.get("running") else float(snapshot.get("finished") or time.time())) - started)
+            snapshot["elapsed"] = max(0.0, (time.monotonic() if snapshot.get("running") else float(snapshot.get("finished") or time.monotonic())) - started)
         return snapshot
 
-    def start_operation(self, name: str, fn: Callable[[], Any]) -> bool:
+    def start_operation(self, name: str, fn: Callable[[], Any]) -> float | None:
         with self.operation_lock:
             if self.operation.get("running"):
-                return False
-            self.operation = {"running": True, "name": name, "status": "running", "success": None, "latest": "Starting", "started": time.time(), "finished": 0.0}
+                return None
+            started = time.monotonic()
+            self.operation = {"running": True, "name": name, "status": "running", "success": None,
+                              "latest": "Starting", "started": started, "finished": 0.0}
 
         def worker() -> None:
             self.log(f"--- {name} ---")
@@ -1021,12 +542,12 @@ class Dashboard:
                     "status": status,
                     "success": None if blocked_reason else success,
                     "latest": blocked_reason or self.operation.get("latest", ""),
-                    "started": self.operation.get("started", 0.0),
-                    "finished": time.time(),
+                    "started": started,
+                    "finished": time.monotonic(),
                 }
 
         threading.Thread(target=worker, name="llama-web-operation", daemon=True).start()
-        return True
+        return started
 
     def diagnostic_profiles(self, *, force: bool = False):
         models = self.opencode_profiles(force=force)
@@ -1234,8 +755,11 @@ class Handler(BaseHTTPRequestHandler):
         data = self.body(); action = str(data.get("action", "")).strip()
         manager = self.dashboard.manager
         def start(name: str, fn: Callable[[], Any]) -> None:
-            if not self.dashboard.start_operation(name, fn): self.send_json({"error": "Another operation is already running."}, 409)
-            else: self.send_json({"ok": True, "started": self.dashboard.operation_snapshot()["started"]})
+            started = self.dashboard.start_operation(name, fn)
+            if started is None:
+                self.send_json({"error": "Another operation is already running."}, 409)
+            else:
+                self.send_json({"ok": True, "started": started})
         if action in ("start", "restart"):
             container = manager.inspect()
             if action == "start" and bool((container or {}).get("State", {}).get("Running")):
@@ -1268,20 +792,26 @@ class Handler(BaseHTTPRequestHandler):
             name = f"Adding {model} to the model library" if manager.router_enabled(manager.env()) else (
                 f"Downloading and {'switching to' if was_running else 'starting'} {model}")
             start(name, lambda: self.dashboard.download_model(model)); return
-        if action == "context":
+        if action in ("context", "context-apply"):
             value = str(data.get("context", ""))
             if not value.isdigit() or not 512 <= int(value) <= 1048576: self.send_json({"error": "Context must be between 512 and 1,048,576."}, 400); return
             def save_context() -> bool:
                 manager.set_env({"LLAMA_CTX": str(int(value))})
+                if action == "context-apply":
+                    self.dashboard.log(f"Saved {int(value):,} tokens. Restarting with the installed image. Model files will be kept.")
+                    return manager.start_service(restart=True)
                 self.dashboard.log(f"Saved a context window of {int(value):,} tokens. Start or restart llama.cpp to apply a changed value.")
                 return True
-            start("Saving context window", save_context)
+            start("Applying context window" if action == "context-apply" else "Saving context window", save_context)
             return
         if action == "clear-cache":
             if (manager.inspect() or {}).get("State", {}).get("Running"):
                 self.send_json({"error": "Stop the service before removing downloaded model files."}, 400); return
             start("Removing downloaded model cache", self.dashboard.clear_model_cache); return
         if action == "delete-model":
+            if ((manager.inspect() or {}).get("State") or {}).get("Running"):
+                self.send_json({"error": "Stop llama.cpp before removing downloaded model files."}, 409)
+                return
             category = str(data.get("category", ""))
             name = str(data.get("name", ""))
             start("Deleting downloaded model file", lambda: self.dashboard.delete_model_file(category, name)); return
@@ -1345,7 +875,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def _free_port(preferred: int, bind: str) -> int:
-    for port in range(preferred, preferred + 100):
+    if not 1 <= preferred <= 65535:
+        preferred = 8765
+    for offset in range(100):
+        port = (preferred - 1 + offset) % 65535 + 1
         try:
             with socket.socket() as sock:
                 sock.bind((bind, port)); return port
@@ -1357,15 +890,6 @@ def _free_port(preferred: int, bind: str) -> int:
 def run(manager: Manager, *, network: bool = False) -> int:
     dashboard = Dashboard(network, readiness_source=manager)
     bind = "0.0.0.0" if network else "127.0.0.1"
-    container = manager.inspect()
-    if (container or {}).get("State", {}).get("Running"):
-        bindings = (((container.get("HostConfig") or {}).get("PortBindings") or {}).get("8080/tcp") or [])
-        current_bind = str(bindings[0].get("HostIp", "")) if bindings else ""
-        if current_bind and current_bind != bind:
-            manager.say("Updating the llama.cpp service binding for the selected browser mode...", "cyan")
-            profile, mode = manager.selected_backend(container)
-            if not manager.start_compose(profile, mode, build=False):
-                manager.say("The browser manager will still open, but the existing llama.cpp binding could not be changed.", "yellow")
     try:
         preferred = int(manager.env().get("LLAMA_MANAGER_PORT", "8765"))
     except ValueError:
