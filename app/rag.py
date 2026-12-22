@@ -314,7 +314,7 @@ class RagManager:
         return result.returncode
 
     # ---- OpenCode MCP connection -------------------------------------------
-    def connect_opencode(self, *, target: str = "wsl", distro: str | None = None) -> bool:
+    def connect_opencode(self, *, target: str = "wsl", distro: str | None = None, user: str | None = None) -> bool:
         config = self.load_config()
         source = str(config.get("source_dir", "")).strip()
         if not source:
@@ -331,7 +331,7 @@ class RagManager:
         settings_path = self.ensure_settings(paths)
         if target in ("windows", "linux"):
             return self._register_windows(source, paths, python, settings_path)
-        return self._register_wsl(source, paths, python, settings_path, distro=distro)
+        return self._register_wsl(source, paths, python, settings_path, distro=distro, user=user)
 
     def _server_command(self, source: str, paths: dict[str, Path], python: Path, settings_path: Path, *, wsl: bool) -> list[str]:
         if wsl:
@@ -376,10 +376,13 @@ class RagManager:
         self.parent.say("Restart OpenCode, then run /mcps to confirm it is connected.", "cyan")
         return True
 
-    def _register_wsl(self, source: str, paths: dict[str, Path], python: Path, settings_path: Path, *, distro: str | None = None) -> bool:
-        # Ask which WSL distro to target, then write the MCP server into that
-        # distro's OpenCode config (the same pattern as the web-search setup).
-        distro = distro or self._choose_wsl_distro()
+    def _register_wsl(self, source: str, paths: dict[str, Path], python: Path, settings_path: Path, *, distro: str | None = None, user: str | None = None) -> bool:
+        # Select a detected distro/user profile so the config is written for
+        # the same Linux account that actually runs OpenCode.
+        if not distro:
+            selected = self._choose_wsl_profile()
+            if selected:
+                distro, user = selected
         if not distro:
             return False
         server = self._server_command(source, paths, python, settings_path, wsl=True)
@@ -395,48 +398,55 @@ class RagManager:
             "printf %s " + helper_b64 + " | base64 -d > \"$helper\"\n"
             "printf %s " + payload_b64 + " | base64 -d | python3 \"$helper\" --add-entry \"$config\" localrag -\n"
         )
-        result = self._run_wsl(script, distro)
+        result = self._run_wsl(script, distro, user)
         if result.returncode != 0:
-            self.parent.say(f"Could not register localrag in WSL distro '{distro}'.", "red")
+            self.parent.say(f"Could not register localrag in WSL distro '{distro}' for user '{user or 'default'}'.", "red")
             if result.stdout.strip():
                 self.parent.say(result.stdout.strip(), "red")
             return False
         if result.stdout.strip():
             self.parent.say(result.stdout.strip(), "gray")
-        self.parent.say(f"Registered 'localrag' MCP server in the WSL OpenCode profile: {distro}", "green")
+        self.parent.say(f"Registered 'localrag' MCP server in the WSL OpenCode profile: {distro} ({user or 'default user'})", "green")
         self.parent.say("Restart OpenCode in that distro, then run /mcps to confirm it is connected.", "cyan")
         return True
 
-    def _choose_wsl_distro(self) -> str | None:
-        if self.windows:
-            result = self.parent.run(["wsl.exe", "--list", "--quiet"], capture=True, quiet=True)
-            distros = [line.strip().lstrip("*").strip().replace("\x00", "")
-                       for line in result.stdout.splitlines() if line.strip()]
-            distros = [d for d in distros if d and not d.lower().startswith("docker-desktop")]
-        else:
-            result = self.parent.run(["wsl.exe", "--list", "--quiet"], capture=True, quiet=True)
-            distros = [line.strip().lstrip("*").strip().replace("\x00", "")
-                       for line in result.stdout.splitlines() if line.strip()]
-            distros = [d for d in distros if d and not d.lower().startswith("docker-desktop")]
-        if not distros:
-            self.parent.say("No WSL distributions found.", "yellow")
+    def _choose_wsl_profile(self) -> tuple[str, str] | None:
+        if not self.windows:
+            self.parent.say("WSL profile selection is available from the Windows manager.", "yellow")
             return None
-        self.parent.say("\nSelect a WSL distribution to configure:", "cyan")
-        for i, d in enumerate(distros, 1):
-            self.parent.say(f"  {i}. {d}")
-        choice = self.parent.ask(f"Choose [1-{len(distros)}], or 0 to cancel: ", "")
-        if choice.isdigit() and 1 <= int(choice) <= len(distros):
-            return distros[int(choice) - 1]
+        helper = Path(__file__).resolve().parent.parent / "docker" / "opencode-configure.ps1"
+        result = self.parent.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper), "-ListTargetsJson"],
+            capture=True, quiet=True,
+        )
+        try:
+            profiles = json.loads(result.stdout).get("Profiles", []) if result.returncode == 0 else []
+        except (ValueError, AttributeError):
+            profiles = []
+        profiles = [profile for profile in profiles if profile.get("Available") and profile.get("Distro")]
+        if not profiles:
+            self.parent.say("No installed OpenCode profile was detected in WSL. Install or open OpenCode in its Linux user, then refresh profiles.", "yellow")
+            return None
+        self.parent.say("\nSelect the WSL OpenCode profile to configure:", "cyan")
+        for i, profile in enumerate(profiles, 1):
+            self.parent.say(f"  {i}. {profile.get('Label', profile.get('Distro'))}")
+        choice = self.parent.ask(f"Choose [1-{len(profiles)}], or 0 to cancel: ", "")
+        if choice.isdigit() and 1 <= int(choice) <= len(profiles):
+            selected = profiles[int(choice) - 1]
+            return str(selected["Distro"]), str(selected.get("User") or "")
         return None
 
-    def _run_wsl(self, script: str, distro: str) -> subprocess.CompletedProcess[str]:
-        args = ["wsl.exe", "--distribution", distro, "--exec", "sh", "-s"]
+    def _run_wsl(self, script: str, distro: str, user: str | None = None) -> subprocess.CompletedProcess[str]:
+        args = ["wsl.exe", "--distribution", distro]
+        if user:
+            args.extend(["--user", user])
+        args.extend(["--exec", "sh", "-s"])
         try:
             return subprocess.run(args, cwd=ROOT, input=script, text=True, capture_output=True, check=False)
         except OSError as exc:
             return subprocess.CompletedProcess(args, 127, "", str(exc))
 
-    def disconnect_opencode(self, *, target: str = "wsl", distro: str | None = None) -> bool:
+    def disconnect_opencode(self, *, target: str = "wsl", distro: str | None = None, user: str | None = None) -> bool:
         if target in ("windows", "linux"):
             config_base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser()
             helper = Path(__file__).resolve().parent.parent / "docker" / "set-opencode-mcp-protocol.py"
@@ -455,7 +465,10 @@ class RagManager:
             profile = "Windows" if self.windows else "Linux"
             self.parent.say(f"No app-managed 'localrag' entry was found in {profile} OpenCode config; unrelated entries were left untouched.", "yellow")
             return False
-        distro = distro or self._choose_wsl_distro()
+        if not distro:
+            selected = self._choose_wsl_profile()
+            if selected:
+                distro, user = selected
         if not distro:
             return False
         helper = Path(__file__).resolve().parent.parent / "docker" / "set-opencode-mcp-protocol.py"
@@ -467,7 +480,7 @@ class RagManager:
             "printf %s " + helper_b64 + " | base64 -d > \"$helper\"\n"
             "python3 \"$helper\" --remove \"$config\" localrag rag_pipeline.py\n"
         )
-        result = self._run_wsl(script, distro)
+        result = self._run_wsl(script, distro, user)
         if result.stdout.strip():
             self.parent.say(result.stdout.strip(), "gray" if result.returncode == 0 else "red")
         if result.returncode == 0 and "Removed 'localrag'" in result.stdout:

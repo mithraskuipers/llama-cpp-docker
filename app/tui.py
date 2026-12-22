@@ -2237,6 +2237,7 @@ class RagScreen(Screen[None]):
         self.config = self.rag.load_config()
         self.busy = False
         self.distros: list[str] = []
+        self.rag_profiles: dict[str, dict[str, Any]] = {}
         self.output_lines: list[str] = []
 
     def compose(self) -> ComposeResult:
@@ -2286,19 +2287,48 @@ class RagScreen(Screen[None]):
     def on_mount(self) -> None:
         self.query_one("#rag-source", Input).value = str(self.config.get("source_dir", ""))
         if self.manager_app.manager.windows:
-            result = self.manager_app.manager.run(["wsl.exe", "--list", "--quiet"], capture=True, quiet=True)
-            self.distros = [line.replace("\x00", "").strip().lstrip("*").strip() for line in result.stdout.splitlines()]
-            self.distros = [name for name in self.distros if name and not name.lower().startswith("docker-desktop")]
-            choices = [("This computer · Windows OpenCode", "windows")] + [(f"WSL · {name}", f"wsl:{name}") for name in self.distros]
+            choices = [("This computer - Windows OpenCode", "windows")]
         else:
             choices = [("This Linux profile", "linux")]
         target = self.query_one("#rag-target", Select)
         target.set_options(choices)
         if choices:
             target.value = choices[0][1]
+        if self.manager_app.manager.windows:
+            self._load_wsl_opencode_profiles()
         self._refresh_state()
         self._refresh_backups()
         self.query_one("#rag-source", Input).focus()
+
+    @work(thread=True, exclusive=True)
+    def _load_wsl_opencode_profiles(self) -> None:
+        helper = Path(__file__).resolve().parent.parent / "docker" / "opencode-configure.ps1"
+        result = self.manager_app.manager.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper), "-ListTargetsJson"],
+            capture=True, quiet=True,
+        )
+        try:
+            profiles = json.loads(result.stdout).get("Profiles", []) if result.returncode == 0 else []
+        except (ValueError, AttributeError):
+            profiles = []
+        self.app.call_from_thread(self._apply_wsl_opencode_profiles, profiles)
+
+    def _apply_wsl_opencode_profiles(self, profiles: list[dict[str, Any]]) -> None:
+        self.rag_profiles = {
+            str(profile.get("Id")): profile for profile in profiles
+            if profile.get("Available") and profile.get("Distro") and profile.get("Id")
+        }
+        self.distros = list(dict.fromkeys(str(profile.get("Distro")) for profile in self.rag_profiles.values()))
+        choices = [("This computer - Windows OpenCode", "windows")] + [
+            (str(profile.get("Label", profile.get("Distro"))), profile_id)
+            for profile_id, profile in self.rag_profiles.items()
+        ]
+        target = self.query_one("#rag-target", Select)
+        selected = str(target.value)
+        target.set_options(choices)
+        target.value = selected if any(value == selected for _, value in choices) else choices[0][1]
+        if not self.rag_profiles:
+            self.query_one("#rag-log", RichLog).write("No WSL OpenCode profile was detected. Install OpenCode for a Linux user, then refresh this screen.")
 
     def _thread_log(self, text: str) -> None:
         try:
@@ -2424,10 +2454,12 @@ class RagScreen(Screen[None]):
         elif button in ("rag-connect", "rag-disconnect"):
             target_value = str(self.query_one("#rag-target", Select).value)
             target = "wsl" if target_value.startswith("wsl:") else target_value
-            distro = target_value.removeprefix("wsl:") if target == "wsl" else None
+            profile = self.rag_profiles.get(target_value, {})
+            distro = str(profile.get("Distro")) if target == "wsl" and profile.get("Distro") else None
+            user = str(profile.get("User")) if target == "wsl" and profile.get("User") else None
             action = self.rag.connect_opencode if button == "rag-connect" else self.rag.disconnect_opencode
             name = "Connect OpenCode" if button == "rag-connect" else "Disconnect OpenCode"
-            self._start_task(name, lambda: action(target=target, distro=distro))
+            self._start_task(name, lambda: action(target=target, distro=distro, user=user))
         elif button == "rag-backup":
             selected = self._paths()
             if selected:
@@ -3527,7 +3559,7 @@ class WebSearchScreen(Screen[None]):
             profile = self.profiles.get(str(self.query_one("#profile-select", Select).value))
             if not profile:
                 return
-            target = str(profile.get("Distro") or "Windows") if self.manager.windows else ""
+            target = str(profile.get("Label") or profile.get("Distro") or "Windows") if self.manager.windows else ""
             if self.manager.windows and not target:
                 target = "Windows"
             self.run_action(action, target)

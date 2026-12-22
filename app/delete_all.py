@@ -74,9 +74,17 @@ class Cleanup:
             result = self.powershell("opencode-configure.ps1", "-UndoAll")
             self.show(result)
             success = result.returncode == 0
-            distros = self.wsl_distros()
-            for distro in distros:
-                result = self.powershell("web-search.ps1", "-Action", "undo", "-Target", distro)
+            profile_status = self.powershell("web-search.ps1", "-StatusJson")
+            try:
+                profiles = json.loads(profile_status.stdout).get("Profiles", [])
+            except (ValueError, AttributeError):
+                profiles = []
+                success = False
+                self.show(profile_status)
+            for profile in profiles:
+                if not profile.get("Distro"):
+                    continue
+                result = self.powershell("web-search.ps1", "-Action", "undo", "-Target", str(profile.get("Label") or profile["Distro"]))
                 self.show(result)
                 success = success and result.returncode == 0
             result = self.powershell("web-search.ps1", "-Action", "undo", "-Target", "Windows")
@@ -126,14 +134,24 @@ class Cleanup:
 
         if self.windows:
             helper_source = updater.read_text(encoding="utf-8")
-            for distro in self.wsl_distros():
+            profile_result = self.powershell("opencode-configure.ps1", "-ListTargetsJson")
+            try:
+                profiles = json.loads(profile_result.stdout).get("Profiles", [])
+            except (ValueError, AttributeError):
+                profiles = []
+                success = False
+                self.show(profile_result)
+            for profile in profiles:
+                distro, user = profile.get("Distro"), profile.get("User")
+                if not distro or not user:
+                    continue
                 path_result = self.command([
-                    "wsl.exe", "--distribution", distro, "--exec", "sh", "-lc",
+                    "wsl.exe", "--distribution", str(distro), "--user", str(user), "--exec", "sh", "-lc",
                     'config="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"; for f in "$config/opencode.json" "$config/opencode.jsonc"; do [ ! -f "$f" ] || echo CONFIG_PRESENT; done; command -v python3 >/dev/null 2>&1 && echo PYTHON_AVAILABLE || echo PYTHON_MISSING; printf "CONFIG_PATH=%s\\n" "$config"',
                 ])
                 if path_result.returncode:
                     self.show(path_result)
-                    self.problems.append(f"Could not inspect the OpenCode config path in WSL '{distro}'.")
+                    self.problems.append(f"Could not inspect the OpenCode config path in WSL '{distro}' for user '{user}'.")
                     success = False
                     continue
                 lines = path_result.stdout.splitlines()
@@ -142,20 +160,20 @@ class Cleanup:
                     continue
                 if not wsl_config.startswith("/"):
                     success = False
-                    self.problems.append(f"The OpenCode config path in WSL '{distro}' is not an absolute Linux path; it was left untouched.")
+                    self.problems.append(f"The OpenCode config path in WSL '{distro}' for user '{user}' is not an absolute Linux path; it was left untouched.")
                     continue
                 if "PYTHON_AVAILABLE" not in lines:
                     success = False
-                    self.problems.append(f"Python 3 is unavailable in WSL '{distro}', so its OpenCode RAG config could not be safely checked.")
+                    self.problems.append(f"Python 3 is unavailable in WSL '{distro}' for user '{user}', so its OpenCode RAG config could not be safely checked.")
                     continue
                 result = self.command([
-                    "wsl.exe", "--distribution", distro, "--exec", "python3", "-",
+                    "wsl.exe", "--distribution", str(distro), "--user", str(user), "--exec", "python3", "-",
                     "--remove", wsl_config, "localrag", "rag_pipeline.py",
                 ], input_text=helper_source)
                 self.show(result)
                 if result.returncode:
                     success = False
-                    self.problems.append(f"Could not safely remove the local RAG entry in WSL '{distro}'.")
+                    self.problems.append(f"Could not safely remove the local RAG entry in WSL '{distro}' for user '{user}'.")
         if not success:
             self.emit("Entries that do not match this project's RAG pipeline are left untouched.")
         return success
