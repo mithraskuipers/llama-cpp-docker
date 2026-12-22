@@ -7,8 +7,14 @@ type Settings = { baseURL: string; context: number; routerMode: boolean; wslHost
 type LlamaModel = {
   id?: string
   name?: string
+  context_length?: number
+  status?: { value?: string }
   architecture?: { input_modalities?: string[] }
   capabilities?: { tools?: boolean }
+  chat_template_tool_use?: unknown
+}
+type LlamaProps = {
+  default_generation_settings?: { n_ctx?: number }
   chat_template_tool_use?: unknown
 }
 let lastDiscoveryError = ""
@@ -89,26 +95,29 @@ function hasToolUseTemplate(value: unknown): boolean {
   return value === true || (typeof value === "string" && value.trim().length > 0)
 }
 
-async function requestToolSupport(settings: Settings): Promise<boolean> {
-  // OpenCode's tool schema must only be sent when llama.cpp has a dedicated
-  // tool-use template. Advertising tools for every GGUF makes plain chat
-  // models imitate OpenCode's tool syntax in their normal text responses.
-  if (settings.routerMode) return false
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 3000)
+function modelLimits(rawContext: number) {
+  const context = Math.floor(rawContext)
+  // Prompt and completion share the same llama.cpp context window.
+  const output = Math.min(4096, Math.floor(context / 4))
+  return { context, input: context - output, output }
+}
+
+function validContext(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 512
+}
+
+async function requestProps(baseURL: string, signal: AbortSignal, model?: string): Promise<LlamaProps | null> {
+  // Probing metadata must never load an idle model or evict the active one.
+  const query = model ? "?" + new URLSearchParams({ model, autoload: "false" }) : ""
   try {
-    const response = await fetch(`${settings.baseURL}/props`, { signal: controller.signal })
-    if (!response.ok) return false
-    const props = await response.json() as { chat_template_tool_use?: unknown }
-    return hasToolUseTemplate(props.chat_template_tool_use)
+    const response = await fetch(`${baseURL}/props${query}`, { signal })
+    return response.ok ? await response.json() as LlamaProps : null
   } catch {
-    return false
-  } finally {
-    clearTimeout(timeout)
+    return null
   }
 }
 
-async function requestModels(settings: Settings, serverSupportsTools: boolean) {
+async function requestModels(settings: Settings) {
   const { baseURL, context } = settings
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 4000)
@@ -129,21 +138,28 @@ async function requestModels(settings: Settings, serverSupportsTools: boolean) {
     }
     const providerID = Provider.ID.make("llama-cpp")
     const models = new Map<string, ReturnType<typeof Model.Info.default>>()
-    for (const row of rows) {
-      if (typeof row?.id !== "string" || row.id.length === 0) continue
-      const base = Model.Info.default(providerID, Model.ID.make(row.id))
+    const singleModelProps = settings.routerMode ? null : await requestProps(baseURL, controller.signal)
+    await Promise.all(rows.map(async (row) => {
+      if (typeof row?.id !== "string" || row.id.length === 0) return
+      const id = row.id
+      const base = Model.Info.default(providerID, Model.ID.make(id))
       const modalities = row.architecture?.input_modalities
       const input: Array<"text" | "image"> = Array.isArray(modalities) && modalities.includes("image") ? ["text", "image"] : ["text"]
+      const props = singleModelProps ?? (settings.routerMode && row.status?.value === "loaded"
+        ? await requestProps(baseURL, controller.signal, id)
+        : null)
+      const servedContext = props?.default_generation_settings?.n_ctx
+      const contextLimit = validContext(servedContext) ? servedContext : validContext(row.context_length) ? row.context_length : context
       const tools = typeof row.capabilities?.tools === "boolean"
         ? row.capabilities.tools
-        : hasToolUseTemplate(row.chat_template_tool_use) || serverSupportsTools
-      models.set(row.id, {
+        : hasToolUseTemplate(row.chat_template_tool_use) || hasToolUseTemplate(props?.chat_template_tool_use)
+      models.set(id, {
         ...base,
-        name: typeof row.name === "string" && row.name ? row.name : row.id,
-        limit: { ...base.limit, context, output: Math.min(context, 8192) },
+        name: typeof row.name === "string" && row.name ? row.name : id,
+        limit: { ...base.limit, ...modelLimits(contextLimit) },
         capabilities: { ...base.capabilities, tools, input, output: ["text"] },
       })
-    }
+    }))
     lastDiscoveryError = ""
     const result = rows.length === 0 ? "connected-empty" : `connected-${models.size}`
     if (result !== lastDiscoveryResult) {
@@ -152,7 +168,7 @@ async function requestModels(settings: Settings, serverSupportsTools: boolean) {
         : `[llama.cpp model discovery] Found ${models.size} model(s) at ${baseURL}.`)
       lastDiscoveryResult = result
     }
-    return [...models.values()]
+    return [...models.values()].sort((a, b) => a.id.localeCompare(b.id))
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     if (message !== lastDiscoveryError) {
@@ -172,15 +188,7 @@ export default Plugin.define({
     const settings = await readSettings()
     if (settings.wslHost) settings.baseURL = await currentWslHost(settings)
     const providerID = Provider.ID.make("llama-cpp")
-    let serverSupportsTools = await requestToolSupport(settings)
-    let models = await requestModels(settings, serverSupportsTools) ?? []
-    if (models.length > 0) {
-      console.info(settings.routerMode
-        ? "[llama.cpp model discovery] Router models only receive OpenCode tools when their model metadata explicitly declares support."
-        : serverSupportsTools
-          ? "[llama.cpp model discovery] The active llama.cpp chat template supports OpenCode tools."
-          : "[llama.cpp model discovery] No tool-use chat template was detected; OpenCode tools are disabled for this model to keep ordinary chat responses clean.")
-    }
+    let models = await requestModels(settings) ?? []
     const providerRegistration = await ctx.provider.transform((editor) => {
       editor.add({
         info: {
@@ -204,27 +212,17 @@ export default Plugin.define({
         const activeSettings = settings.wslHost
           ? { ...settings, baseURL: await currentWslHost(settings) }
           : settings
-        const updatedToolSupport = await requestToolSupport(activeSettings)
-        const updated = await requestModels(activeSettings, updatedToolSupport)
+        const updated = await requestModels(activeSettings)
         if (updated === null) return
         const endpointChanged = settings.baseURL !== activeSettings.baseURL
-        const inventoryChanged = updated.length !== models.length || updated.some((model) => !models.some((old) => old.id === model.id))
-        const toolSupportChanged = updatedToolSupport !== serverSupportsTools
+        const inventoryChanged = JSON.stringify(updated) !== JSON.stringify(models)
         if (endpointChanged) console.info(`[llama.cpp model discovery] WSL route changed; using ${activeSettings.baseURL}.`)
-        if ((toolSupportChanged || inventoryChanged) && updated.length > 0) {
-          console.info(activeSettings.routerMode
-            ? "[llama.cpp model discovery] Router model inventory refreshed; tool support follows explicit per-model metadata."
-            : updatedToolSupport
-              ? "[llama.cpp model discovery] The active llama.cpp chat template supports OpenCode tools."
-              : "[llama.cpp model discovery] OpenCode tools are disabled because the active model has no tool-use chat template.")
-        }
         settings.baseURL = activeSettings.baseURL
-        serverSupportsTools = updatedToolSupport
         if (inventoryChanged) {
           console.info(`[llama.cpp model discovery] Model list updated (${updated.length} model(s)).`)
         }
         models = updated
-        if (inventoryChanged || endpointChanged || toolSupportChanged) await ctx.provider.reload()
+        if (inventoryChanged || endpointChanged) await ctx.provider.reload()
       } finally {
         refreshing = false
       }

@@ -102,7 +102,7 @@ label{display:block;color:var(--muted);font-size:12px;font-weight:600;margin:12p
 
 <section class="card" id="activity-panel"><div class="split"><h2>Live activity</h2><div class="actions"><button id="copy-log">Copy log</button><button id="clear-log">Clear log</button></div></div><pre id="log">Waiting for activity…</pre></section>
 <section class="card"><div class="split"><h2>Model files</h2><button id="clear-cache">Remove downloaded cache</button></div><div id="model-files" class="muted small">Loading model files…</div><p class="muted small">Manual files are kept. The cache action only removes tool-downloaded files and requires the service to be stopped.</p></section>
-<section class="card"><h2>Settings</h2><form id="settings-form"><label for="context-preset">Context window</label><div class="row"><select id="context-preset"><option value="4096">4,096 tokens</option><option value="8192">8,192 tokens</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option><option value="65536">65,536 tokens</option><option value="custom">Custom value</option></select><input id="context" class="hidden" type="number" min="512" max="1048576" step="512" placeholder="512–1,048,576"><button type="submit">Save context</button></div></form><p class="muted small">Changing the context window affects memory use. Restart the service to apply the setting.</p><div class="actions" style="margin-top:14px"><button data-action="uninstall">Remove server image</button></div></section>
+<section class="card"><h2>Settings</h2><form id="settings-form"><label for="context-preset">Context window</label><div class="row"><select id="context-preset"><option value="4096">4,096 tokens</option><option value="8192">8,192 tokens</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option><option value="65536">65,536 tokens</option><option value="custom">Custom value</option></select><input id="context" class="hidden" type="number" min="512" max="1048576" step="512" placeholder="512–1,048,576"><button type="submit">Save context</button></div></form><p class="muted small">OpenCode sends agent instructions, tool definitions and chat together. At 8,192 tokens, even a new session can compact early. Choose a larger window if your model and memory support it, then restart llama.cpp.</p><div class="actions" style="margin-top:14px"><button data-action="uninstall">Remove server image</button></div></section>
 <section class="card"><div class="split"><div><h2 style="margin-bottom:3px">Uninstall everything</h2><div class="muted small">Remove project containers and images, tool-downloaded models, generated data, settings, and app-managed OpenCode connections. Modified or unrelated config entries are preserved; project source files stay.</div></div><button class="danger" id="reset">Review full uninstall</button></div><label class="small"><input id="remove-models" type="checkbox" style="width:auto;margin-right:6px"> Also delete manually added model files</label></section>
 </main><script>
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)]; let busy=false, actionPending=false, refreshing=false, imageChoiceInitialized=false, contextChoiceInitialized=false, backendChoicePending=false, modelChoicePending=false, lastModelRefresh=0, suggestionsLoaded=false, actionNotice='', actionNoticeUntil=0, lastCudaCategory=null, searchProfiles=[], searchProfilesError='', openCodeProfiles=[], openCodeProfilesError='';
@@ -158,7 +158,13 @@ function status(s) {
   const modelValue = s.router_mode ? 'Model library' : s.model || 'Not selected';
   const imageMismatch = Boolean(s.running_image && s.image_installed && s.running_image !== s.image);
   const routerMismatch = serviceRunning && s.router_mode !== s.running_router_mode;
-  const serviceNeedsRestart = serviceRunning && (imageMismatch || routerMismatch);
+  const contextMismatch = serviceRunning && s.running_context !== s.context;
+  const serviceNeedsRestart = serviceRunning && (imageMismatch || routerMismatch || contextMismatch);
+  const restartDetail = contextMismatch && routerMismatch
+    ? 'Restart llama.cpp to apply the saved context window and model library settings.'
+    : contextMismatch ? 'Restart llama.cpp to apply the saved context window of ' + s.context + ' tokens.'
+    : routerMismatch ? 'Restart llama.cpp to apply the saved model library setting.'
+    : '';
   const imageDetail = backendChoicePending
     ? 'Selection changed; install to apply'
     : !s.image_installed
@@ -183,7 +189,7 @@ function status(s) {
   const serviceState = serviceFailed ? 'error' : serviceNeedsRestart ? 'pending' : serviceRunning ? 'ok' : serviceStarting ? 'pending' : serviceReady ? 'ok' : 'pending';
   const serviceLabel = serviceFailed ? 'Failed' : serviceNeedsRestart ? 'Restart to apply' : serviceRunning ? 'Running' : serviceStarting ? 'Starting' : needsImage ? 'Needs image' : needsModel ? 'Needs model' : !systemReady ? 'Check system' : 'Ready to start';
   const serviceHeadline = serviceNeedsRestart ? 'Running · restart required' : serviceRunning ? 'Service is running' : serviceFailed ? 'Service needs attention' : serviceStarting ? 'Model is loading' : serviceReady ? 'Ready to start' : 'Setup in progress';
-  const serviceDetail = routerMismatch ? 'Restart llama.cpp to apply the saved model library setting.' : serviceNeedsRestart ? 'The running service uses ' + s.running_image + '. Restart to apply ' + s.image + '.' : serviceRunning ? (s.service_detail || 'The server is online and accepting requests.') : serviceFailed ? (s.service_detail || 'Review the latest activity output for the startup error.') : serviceStarting ? (s.service_detail || 'The model is loading; wait for startup to complete.') : !systemReady ? (s.compose_issue ? 'Docker Compose needs attention: ' + s.compose_issue : selectedProfile === 'cuda' ? 'CUDA checks are not passing. Review the GPU diagnostics below.' : 'Docker is not ready. Review the system requirements below.') : s.service_detail || (needsImage ? 'Install the selected server image first.' : needsModel ? 'Choose a model to continue.' : 'Review the system checks below.');
+  const serviceDetail = restartDetail || (serviceNeedsRestart ? 'The running service uses ' + s.running_image + '. Restart to apply ' + s.image + '.' : serviceRunning ? (s.service_detail || 'The server is online and accepting requests.') : serviceFailed ? (s.service_detail || 'Review the latest activity output for the startup error.') : serviceStarting ? (s.service_detail || 'The model is loading; wait for startup to complete.') : !systemReady ? (s.compose_issue ? 'Docker Compose needs attention: ' + s.compose_issue : selectedProfile === 'cuda' ? 'CUDA checks are not passing. Review the GPU diagnostics below.' : 'Docker is not ready. Review the system requirements below.') : s.service_detail || (needsImage ? 'Install the selected server image first.' : needsModel ? 'Choose a model to continue.' : 'Review the system checks below.'));
   const backendHeadline = backendChoicePending ? selectedProfile.toUpperCase() + ' · ' + (selectedMode === 'prebuilt' ? 'Official image' : 'Source build') : s.backend || selectedProfile.toUpperCase();
   const modelHeadline = modelValue;
   const systemHeadline = dockerReady ? (selectedProfile === 'cuda' ? (s.gpu || 'CUDA GPU') : 'Docker is ready') : (s.docker || 'Docker unavailable');
@@ -250,9 +256,9 @@ function status(s) {
     $('#model-feedback').textContent = 'Add a model to the shared library, then choose it in OpenCode’s /models menu.';
   }
   $('#model-form button[type=submit]').textContent = s.router_mode ? 'Download to library' : s.service_running ? 'Download & switch model' : 'Download & start';
-  if (s.service_running) $('#service-guidance').textContent = routerMismatch ? 'Restart the service once to make the full model library available in OpenCode.' : s.service_state === 'STARTING'
+  if (s.service_running) $('#service-guidance').textContent = restartDetail || (s.service_state === 'STARTING'
     ? 'The service is starting. Wait for the model to finish loading, or use Stop or Restart.'
-    : 'The service is already running. Use Stop or Restart below; Start is unavailable while it is running.';
+    : 'The service is already running. Use Stop or Restart below; Start is unavailable while it is running.');
 
   const links = [];
   if (s.port) {
@@ -788,6 +794,7 @@ class Dashboard:
             "download_checkpoints": self.download_checkpoints(),
             "running_router_mode": self.manager.container_uses_router(container),
             "context": env.get("LLAMA_CTX", "8192"),
+            "running_context": self.manager.container_env(container).get("LLAMA_CTX", "8192"),
             "port": port or env.get("LLAMA_PORT", ""),
             "docker": "Ready · Linux engine + Compose v2" if not docker_issues else docker_issues[0],
             "gpu": gpu[0].get("name", "NVIDIA GPU detected") if gpu else "CPU available",

@@ -1390,10 +1390,14 @@ class Manager:
     def router_enabled(env: dict[str, str]) -> bool:
         return env.get("LLAMA_ROUTER_MODE", "").lower() in ("true", "yes", "1", "on")
 
+    @staticmethod
+    def container_env(container: dict[str, Any] | None) -> dict[str, str]:
+        settings = ((container or {}).get("Config") or {}).get("Env") or []
+        return dict(item.split("=", 1) for item in settings if "=" in item)
+
     @classmethod
     def container_uses_router(cls, container: dict[str, Any] | None) -> bool:
-        settings = ((container or {}).get("Config") or {}).get("Env") or []
-        return cls.router_enabled(dict(item.split("=", 1) for item in settings if "=" in item))
+        return cls.router_enabled(cls.container_env(container))
 
     def opencode_uses_model_library(self) -> bool:
         try:
@@ -1416,6 +1420,9 @@ class Manager:
         router = self.router_enabled(env)
         if container and self.container_uses_router(container) != router:
             self.say("Applying the saved llama.cpp model library setting.", "cyan")
+            force = True
+        if container and self.container_env(container).get("LLAMA_CTX", "8192") != env.get("LLAMA_CTX", "8192"):
+            self.say("Applying the saved llama.cpp context window.", "cyan")
             force = True
         if container and state.get("Status") == "running" and self.container_port(container) and selected_image_matches and not force and not restart:
             self.show_status()

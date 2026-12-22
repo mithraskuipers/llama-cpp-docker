@@ -1940,7 +1940,7 @@ class ContextSettingsScreen(Screen[None]):
         with Vertical(id="settings-page"):
             with Vertical(classes="settings-card"):
                 yield Static("Context window", classes="settings-title")
-                yield Static("Larger windows use more memory. The recommendation is a cautious starting point based on available system memory.", classes="settings-note")
+                yield Static("OpenCode sends agent instructions, tool definitions and chat together. At 8,192 tokens, even a new session can compact early. Choose a larger window if your model and memory support it.", classes="settings-note")
                 yield Static("Current: checking…", id="context-current", classes="settings-title")
                 yield Select([(f"{v:,} tokens" + (" · suggested" if v == self.suggested else ""), str(v)) for v in (4096, 8192, 16384, 32768, 65536)] + [("Custom size", "custom")], prompt="Choose a context size", id="context-choice")
                 yield Input(placeholder="Custom tokens (512–1,048,576)", id="context-custom", type="integer", disabled=True)
