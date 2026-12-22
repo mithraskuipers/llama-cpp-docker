@@ -890,6 +890,9 @@ class ManagerTui(App[int]):
         if info["cached"]:
             if start_when_ready:
                 self._pending_start_model = None
+                if self.manager.router_enabled(self.manager.env()):
+                    self.call_after_refresh(lambda: self._run_flow("start", self.manager.start_service))
+                    return
                 self.manager.set_env({"LLAMA_MODEL": model, "LLAMA_ROUTER_MODE": "false", "LLAMA_ARG_HF_FILE": ""})
                 self.push_screen(ModelDownloadsScreen(self))
                 self.call_after_refresh(lambda: self._run_flow("start", lambda: self.manager.start_service(force=True)))
@@ -1157,6 +1160,9 @@ class ManagerTui(App[int]):
             return
         if job.get("state") == "Complete":
             self._pending_start_model = None
+            if self.manager.opencode_uses_model_library():
+                self.notify("Model added to the library. Choose it in OpenCode’s /models menu.", title="Download complete")
+                return
             self.manager.set_env({"LLAMA_MODEL": pending_model, "LLAMA_ROUTER_MODE": "false", "LLAMA_ARG_HF_FILE": ""})
             flow = "switch_model" if any(state in self._service_label.lower() for state in ("running", "starting")) else "start"
             self._run_flow(flow, lambda: self.manager.start_service(force=True))
@@ -1494,7 +1500,7 @@ class OpenCodeSetupScreen(Screen[None]):
     #opencode-setup-card { height: auto; border: round #30363d; background: #161b22; padding: 1 2; }
     #opencode-setup-title { color: #f0f6fc; text-style: bold; }
     #opencode-setup-note { height: auto; color: #a8b2c0; padding: 0 0 1 0; }
-    #opencode-profile, #opencode-discovery { width: 1fr; margin-bottom: 1; }
+    #opencode-profile { width: 1fr; margin-bottom: 1; }
     #opencode-setup-actions { height: auto; margin-top: 1; }
     #opencode-setup-actions Button { width: auto; min-width: 16; height: 3; padding: 0 2; margin-right: 1; }
     """
@@ -1514,7 +1520,6 @@ class OpenCodeSetupScreen(Screen[None]):
                 yield Static("Checking available OpenCode Desktop and CLI profiles.", id="opencode-setup-note")
                 yield LoadingIndicator(id="opencode-profile-spinner")
                 yield Select([], prompt="Choose an OpenCode profile", id="opencode-profile", disabled=True)
-                yield Select([("Current model · simplest setup", "current"), ("All cached models · router mode", "router")], value="current", id="opencode-discovery", disabled=True)
                 with Horizontal(id="opencode-setup-actions"):
                     yield Button("Configure or update", id="opencode-configure", variant="primary", disabled=True)
                     yield Button("Reset app connection", id="opencode-undo", disabled=True)
@@ -1561,8 +1566,7 @@ class OpenCodeSetupScreen(Screen[None]):
         if choices:
             select.value = choices[0][1]
             select.focus()
-            self.query_one("#opencode-discovery", Select).disabled = False
-            self.query_one("#opencode-setup-note", Static).update("You can save this connection before llama.cpp is running. Start the service and load a model afterward; it will appear in /models. OpenCode tools are enabled only when the model's llama.cpp chat template supports them.")
+            self.query_one("#opencode-setup-note", Static).update("Connect each profile once. Use /models in OpenCode to switch between downloaded models. If llama.cpp is running in single-model mode, restart the service once after connecting.")
         else:
             self.query_one("#opencode-setup-note", Static).update("No OpenCode profile was detected. Install or open OpenCode Desktop or CLI on this computer, or in a WSL distro, then refresh profiles.")
         self._update_actions()
@@ -1573,7 +1577,7 @@ class OpenCodeSetupScreen(Screen[None]):
         self.query_one("#opencode-setup-note", Static).update("Could not read OpenCode profiles: " + " ".join(message.split())[:300])
 
     def on_select_changed(self, event: Select.Changed) -> None:
-        if event.select.id in ("opencode-profile", "opencode-discovery"):
+        if event.select.id == "opencode-profile":
             self._update_actions()
 
     def _update_actions(self) -> None:
@@ -1599,15 +1603,14 @@ class OpenCodeSetupScreen(Screen[None]):
         if action not in ("opencode-configure", "opencode-undo"):
             return
         target = str(self.query_one("#opencode-profile", Select).value)
-        mode = str(self.query_one("#opencode-discovery", Select).value)
         task_action = "configure" if action == "opencode-configure" else "undo"
         self._last_action = task_action
-        self.app.push_screen(OpenCodeSetupTaskScreen(self.manager_app, task_action, target, mode), self._task_closed)
+        self.app.push_screen(OpenCodeSetupTaskScreen(self.manager_app, task_action, target), self._task_closed)
 
     def _reset_confirmed(self, confirmed: bool | None, target: str) -> None:
         if confirmed:
             self._last_action = "reset-profile"
-            self.app.push_screen(OpenCodeSetupTaskScreen(self.manager_app, "reset-profile", target, "current"), self._task_closed)
+            self.app.push_screen(OpenCodeSetupTaskScreen(self.manager_app, "reset-profile", target), self._task_closed)
 
     def _task_closed(self, success: bool | None) -> None:
         if success is True:
@@ -1672,12 +1675,11 @@ class OpenCodeSetupTaskScreen(Screen[bool]):
     #opencode-task-actions Button { width: auto; min-width: 18; height: 3; padding: 0 2; }
     """
 
-    def __init__(self, manager_app: ManagerTui, action: str, target: str, mode: str) -> None:
+    def __init__(self, manager_app: ManagerTui, action: str, target: str) -> None:
         super().__init__()
         self.manager_app = manager_app
         self.action_name = action
         self.target = target
-        self.mode = mode
         self.finished = False
         self.exit_code = 1
         self.output_lines: list[str] = []
@@ -1709,13 +1711,13 @@ class OpenCodeSetupTaskScreen(Screen[bool]):
         if self.manager_app.manager.windows:
             command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper), "-Action", self.action_name, "-Target", self.target]
             if self.action_name == "configure":
-                command += ["-DiscoveryMode", self.mode]
+                command += ["-DiscoveryMode", "router"]
             elif self.action_name == "reset-profile":
                 command += ["-ConfirmReset"]
         else:
             command = ["bash", str(helper), "--action", self.action_name]
             if self.action_name == "configure":
-                command += ["--mode", self.mode]
+                command += ["--mode", "router"]
             elif self.action_name == "reset-profile":
                 command += ["--target", self.target, "--confirm-reset"]
         try:
@@ -1748,11 +1750,11 @@ class OpenCodeSetupTaskScreen(Screen[bool]):
             elif any("CONNECTION_STATUS=WAITING_FOR_LLAMA_CPP" in line for line in self.output_lines):
                 state.update("✓  CONNECTION SAVED · WAITING FOR SERVICE")
                 state.styles.color = "#d29922"
-                detail = "The OpenCode connection is saved. Next, choose Overview > Start service, then choose or download a model and wait until it is ready. Restart OpenCode and run /models; discovery will retry automatically."
+                detail = "The model library is connected. Start or restart llama.cpp, then restart OpenCode and use /models."
             else:
                 state.update("✓  FINISHED SUCCESSFULLY")
                 state.styles.color = "#3fb950"
-                detail = "Model discovery is installed. If the discovery mode changed, use Overview > Restart service. If llama.cpp is stopped, use Overview > Start service and choose a model. Then restart OpenCode and run /models."
+                detail = "The model library is connected. Start llama.cpp or restart it once if it was in single-model mode. Then restart OpenCode and use /models."
             result.update("✓  " + detail)
         else:
             state.update("✕  SETUP NEEDS ATTENTION")
@@ -2631,6 +2633,10 @@ class ModelDownloadScreen(Screen[None]):
             if choice and (choice.startswith("local:") or self.purpose == "start") and not self.manager_app._require_selected_image():
                 return
             if choice.startswith("local:"):
+                if self.manager_app.manager.router_enabled(self.manager_app.manager.env()):
+                    self.app.pop_screen()
+                    self.manager_app.call_after_refresh(lambda: self.manager_app._run_flow("start", self.manager_app.manager.start_service))
+                    return
                 self.manager_app.use_local_model(choice.removeprefix("local:"))
                 self.app.pop_screen()
                 flow = "switch_model" if self.service_running else "start"
@@ -2642,6 +2648,10 @@ class ModelDownloadScreen(Screen[None]):
             if self.purpose == "start":
                 info = self.manager_app.manager.model_cache_info(choice)
                 if info.get("cached"):
+                    if self.manager_app.manager.router_enabled(self.manager_app.manager.env()):
+                        self.app.pop_screen()
+                        self.manager_app.call_after_refresh(lambda: self.manager_app._run_flow("start", self.manager_app.manager.start_service))
+                        return
                     # Already downloaded: select it and start the service now.
                     self.manager_app.manager.set_env({"LLAMA_MODEL": choice, "LLAMA_ROUTER_MODE": "false", "LLAMA_ARG_HF_FILE": ""})
                     self.app.pop_screen()

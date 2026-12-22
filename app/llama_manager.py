@@ -1386,6 +1386,24 @@ class Manager:
         self.say("Next, choose a model from the dashboard. It will download if needed, then llama.cpp will start.", "cyan")
         return True
 
+    @staticmethod
+    def router_enabled(env: dict[str, str]) -> bool:
+        return env.get("LLAMA_ROUTER_MODE", "").lower() in ("true", "yes", "1", "on")
+
+    @classmethod
+    def container_uses_router(cls, container: dict[str, Any] | None) -> bool:
+        settings = ((container or {}).get("Config") or {}).get("Env") or []
+        return cls.router_enabled(dict(item.split("=", 1) for item in settings if "=" in item))
+
+    def opencode_uses_model_library(self) -> bool:
+        try:
+            state = (ROOT / ".llama-cpp-docker-opencode.state").read_text(encoding="utf-8-sig")
+        except OSError:
+            return False
+        return ("APP_ID=llama-cpp-docker" in state.splitlines()
+                and "ROUTER_MODE_APPLIED=true" in state.splitlines()
+                and self.router_enabled(self.env()))
+
     def start_service(self, *, restart: bool = False, force: bool = False) -> bool:
         self.ensure_env()
         container = self.inspect()
@@ -1394,6 +1412,11 @@ class Manager:
         expected = self.image_for(profile, mode)
         actual = ((container or {}).get("Config") or {}).get("Image", "")
         selected_image_matches = actual == expected
+        env = self.env()
+        router = self.router_enabled(env)
+        if container and self.container_uses_router(container) != router:
+            self.say("Applying the saved llama.cpp model library setting.", "cyan")
+            force = True
         if container and state.get("Status") == "running" and self.container_port(container) and selected_image_matches and not force and not restart:
             self.show_status()
             return True
@@ -1403,8 +1426,6 @@ class Manager:
                 return False
             self.say("llama.cpp is not installed yet. Choose option 5 to install it.", "yellow")
             return False
-        env = self.env()
-        router = env.get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on")
         if not router and not env.get("LLAMA_MODEL"):
             model = self.choose_model()
             if not model:

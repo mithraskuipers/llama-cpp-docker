@@ -502,23 +502,9 @@ if ($Action -eq 'configure' -and (-not $health -or $modelCount -lt 1)) {
 }
 
 Write-Host ''
-Write-Host 'MODEL DISCOVERY' -ForegroundColor Cyan
-Write-Host '  1. Discover the model currently served by llama.cpp'
-Write-Host '  2. Discover all cached models using llama.cpp multi-model router mode'
-Write-Host '     Router mode loads at most one model at a time to limit memory use.' -ForegroundColor DarkGray
-Write-Host 'Tool use depends on the selected model following instructions and its llama.cpp chat template. Very small models may print fake tool commands instead of calling tools.' -ForegroundColor Yellow
-if ($Action -eq 'configure') {
-    if (-not $DiscoveryMode) { throw 'Choose a model discovery mode.' }
-    $choice = if($DiscoveryMode -eq 'router'){'2'}else{'1'}
-} else {
-    while ($true) {
-        $choice = Read-Host 'Choose [1/2], or Q to cancel'
-        if ($choice -match '^(?i:q)$') { Write-Host 'No changes made.'; exit 0 }
-        if ($choice -in @('1','2')) { break }
-        Write-Host 'Choose 1, 2, or Q.' -ForegroundColor Yellow
-    }
-}
-$enableRouter = $choice -eq '2'
+Write-Host 'MODEL LIBRARY' -ForegroundColor Cyan
+Write-Host 'OpenCode will list downloaded models and local GGUFs. llama.cpp loads one model at a time on demand.'
+$enableRouter = $true
 $installWindows = $selectedTarget.Id -eq 'windows'
 $installWslProfiles = @()
 if ($selectedTarget.Distro) { $installWslProfiles += $selectedTarget }
@@ -594,7 +580,5 @@ foreach ($profile in $installWslProfiles) {
 }
 Write-Host ''
 Write-Host 'Next steps' -ForegroundColor Cyan
-if ($enableRouter -ne $routerMode) { Write-Host 'If you changed the model discovery mode, return to the dashboard Overview and choose Restart service to apply it.' }
-Write-Host 'If llama.cpp is not running, use Overview > Start service and choose a model first.'
-Write-Host 'Then restart OpenCode and run /models to choose a llama-cpp model.'
-if (-not $routerMode -and $enableRouter) { Write-Host 'The first setup uses single-model mode. After restart, the plugin will list every model llama.cpp finds in its cache and models/manual folder.' -ForegroundColor Green }
+if (-not $routerMode) { Write-Host 'Start llama.cpp, or restart the running service once, to make the full model library available.' }
+Write-Host 'Restart OpenCode after installing the connection, then use /models to switch models.'

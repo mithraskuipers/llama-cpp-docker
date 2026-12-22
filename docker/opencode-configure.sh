@@ -69,12 +69,10 @@ PY
   exit $?
 fi
 requested_action=''
-requested_mode=''
 requested_target=''
 confirm_reset=false
 if [[ "${1:-}" == --action ]]; then
   requested_action="${2:-}"
-  [[ "${3:-}" == --mode ]] && requested_mode="${4:-}"
   [[ "${3:-}" == --target ]] && requested_target="${4:-}"
   [[ "${5:-}" == --confirm-reset ]] && confirm_reset=true
 fi
@@ -256,26 +254,12 @@ if [[ "$requested_action" != configure ]]; then
     case "$action_lower" in 1) break ;; 2) undo_linux_setup; exit $? ;; q) printf 'No changes made.\n'; exit 0 ;; *) printf 'Choose 1, 2, or Q.\n' ;; esac
   done
 fi
-printf '\nMODEL DISCOVERY\n'
-printf 'OpenCode tool use depends on the model following instructions and its llama.cpp chat template. Very small models may print fake tool commands instead of calling tools.\n'
-printf 'The suggested 1.5B DeepSeek is for basic chat; use Qwen2.5 Coder 7B Instruct (~4.7 GB) for a better OpenCode fit.\n'
-printf '  1. Discover the model currently served by llama.cpp\n'
-printf '  2. Discover all cached models using llama.cpp multi-model router mode\n'
-printf '     Router mode loads at most one model at a time to limit memory use.\n'
-if [[ "$requested_action" == configure ]]; then
-  case "$requested_mode" in current) choice=1 ;; router) choice=2 ;; *) printf 'OpenCode setup mode is missing or invalid.\n' >&2; exit 2 ;; esac
-else
-  while true; do
-    read -r -p 'Choose [1/2], or Q to cancel: ' choice
-    choice_lower="$(lowercase "$choice")"
-    case "$choice_lower" in q) printf 'No changes made.\n'; exit 0 ;; 1|2) break ;; *) printf 'Choose 1, 2, or Q.\n' ;; esac
-  done
-fi
+printf '\nMODEL LIBRARY\n'
+printf 'OpenCode will list downloaded models and local GGUFs. llama.cpp loads one model at a time on demand.\n'
 if [[ -z "$opencode_bin" && ! -d "$config_root" ]]; then
   printf 'No existing OpenCode config was found. Preparing the global profile so OpenCode Desktop or CLI can load it on first launch.\n'
 fi
-target_router=false
-[[ "$choice" == 2 ]] && target_router=true
+target_router=true
 if [[ -z "$endpoint_url" ]]; then
   if [[ "$network_mode" == mirrored ]]; then endpoint_url="http://127.0.0.1:$port"
   else
@@ -324,7 +308,7 @@ else
   printf '\nInstalled model discovery in %s.\n' "$plugin_dir"
 fi
 printf '\nNEXT STEPS\n'
-if [[ "$target_router" != "$router_mode" ]]; then printf 'If you changed the model discovery mode, return to the dashboard Overview and choose Restart service to apply it.\n'; fi
-if [[ "$model_count" -lt 1 ]]; then printf 'Next: Overview > Start service, then choose or download a model and wait until it is ready.\n'; fi
-printf 'Then restart OpenCode and run /models to choose a llama-cpp model. The plugin refreshes discovery automatically.\n'
+if [[ "$target_router" != "$router_mode" ]]; then printf 'Start llama.cpp, or restart the running service once, to make the full model library available.\n'; fi
+if [[ "$model_count" -lt 1 ]]; then printf 'If the library is empty, download a model and start llama.cpp.\n'; fi
+printf 'Restart OpenCode after installing the connection, then use /models to switch models. The list refreshes automatically.\n'
 printf 'The plugin refreshes the llama.cpp model inventory every 5 seconds.\n'
