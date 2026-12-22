@@ -1,0 +1,214 @@
+"""Inspect global OpenCode integrations without changing the profile."""
+import base64
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
+
+from llama_manager import ROOT
+
+FILES = {
+    "json": "opencode.json",
+    "jsonc": "opencode.jsonc",
+    "settings": "plugins/llama-cpp-discovery.settings.json",
+    "plugin": "plugins/llama-cpp-discovery.ts",
+    "command": "commands/llama-search.md",
+}
+SERVERS = {"Web Search": "llama-cpp-web-search", "Local RAG": "localrag"}
+spec = importlib.util.spec_from_file_location("mcp_config", ROOT / "docker/set-opencode-mcp-protocol.py")
+config_helper = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(config_helper)
+
+
+def roots(profile):
+    default = "" if profile.get("Distro") else str(
+        Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "opencode"
+    )
+    search = profile.get("SearchRoot") or profile.get("ConfigRoot") or default
+    return profile.get("ConfigRoot") or search, search
+
+
+def files_for(profile):
+    llama, search = roots(profile)
+    files = {}
+    for key, name in FILES.items():
+        root = llama if key in ("settings", "plugin") else search
+        if not root:
+            continue
+        if profile.get("Distro"):
+            root = "//wsl.localhost/" + profile["Distro"] + root
+        path = Path(root) / name
+        if path.is_file():
+            files[key] = path
+    return files
+
+
+def wsl(profile, script):
+    encoded = base64.b64encode(script.encode()).decode()
+    return ["wsl.exe", "--distribution", profile["Distro"], "--user", profile["User"],
+            "--exec", "bash", "-lc", "printf %s " + encoded + " | base64 -d | bash"]
+
+
+def run(args, timeout):
+    result = subprocess.run(args, cwd=Path.home(), stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=timeout)
+    def decode(data):
+        return data.decode("utf-16-le" if b"\x00" in data[:100] else "utf-8", errors="replace")
+    return result.returncode, "\n".join(filter(None, (decode(result.stdout), decode(result.stderr)))).strip()
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def get_json(url):
+    with build_opener(ProxyHandler({}), NoRedirect()).open(url, timeout=4) as response:
+        return json.loads(response.read(2_000_000))
+
+
+def model_api(profile, settings):
+    base = urlsplit(settings["baseURL"])
+    if base.scheme != "http" or base.username or base.password or not base.hostname:
+        raise ValueError("Expected a local HTTP endpoint in the plugin settings.")
+    from ipaddress import ip_address
+    host = base.hostname
+    address = ip_address(host) if host != "localhost" else None
+    port = base.port or 80
+    saved = f"http://{'[' + host + ']' if ':' in host else host}:{port}"
+    endpoints = ("/models", "/v1/models") if settings.get("routerMode") else ("/v1/models", "/models")
+    if profile.get("Distro"):
+        script = """
+gateway=$(awk '$2 == "00000000" && $3 != "00000000" { print $3; exit }' /proc/net/route)
+gateway=$(python3 -c 'import sys; s=sys.argv[1]; print(".".join(str(b) for b in bytes.fromhex(s)[::-1]))' "$gateway")
+for base in SAVED LOOPBACK ${gateway:+http://$gateway:PORT}; do
+  for endpoint in ENDPOINTS; do
+    if reply=$(curl --noproxy '*' -fsS --max-time 2 "$base$endpoint" 2>/dev/null) &&
+       printf '%s' "$reply" | python3 -c 'import json,sys; sys.exit(not json.load(sys.stdin).get("data"))' 2>/dev/null; then
+      printf 'MODEL_API_OK %s\n' "$base$endpoint"
+      exit 0
+    fi
+  done
+done
+echo 'No model inventory from the saved endpoint, loopback, or WSL gateway. Check that llama.cpp, curl and Python 3 are available.'
+exit 1
+""".replace("SAVED", shlex.quote(saved)).replace("LOOPBACK", f"http://127.0.0.1:{port}").replace(
+            "PORT", str(port)).replace("ENDPOINTS", " ".join(endpoints))
+        code, output = run(wsl(profile, script), 18)
+        match = re.search(r"^MODEL_API_OK (.+)$", output, re.M)
+        return ("Passed", match[1]) if code == 0 and match else ("Failed", output)
+    if address and not address.is_loopback:
+        return "Not checked", "The saved endpoint is outside local loopback."
+    for endpoint in endpoints:
+        try:
+            if get_json(saved + endpoint).get("data"):
+                return "Passed", saved + endpoint
+        except (OSError, ValueError, AttributeError):
+            continue
+    return "Failed", f"No model inventory at {saved}. Start llama.cpp with a model."
+
+
+def inspect_profile(profile, search_port=None, live=False):
+    files = files_for(profile)
+    checks = []
+
+    def add(name, status, detail):
+        checks.append({"name": name, "status": status, "detail": detail[:1500]})
+
+    settings = None
+    if "settings" in files and "plugin" in files:
+        try:
+            settings = json.loads(files["settings"].read_text(encoding="utf-8-sig"))
+            if not isinstance(settings, dict) or not isinstance(settings.get("baseURL"), str):
+                raise ValueError("Missing baseURL in plugin settings.")
+            add("llama.cpp configuration", "Configured", "Discovery plugin and endpoint settings are present.")
+        except (OSError, ValueError) as exc:
+            settings = None
+            add("llama.cpp configuration", "Failed", str(exc))
+    elif "settings" in files or "plugin" in files:
+        add("llama.cpp configuration", "Incomplete", "The discovery plugin or its settings file is missing.")
+    else:
+        add("llama.cpp configuration", "Not configured", "No discovery plugin files found.")
+
+    servers = {}
+    error = None
+    for key in ("json", "jsonc"):
+        if key not in files:
+            continue
+        try:
+            config = json.loads(config_helper.strip_jsonc_comments(files[key].read_text(encoding="utf-8-sig")))
+            mcp = config.get("mcp", {})
+            servers.update(mcp.get("servers", mcp))
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            error = f"{files[key].name}: {exc}"
+    for name, key in SERVERS.items():
+        entry = servers.get(key)
+        if error:
+            add(name + " configuration", "Failed", error)
+        elif not isinstance(entry, dict):
+            add(name + " configuration", "Not configured", f"No {key} entry found in the global config.")
+        elif entry.get("disabled") or entry.get("enabled") is False:
+            add(name + " configuration", "Disabled", f"{key} is disabled in the global config.")
+        elif not ((entry.get("type") == "local" and entry.get("command")) or
+                  (entry.get("type") == "remote" and entry.get("url"))):
+            add(name + " configuration", "Incomplete", f"{key} has no usable command or URL.")
+        else:
+            add(name + " configuration", "Configured", f"{key} is present in the global config.")
+
+    if live:
+        if settings:
+            try:
+                add("llama.cpp model API", *model_api(profile, settings))
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                add("llama.cpp model API", "Failed", str(exc))
+        if search_port:
+            try:
+                response = get_json(f"http://127.0.0.1:{int(search_port)}/search?q=llama.cpp&format=json")
+                if not isinstance(response.get("results"), list):
+                    raise ValueError("JSON search response did not contain a results list.")
+                add("SearXNG search API (manager host)", "Passed", f"Returned {len(response['results'])} results.")
+            except (ValueError, OSError, AttributeError) as exc:
+                add("SearXNG search API (manager host)", "Failed", str(exc))
+        else:
+            add("SearXNG search API (manager host)", "Not checked", "Start SearXNG to check its search API.")
+        if profile.get("OpenCode", "").startswith("CLI available"):
+            try:
+                args = ["opencode", "mcp", "list"]
+                if profile.get("Distro"):
+                    path = base64.b64encode(str(ROOT / "docker/web-search-target.sh").encode()).decode()
+                    args = wsl(profile, 'set -eo pipefail; source_path="$(wslpath -u "$(printf %s ' + path
+                               + ' | base64 -d)")"; sed "s/\\r$//" "$source_path" | WEB_SEARCH_TARGET_ACTION=mcp-status bash')
+                code, output = run(args, 45)
+                output = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", output)
+                for name, key in SERVERS.items():
+                    line = next((line.strip() for line in output.splitlines()
+                                 if re.search(r"(?<![\w-])" + re.escape(key) + r"(?![\w-])", line)), "")
+                    passed = code == 0 and re.search(r"\bconnected\b", line, re.I) and not re.search(
+                        r"\b(not connected|failed|disconnected|disabled|error)\b", line, re.I)
+                    status = "Passed" if passed else "Failed" if key in servers or code else "Not configured"
+                    add(name + " OpenCode connection", status, line or output or f"No {key} connection reported.")
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                add("OpenCode MCP connection check", "Failed", str(exc))
+        else:
+            add("OpenCode MCP connection check", "Not checked", "CLI unavailable. Check /mcps in OpenCode Desktop.")
+    return {"roots": [root for root in dict.fromkeys(roots(profile)) if root],
+            "files": [{"key": key, "path": str(path)} for key, path in files.items()], "checks": checks}
+
+
+def reveal_config(profile, key):
+    path = files_for(profile).get(key)
+    if path is None:
+        raise ValueError("The selected profile file no longer exists.")
+    if sys.platform == "win32":
+        subprocess.Popen(["notepad.exe", str(path)])
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-t", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
+    return path

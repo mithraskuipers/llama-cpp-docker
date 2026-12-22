@@ -209,7 +209,7 @@ function Get-WslOpenCodeConfigCommand {
 function Get-WslProfileProbeCommand {
     $probe = Get-WslOpenCodeProbeCommand
     $config = Get-WslOpenCodeConfigCommand
-    return 'opencode_bin="$(' + $probe + ' 2>/dev/null || true)"; opencode_available=false; version=""; if [ -n "$opencode_bin" ]; then opencode_available=true; version="$(opencode --version 2>/dev/null | head -n 1 || true)"; fi; config_root="$(' + $config + ')"; config_available=false; [ -d "$config_root" ] && config_available=true; docker_available=false; command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker_available=true; python_available=false; command -v python3 >/dev/null 2>&1 && python_available=true; plugin_configured=false; { [ -f "$config_root/plugins/llama-cpp-docker.manifest" ] || [ -f "$config_root/plugins/llama-cpp-discovery.ts" ]; } && plugin_configured=true; printf "opencode=%s\nversion=%s\nconfig=%s\ndocker=%s\npython=%s\nconfigured=%s\n" "$opencode_available" "$version" "$config_available" "$docker_available" "$python_available" "$plugin_configured"'
+    return 'opencode_bin="$(' + $probe + ' 2>/dev/null || true)"; opencode_available=false; version=""; if [ -n "$opencode_bin" ]; then opencode_available=true; version="$(opencode --version 2>/dev/null | head -n 1 || true)"; fi; config_root="$(' + $config + ')"; config_available=false; [ -d "$config_root" ] && config_available=true; docker_available=false; command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker_available=true; python_available=false; command -v python3 >/dev/null 2>&1 && python_available=true; plugin_configured=false; { [ -f "$config_root/plugins/llama-cpp-docker.manifest" ] || [ -f "$config_root/plugins/llama-cpp-discovery.ts" ]; } && plugin_configured=true; printf "opencode=%s\nversion=%s\nconfig=%s\ndocker=%s\npython=%s\nconfigured=%s\nconfigroot=%s\n" "$opencode_available" "$version" "$config_available" "$docker_available" "$python_available" "$plugin_configured" "$config_root"'
 }
 
 function Get-WslProfileUsers([string]$Distro) {
@@ -316,7 +316,7 @@ if ($script:wslCommand) {
             $openCodeState = if($cliAvailable){'CLI available'}elseif($configAvailable){'Config found'}else{'Not detected'}
             $distroProfiles += [pscustomobject]@{
                 Distro = $distro; User = $account.Name; Label = "WSL: $distro ($($account.Name))"; Id = "wsl:$distro`:$($account.Name)"
-                Available = $available; Version = $values.version; OpenCode = $openCodeState; Configured = ($values.configured -eq 'true')
+                ConfigRoot = $values.configroot; Available = $available; Version = $values.version; OpenCode = $openCodeState; Configured = ($values.configured -eq 'true')
             }
         }
         $foundOpenCodeProfiles = @($distroProfiles | Where-Object { $_.Available })
@@ -352,14 +352,14 @@ if ($UndoAll) {
 
 $targets = @()
 $windowsStatus = if ($windowsCommand) { 'CLI available: ' + (& $windowsCommand.Source --version 2>$null | Select-Object -First 1) } elseif ($windowsDesktop) { 'Desktop available' } elseif (Test-Path $windowsConfig) { 'Config found' } else { 'Not detected' }
-if ($windowsAvailable) { $targets += [pscustomobject]@{ Label = 'Windows'; Id = 'windows'; Distro = ''; Configured = $windowsPluginPresent; OpenCode = if($windowsCommand){'CLI available'}elseif($windowsDesktop){'Desktop available'}elseif(Test-Path $windowsConfig){'Config found'}else{'Not detected'} } }
+if ($windowsAvailable) { $targets += [pscustomobject]@{ Label = 'Windows'; Id = 'windows'; ConfigRoot = $windowsConfig; Distro = ''; Configured = $windowsPluginPresent; OpenCode = if($windowsCommand){'CLI available'}elseif($windowsDesktop){'Desktop available'}elseif(Test-Path $windowsConfig){'Config found'}else{'Not detected'} } }
 foreach ($profile in $wslProfiles) {
-    if ($profile.Available) { $targets += [pscustomobject]@{ Label = $profile.Label; Id = $profile.Id; Distro = $profile.Distro; User = $profile.User; Configured = $profile.Configured; OpenCode = $profile.OpenCode } }
+    if ($profile.Available) { $targets += [pscustomobject]@{ Label = $profile.Label; Id = $profile.Id; ConfigRoot = $profile.ConfigRoot; Distro = $profile.Distro; User = $profile.User; Configured = $profile.Configured; OpenCode = $profile.OpenCode } }
 }
 if ($ListTargetsJson) {
-    $jsonProfiles = @($targets | ForEach-Object { [ordered]@{ Label=$_.Label; Id=$_.Id; Distro=$_.Distro; User=$_.User; Configured=[bool]$_.Configured; OpenCode=$_.OpenCode; Available=$true } })
+    $jsonProfiles = @($targets | ForEach-Object { [ordered]@{ Label=$_.Label; Id=$_.Id; ConfigRoot=$_.ConfigRoot; Distro=$_.Distro; User=$_.User; Configured=[bool]$_.Configured; OpenCode=$_.OpenCode; Available=$true } })
     foreach ($profile in $wslProfiles | Where-Object { -not $_.Available }) {
-        $jsonProfiles += [ordered]@{ Label=$profile.Label; Id=$profile.Id; Distro=$profile.Distro; User=$profile.User; Configured=[bool]$profile.Configured; OpenCode=$profile.OpenCode; Available=$false; Diagnostic="OpenCode CLI or profile was not found for WSL user '$($profile.User)' in this distro. Checked that user's login-shell PATH and common install locations." }
+        $jsonProfiles += [ordered]@{ Label=$profile.Label; Id=$profile.Id; ConfigRoot=$profile.ConfigRoot; Distro=$profile.Distro; User=$profile.User; Configured=[bool]$profile.Configured; OpenCode=$profile.OpenCode; Available=$false; Diagnostic="OpenCode CLI or profile was not found for WSL user '$($profile.User)' in this distro. Checked that user's login-shell PATH and common install locations." }
     }
     [ordered]@{ Profiles = $jsonProfiles } | ConvertTo-Json -Compress -Depth 4
     exit 0

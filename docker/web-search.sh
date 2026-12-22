@@ -230,10 +230,10 @@ if [[ "$configured" != configured ]] && command -v python3 >/dev/null 2>&1; then
   python3 docker/set-opencode-mcp-protocol.py --check "$config_root" "$mcp_server" >/dev/null 2>&1 || { check_status=$?; [[ "$check_status" == 3 ]] && mcp_conflict='true'; }
 fi
 if [[ "${1:-}" == --status-json ]]; then
-  python3 - "$service_state" "$(service_port)" "$open_code_status" "$configured" "$(command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && echo Available || echo Unavailable)" "$(command -v python3 >/dev/null 2>&1 && echo Available || echo Unavailable)" "$mcp_conflict" <<'PY'
+  python3 - "$service_state" "$(service_port)" "$open_code_status" "$configured" "$(command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && echo Available || echo Unavailable)" "$(command -v python3 >/dev/null 2>&1 && echo Available || echo Unavailable)" "$mcp_conflict" "$config_root" <<'PY'
 import json, sys
-service, port, opencode, configured, docker, python, conflict = sys.argv[1:]
-print(json.dumps({"Service": service, "Port": port, "Profiles": [{"Label": "This Linux profile", "Distro": "", "OpenCode": "CLI available" if opencode == "available" else opencode, "Docker": docker, "Python": python, "Configured": configured == "configured", "Conflict": conflict == "true"}]}))
+service, port, opencode, configured, docker, python, conflict, config_root = sys.argv[1:]
+print(json.dumps({"Service": service, "Port": port, "Profiles": [{"Label": "This Linux profile", "Distro": "", "ConfigRoot": config_root, "OpenCode": "CLI available" if opencode == "available" else opencode, "Docker": docker, "Python": python, "Configured": configured == "configured", "Conflict": conflict == "true"}]}))
 PY
   exit 0
 fi

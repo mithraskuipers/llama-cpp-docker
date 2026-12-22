@@ -354,7 +354,7 @@ def server_exists(directory: Path, server_name: str) -> bool:
 def add_server(directory: Path, server_name: str, docker_bin: str, network: str, image: str) -> Path:
     entry = {
         "type": "local",
-        "command": [docker_bin, "run", "--rm", "-i", "--network", network, "-e", "SEARXNG_URL", image],
+        "command": [docker_bin, "run", "--rm", "-i", "--network", network, "-e", "SEARXNG_URL=http://searxng:8080", image],
         "environment": {"SEARXNG_URL": "http://searxng:8080"},
         "codemode": False,
         "protocol": "legacy",
@@ -366,7 +366,7 @@ def replace_managed_server(directory: Path, server_name: str, docker_bin: str, n
     """Refresh this app's connector command, refusing to replace unrelated entries."""
     entry = {
         "type": "local",
-        "command": [docker_bin, "run", "--rm", "-i", "--network", network, "-e", "SEARXNG_URL", image],
+        "command": [docker_bin, "run", "--rm", "-i", "--network", network, "-e", "SEARXNG_URL=http://searxng:8080", image],
         "environment": {"SEARXNG_URL": "http://searxng:8080"},
         "codemode": False,
         "protocol": "legacy",
@@ -392,7 +392,10 @@ def replace_managed_server(directory: Path, server_name: str, docker_bin: str, n
             or current.get("type") != "local"
             or not isinstance(current_command, list)
             or len(current_command) != len(entry["command"])
-            or current_command[1:] != entry["command"][1:]
+            or current_command[1:] not in (
+                entry["command"][1:],
+                [*entry["command"][1:-2], "SEARXNG_URL", image],
+            )
             or current.get("environment") != entry["environment"]
             or current.get("protocol", "legacy") not in ("auto", "legacy")
         ):

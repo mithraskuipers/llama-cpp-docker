@@ -10,7 +10,9 @@ protocol_patcher_b64="${WEB_SEARCH_PROTOCOL_PATCHER_B64:-${2:-}}"
 windows_docker_b64="${WEB_SEARCH_WINDOWS_DOCKER_B64:-${3:-}}"
 target_action="${WEB_SEARCH_TARGET_ACTION:-${1:-}}"
 target_script_source="${BASH_SOURCE[0]:-}"
-if [[ -n "$target_script_source" ]]; then
+if [[ -n "${WEB_SEARCH_TARGET_DIR:-}" ]]; then
+  target_script_dir="$WEB_SEARCH_TARGET_DIR"
+elif [[ -n "$target_script_source" ]]; then
   target_script_dir="$(cd -- "$(dirname -- "$target_script_source")" && pwd -P)"
 else
   target_script_dir="$PWD"
@@ -311,11 +313,18 @@ case "$target_action" in
       echo 'OpenCode MCP name is available.'
     else
       helper_status=$?
+      if (( helper_status == 3 )) && [[ "$(state_value APP_ID)" == "$app_id" ]]; then
+        echo 'Existing managed registration found; setup will check it before repair.'
+        exit 0
+      fi
       if (( helper_status == 3 )); then echo "An unmanaged OpenCode MCP entry already uses '$server_name'." >&2; exit 1; fi
       echo 'OpenCode config could not be inspected safely.' >&2
       exit 1
     fi
     ;;
+  mcp-status)
+    [[ -n "$opencode_bin" ]] || { echo "OpenCode CLI is unavailable in this profile." >&2; exit 127; }
+    exec "$opencode_bin" mcp list ;;
   configure) configure_search ;;
   undo) undo_search ;;
   *) echo 'Usage: web-search-target.sh check|configure|undo' >&2; exit 2 ;;

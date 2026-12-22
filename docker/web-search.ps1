@@ -59,24 +59,18 @@ function Invoke-Wsl([string]$Command, [string]$Distro, [string]$User = '') {
     finally { $ErrorActionPreference = $previous }
     return [pscustomobject]@{ Output = ($output -join [Environment]::NewLine); ExitCode = $exitCode }
 }
-function Invoke-WslTarget([string]$Action, [string]$Distro, [string]$User, [string]$DockerExe = '') {
-    $source = [System.IO.File]::ReadAllText((Join-Path $root 'docker/web-search-target.sh'))
-    $script64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($source))
-    $patcher = [System.IO.File]::ReadAllText((Join-Path $root 'docker/set-opencode-mcp-protocol.py'))
-    $patcher64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($patcher))
-    $dockerExe64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($DockerExe))
-    # Keep the WSL command line short. Passing both complete files as base64
-    # arguments exceeds Windows' process command-line limit and makes wsl.exe
-    # fail before the distro is started. The payload is streamed over stdin.
-    # Pass control data through the environment instead of nested Bash
-    # positional arguments. This avoids argument shifting across WSL's login
-    # shell and the streamed target script.
-    $command = 'printf "%s" "$script64" | base64 -d | WEB_SEARCH_TARGET_ACTION=' + $Action + ' WEB_SEARCH_PROTOCOL_PATCHER_B64="$patcher64" WEB_SEARCH_WINDOWS_DOCKER_B64="$dockerExe64" bash'
-    $payload = "script64='$script64'`npatcher64='$patcher64'`ndockerExe64='$dockerExe64'`n$command`n"
-    if ($Action -eq 'check') { Write-Host "Checking the OpenCode MCP profile in WSL '$Distro' for user '$User'..." -ForegroundColor Cyan }
-    else { Write-Host "Updating web search in WSL profile '$Distro' for user '$User'..." -ForegroundColor Cyan }
-    Invoke-WslStream $command $Distro $User $payload
-    if ($script:wslStreamExitCode -ne 0) { throw "Web search setup failed in WSL '$Distro' for user '$User' with exit code $($script:wslStreamExitCode). Review the streamed output above." }
+function Invoke-WslTarget([ValidateSet('check','configure','undo')][string]$Action, [string]$Distro, [string]$User, [string]$DockerExe = '') {
+    $sourcePath = Join-Path $root 'docker/web-search-target.sh'
+    $source64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($sourcePath))
+    $docker64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($DockerExe))
+    $command = 'set -eu; source_path="$(wslpath -u "$(printf %s ' + $source64 + ' | base64 -d)")"; '
+    $command += '[ -r "$source_path" ] || { printf "Cannot read the Web Search setup script at %s\n" "$source_path" >&2; exit 1; }; '
+    $command += 'sed "s/\r$//" "$source_path" | WEB_SEARCH_TARGET_DIR="${source_path%/*}" WEB_SEARCH_TARGET_ACTION=' + $Action
+    $command += ' WEB_SEARCH_WINDOWS_DOCKER_B64="' + $docker64 + '" bash'
+    Write-Host "Running WSL Web Search '$Action' in '$Distro' as '$User'..." -ForegroundColor Cyan
+    $result = Invoke-Wsl $command $Distro $User
+    if ($result.Output) { Write-Host ($result.Output -replace "`0",'') }
+    if ($result.ExitCode -ne 0) { throw "WSL Web Search '$Action' failed in '$Distro' as '$User' (exit $($result.ExitCode)). See the WSL output above." }
 }
 function Get-Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 function Invoke-NativeCapture([string]$Executable, [string[]]$Arguments) {
@@ -91,58 +85,6 @@ function Invoke-NativeStream([string]$Executable, [string[]]$Arguments) {
     try { & $Executable @Arguments; $script:nativeStreamExitCode = $LASTEXITCODE }
     catch { Write-Host $_.Exception.Message -ForegroundColor Red; $script:nativeStreamExitCode = 1 }
     finally { $ErrorActionPreference = $previous }
-}
-function Invoke-WslStream([string]$Command, [string]$Distro, [string]$User = '', [string]$InputText = '') {
-    $previous = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    $process = $null
-    $stdoutHandler = $null
-    $stderrHandler = $null
-    try {
-        $start = [System.Diagnostics.ProcessStartInfo]::new()
-        $start.FileName = $script:wslCommand.Source
-        $safeDistro = $Distro.Replace('"', '\"')
-        $userArg = if ($User) { ' --user "' + $User.Replace('"', '\"') + '"' } else { '' }
-        $start.Arguments = "--distribution `"$safeDistro`"$userArg --exec bash -lc `"base64 -d | bash 2>&1`""
-        $start.UseShellExecute = $false
-        $start.RedirectStandardInput = $true
-        $start.RedirectStandardOutput = $true
-        $start.RedirectStandardError = $true
-        $process = [System.Diagnostics.Process]::new()
-        $process.StartInfo = $start
-        [void]$process.Start()
-        $encodedInput = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($(if ($InputText) { $InputText } else { $Command })))
-        $process.StandardInput.Write($encodedInput)
-        $process.StandardInput.Close()
-        # Read both pipes concurrently. Reading stdout to EOF before stderr can
-        # deadlock wsl.exe when either pipe fills, leaving the dashboard stuck
-        # after a partial character instead of showing the real error.
-        $stdoutHandler = [System.Diagnostics.DataReceivedEventHandler]{
-            param($sender, $event)
-            if ($null -ne $event.Data) { Write-Host $event.Data }
-        }
-        $stderrHandler = [System.Diagnostics.DataReceivedEventHandler]{
-            param($sender, $event)
-            if ($null -ne $event.Data) { Write-Host $event.Data -ForegroundColor DarkGray }
-        }
-        $process.add_OutputDataReceived($stdoutHandler)
-        $process.add_ErrorDataReceived($stderrHandler)
-        $process.BeginOutputReadLine()
-        $process.BeginErrorReadLine()
-        if (-not $process.WaitForExit(300000)) {
-            try { $process.Kill() } catch { }
-            throw "WSL web-search setup timed out after 5 minutes in distro '$Distro'."
-        }
-        # Allow asynchronous output callbacks to flush before inspecting the
-        # exit code and returning to the TUI.
-        $process.WaitForExit()
-        $script:wslStreamExitCode = $process.ExitCode
-    } catch { Write-Host $_.Exception.Message -ForegroundColor Red; $script:wslStreamExitCode = 1 }
-    finally {
-        if ($process -and $stdoutHandler) { $process.remove_OutputDataReceived($stdoutHandler) }
-        if ($process -and $stderrHandler) { $process.remove_ErrorDataReceived($stderrHandler) }
-        if ($process) { $process.Dispose() }
-        $ErrorActionPreference = $previous
-    }
 }
 function Get-RunningSearxngPort {
     $result = Invoke-NativeCapture 'docker' @('inspect','llama-cpp-searxng')
@@ -278,7 +220,7 @@ function Get-WslProfileProbeCommand([string]$WindowsDockerPath = '') {
     $config = Get-WslOpenCodeConfigCommand
     $dockerPath64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($WindowsDockerPath))
     $dockerProbe = 'docker_available=false; docker_exe=""; windows_docker="$(printf %s ' + $dockerPath64 + ' | base64 -d 2>/dev/null || true)"; if [ -n "$windows_docker" ]; then docker_exe="$(wslpath -u "$windows_docker" 2>/dev/null || true)"; if [ -n "$docker_exe" ] && "$docker_exe" info --format="{{.ServerVersion}}" >/dev/null 2>&1; then docker_available=true; else docker_exe=""; fi; fi; '
-    return 'opencode_bin="$(' + $probe + ' 2>/dev/null || true)"; opencode_available=false; version=""; if [ -n "$opencode_bin" ]; then opencode_available=true; version="$(opencode --version 2>/dev/null | head -n 1 || true)"; fi; config_root="$(' + $config + ')"; config_available=false; [ -d "$config_root" ] && config_available=true; ' + $dockerProbe + 'python_available=false; command -v python3 >/dev/null 2>&1 && python_available=true; search_configured=false; [ -f "$config_root/.llama-cpp-docker-websearch.state" ] && search_configured=true; printf "opencode=%s\nversion=%s\nconfig=%s\ndocker=%s\ndocker_exe=%s\npython=%s\nconfigured=%s\n" "$opencode_available" "$version" "$config_available" "$docker_available" "$docker_exe" "$python_available" "$search_configured"'
+    return 'opencode_bin="$(' + $probe + ' 2>/dev/null || true)"; opencode_available=false; version=""; if [ -n "$opencode_bin" ]; then opencode_available=true; version="$(opencode --version 2>/dev/null | head -n 1 || true)"; fi; config_root="$(' + $config + ')"; config_available=false; [ -d "$config_root" ] && config_available=true; ' + $dockerProbe + 'python_available=false; command -v python3 >/dev/null 2>&1 && python_available=true; search_configured=false; [ -f "$config_root/.llama-cpp-docker-websearch.state" ] && search_configured=true; printf "opencode=%s\nversion=%s\nconfig=%s\ndocker=%s\ndocker_exe=%s\npython=%s\nconfigured=%s\nconfig_root=%s\n" "$opencode_available" "$version" "$config_available" "$docker_available" "$docker_exe" "$python_available" "$search_configured" "$config_root"'
 }
 function Get-WslProfileUsers([string]$Distro) {
     $accountCommand = 'awk -F: ''($3 == 0 || ($3 >= 1000 && $7 !~ /(nologin|false)$/)) { printf "%s|%s|%s\n", $1, $3, $6 }'' /etc/passwd'
@@ -317,7 +259,7 @@ function Get-ProfileTargets {
     )
     $desktop = $desktopCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     $openCodeState = if($opencode){'CLI available'}elseif($desktop){'Desktop available'}elseif($config){'Config found'}else{'Not detected'}
-    $targets += [pscustomobject]@{ Label='Windows'; Distro=''; OpenCode=$openCodeState; Docker=if($dockerAvailable){'Available'}else{'Unavailable'}; Python=if($pythonAvailable){'Available'}else{'Unavailable'}; Configured=$configured; Command=$opencode }
+    $targets += [pscustomobject]@{ Label='Windows'; Id='windows'; ConfigRoot=$configRoot; Distro=''; OpenCode=$openCodeState; Docker=if($dockerAvailable){'Available'}else{'Unavailable'}; Python=if($pythonAvailable){'Available'}else{'Unavailable'}; Configured=$configured; Command=$opencode }
     if ($script:wslCommand) {
         $list = @(& $script:wslCommand.Source --list --quiet 2>$null)
         foreach ($raw in $list) {
@@ -336,7 +278,7 @@ function Get-ProfileTargets {
                     OpenCode=if($values.opencode -eq 'true'){'CLI available'}elseif($values.config -eq 'true'){'Config found'}else{'Not detected'}
                     Docker=if($values.docker -eq 'true'){'Available'}else{'Unavailable'}
                     Python=if($values.python -eq 'true'){'Available'}else{'Unavailable'}
-                    Configured=($values.configured -eq 'true'); DockerExe=$values.docker_exe; Command=$null; Available=$available
+                    ConfigRoot=$values.config_root; Configured=($values.configured -eq 'true'); DockerExe=$values.docker_exe; Command=$null; Available=$available
                 }
             }
             $foundTargets = @($distroTargets | Where-Object { $_.Available })
@@ -349,8 +291,7 @@ function Get-ProfileTargets {
 function Test-TargetMcpConflict($Profile) {
     if ($Profile.Configured -or $Profile.OpenCode -eq 'Not detected') { return $false }
     if ($Profile.Distro) {
-        $result = Invoke-Wsl ((Get-WslOpenCodeBootstrap) + ' opencode mcp list 2>&1 || true') $Profile.Distro $Profile.User
-        return $result.Output -like "*$mcpServer*"
+        return $false # The target checks the actual config before it writes anything.
     }
     $python = Join-Path $root '.venv/Scripts/python.exe'
     if (-not (Test-Path -LiteralPath $python)) { return $false }
@@ -517,7 +458,7 @@ elseif ($serviceProbe.ExitCode -ne 0) { $serviceState = 'unavailable' }
 elseif (-not $serviceState) { $serviceState = 'not installed' }
 
 if ($StatusJson) {
-    $profiles = @($targets | ForEach-Object { [ordered]@{ Label=$_.Label; Id=$_.Id; Distro=$_.Distro; User=$_.User; OpenCode=$_.OpenCode; Docker=$_.Docker; Python=$_.Python; Configured=[bool]$_.Configured; Conflict=[bool]$_.Conflict } })
+    $profiles = @($targets | ForEach-Object { [ordered]@{ Label=$_.Label; Id=$_.Id; ConfigRoot=$_.ConfigRoot; Distro=$_.Distro; User=$_.User; OpenCode=$_.OpenCode; Docker=$_.Docker; Python=$_.Python; Configured=[bool]$_.Configured; Conflict=[bool]$_.Conflict } })
     $reportedPort = Get-RunningSearxngPort
     if (-not $reportedPort) { $reportedPort = Get-EnvValue 'SEARXNG_PORT' '8888' }
     [ordered]@{ Service=$serviceState; Port=$reportedPort; Profiles=$profiles } | ConvertTo-Json -Compress -Depth 5

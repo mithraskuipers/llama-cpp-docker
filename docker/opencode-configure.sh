@@ -61,10 +61,10 @@ if [[ "${1:-}" == --list-targets-json ]]; then
   if command -v opencode >/dev/null 2>&1; then opencode_status='CLI available'
   elif [[ "$desktop_available" == true ]]; then opencode_status='Desktop available'
   elif [[ -d "$config_root" ]]; then opencode_status='Config found'; fi
-  python3 - "$label" "$target_profile" "$configured" "$opencode_status" <<'PY'
+  python3 - "$label" "$target_profile" "$configured" "$opencode_status" "$config_root" <<'PY'
 import json, sys
-label, target_id, configured, opencode = sys.argv[1:]
-print(json.dumps({"Profiles": [{"Label": label, "Id": target_id, "Distro": "", "Configured": configured == "true", "OpenCode": opencode}]}))
+label, target_id, configured, opencode, config_root = sys.argv[1:]
+print(json.dumps({"Profiles": [{"Label": label, "Id": target_id, "Distro": "", "ConfigRoot": config_root, "Configured": configured == "true", "OpenCode": opencode}]}))
 PY
   exit $?
 fi
