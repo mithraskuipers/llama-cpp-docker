@@ -356,6 +356,7 @@ def add_server(directory: Path, server_name: str, docker_bin: str, network: str,
         "type": "local",
         "command": [docker_bin, "run", "--rm", "-i", "--network", network, "-e", "SEARXNG_URL", image],
         "environment": {"SEARXNG_URL": "http://searxng:8080"},
+        "codemode": False,
         "protocol": "legacy",
     }
     return add_entry(directory, server_name, entry)
@@ -367,6 +368,7 @@ def replace_managed_server(directory: Path, server_name: str, docker_bin: str, n
         "type": "local",
         "command": [docker_bin, "run", "--rm", "-i", "--network", network, "-e", "SEARXNG_URL", image],
         "environment": {"SEARXNG_URL": "http://searxng:8080"},
+        "codemode": False,
         "protocol": "legacy",
     }
     target_path = ("mcp", "servers", server_name)
@@ -386,6 +388,7 @@ def replace_managed_server(directory: Path, server_name: str, docker_bin: str, n
         current_command = current.get("command") if isinstance(current, dict) else None
         if (
             not isinstance(current, dict)
+            or not set(current).issubset({"type", "command", "environment", "codemode", "protocol"})
             or current.get("type") != "local"
             or not isinstance(current_command, list)
             or len(current_command) != len(entry["command"])

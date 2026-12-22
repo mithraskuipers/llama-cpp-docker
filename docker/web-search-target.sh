@@ -114,10 +114,10 @@ $marker
 The connected MCP server "llama-cpp-web-search" provides a web search tool. In
 this OpenCode session its fully qualified tool name is:
 
-  mcp__llama-cpp-web-search__searxng_web_search
+  llama-cpp-web-search_searxng_web_search
 
 To answer the user's question, call that tool with the required "query"
-parameter. After getting results, call mcp__llama-cpp-web-search__web_url_read
+parameter. After getting results, call llama-cpp-web-search_web_url_read
 on the most relevant URLs to read their full content, then answer concisely
 and include the source URLs.
 
@@ -131,7 +131,28 @@ verify_mcp_registration() {
     return 1
   else status=$?; fi
   if (( status != 3 )); then echo 'OpenCode MCP registration could not be verified safely.' >&2; return 1; fi
-  echo "Verified MCP server '$server_name' in the global OpenCode config. Restart OpenCode and confirm it in /mcps."
+  echo "Verified MCP server '$server_name' in the global OpenCode config."
+  if [[ -z "$opencode_bin" ]]; then
+    echo 'OpenCode CLI is unavailable in this profile. Restart OpenCode Desktop, open /mcps, and confirm llama-cpp-web-search is connected.'
+    return 0
+  fi
+  local listed server_line
+  if ! listed="$(opencode mcp list 2>&1)"; then
+    printf '%s\n' "$listed" >&2
+    echo 'OpenCode could not start or list its MCP servers. The config entry is present; use /mcps after restarting OpenCode and review this error if it remains disconnected.' >&2
+    return 1
+  fi
+  printf '%s\n' "$listed"
+  server_line="$(printf '%s\n' "$listed" | grep -F "$server_name" | head -n 1 || true)"
+  if [[ -z "$server_line" ]]; then
+    echo "OpenCode mcp list did not show '$server_name'. Check that this CLI uses $config_root, then restart OpenCode and retry." >&2
+    return 1
+  fi
+  if [[ "$server_line" =~ [Ff]ailed|[Dd]isconnected|[Ee]rror|[Tt]imeout ]]; then
+    echo "OpenCode listed '$server_name' but did not connect: $server_line" >&2
+    return 1
+  fi
+  echo "OpenCode mcp list verified '$server_name'. Restart the app, then confirm it in /mcps."
 }
 check_managed_config() {
   local f expected actual
@@ -149,11 +170,14 @@ configure_search() {
   local status f before after changed=0 docker_bin
   docker_bin="$windows_docker_bin"
   if [[ -z "$docker_bin" ]]; then
-    echo 'Windows Docker Desktop was not reachable from this WSL user. Start Docker Desktop and make sure WSL Windows app interop is enabled; Docker Desktop WSL Integration is not required.' >&2
+    docker_bin="$(command -v docker 2>/dev/null || true)"
+  fi
+  if [[ -z "$docker_bin" ]]; then
+    echo 'Docker CLI could not be located for this OpenCode profile.' >&2
     return 1
   fi
   if ! "$docker_bin" info --format='{{.ServerVersion}}' >/dev/null 2>&1; then
-    echo 'The Windows Docker Desktop CLI could not connect from this WSL user. Start Docker Desktop and check WSL Windows app interop; a Linux Docker Engine is not required.' >&2
+    echo 'Docker CLI could not connect to its engine from this OpenCode profile. Check Docker Desktop and WSL interop, or start the local Docker Engine.' >&2
     return 1
   fi
   if [[ -f "$state_file" ]]; then

@@ -162,7 +162,7 @@ restart_service() {
   compose restart searxng || return $?
   wait_for_service
 }
-configure_search() {
+connect_search() {
   if ! docker info >/dev/null 2>&1; then
     echo 'Docker is unavailable on this computer. Start Docker Desktop or the Docker service, then verify with docker info before setup.' >&2
     return 1
@@ -171,6 +171,11 @@ configure_search() {
     echo 'Python 3 is required to safely update OpenCode JSONC config. Install Python 3, then retry.' >&2
     return 1
   fi
+  if ! service_running; then
+    echo 'SearXNG is not running. Step 1: install and start SearXNG. Then return here for Step 2: connect the OpenCode profile.' >&2
+    return 1
+  fi
+  wait_for_service || { echo 'SearXNG is running but its JSON search API is not ready. Check the SearXNG service before connecting OpenCode.' >&2; return 1; }
   if [[ ! -f "$config_root/.llama-cpp-docker-websearch.state" ]]; then
     local check_status
     if python3 docker/set-opencode-mcp-protocol.py --check "$config_root" "$mcp_server"; then :
@@ -184,16 +189,19 @@ configure_search() {
       return 1
     fi
   fi
-  start_service || return $?
   echo "Downloading the OpenCode search connector image ($mcp_image)..."
   docker pull "$mcp_image" || { echo 'Docker could not download the OpenCode search connector image.' >&2; return 1; }
   local patcher_b64
   patcher_b64="$(base64 < docker/set-opencode-mcp-protocol.py | tr -d '\r\n')"
   bash docker/web-search-target.sh configure "$patcher_b64"
 }
+configure_search() {
+  start_service || return $?
+  connect_search
+}
 
 case "${1:-}:${2:-}" in
-  --status-json:*|--action:undo) ;;
+  --status-json:*|--action:undo|--action:connect) ;;
   *) [[ -f .env ]] || cp .env.example .env ;;
 esac
 if command -v docker >/dev/null 2>&1; then
@@ -233,6 +241,7 @@ if [[ "${1:-}" == --action ]]; then
   action="${2:-}"
   case "$action" in
     configure) configure_search ;;
+    connect) connect_search ;;
     undo) bash docker/web-search-target.sh undo ;;
     start) start_service ;;
     restart) restart_service ;;
@@ -260,7 +269,8 @@ printf 'Web search        %s%s%s\n' "$([[ "$configured" == configured ]] && prin
 printf 'SearXNG service   %b\n' "$service_label"
 printf 'Search page       http://localhost:%s\n' "$(service_port)"
 printf '\n%sOPENCODE%s\n' "$cyan" "$reset"
-printf '  1. Configure or repair this profile\n'
+  printf '  1. Connect or repair this profile\n'
+  [[ "$service_state" == running ]] || printf '     Start SearXNG in Step 1 below before connecting.\n'
 printf '  2. Remove web search from this profile\n'
 printf '\n%sSEARXNG SERVICE%s\n' "$cyan" "$reset"
 if [[ "$service_state" == running ]]; then
@@ -278,7 +288,7 @@ while true; do
   read -r -p "$choice_prompt" choice || exit 0
   choice_lower="$(printf '%s' "$choice" | tr '[:upper:]' '[:lower:]')"
   case "$choice_lower" in
-    1) configure_search; break ;;
+    1) connect_search; break ;;
     2) bash docker/web-search-target.sh undo; break ;;
     3) if [[ "$service_state" == running ]]; then compose stop searxng && printf 'SearXNG stopped. Settings and data are preserved.\n'; else start_service; fi; break ;;
     4) if [[ "$service_state" == running ]]; then restart_service; else uninstall_service; fi; break ;;
