@@ -145,7 +145,7 @@ class ModelDownloader:
         except (urllib.error.URLError, TimeoutError, ValueError, OSError):
             return False
 
-    def run(self, model: str, manager: Any, *, replace_cache: bool = False, progress_offset: int = 0) -> None:
+    def run(self, model: str, manager: Any, *, replace_cache: bool = False) -> None:
         """Download ``model`` through the router.
 
         ``manager`` only needs :meth:`inspect` and :meth:`container_port` to
@@ -173,22 +173,36 @@ class ModelDownloader:
             if not isinstance(result, dict) or not result.get("success"):
                 raise RouterError("llama.cpp could not remove this cached model. Stop any active use and try again.")
 
-        payload = json.dumps({"model": model, "sidecars": ["mmproj"]}).encode("utf-8")
-        request = urllib.request.Request(base_url + "/models", data=payload, headers={"Content-Type": "application/json"}, method="POST")
-        self.callbacks.say("Connecting to Hugging Face and checking model files")
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                result = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError, OSError) as exc:
-            raise RouterError(self._describe_start_failure(exc)) from exc
-        if not isinstance(result, dict) or not result.get("success"):
-            error = (result or {}).get("error", {}).get("message", "llama.cpp rejected the download request")
-            detail = str(error)
-            if is_gated_error(detail):
-                detail = "Hugging Face denied access. Accept the model terms, then save an authorized token in the manager."
-            raise RouterError(detail)
+            state, listed = self.callbacks.model_status(base_url, model)
+        except (OSError, ValueError):
+            state, listed = "unknown", False
+        if not replace_cache and listed and state in ("loaded", "unloaded", "sleeping"):
+            self.callbacks.say("The model is already available in the router cache.")
+            return
+        if not replace_cache and listed and state == "downloading":
+            self.callbacks.say("Reconnecting to the download already running in llama.cpp.")
+        else:
+            payload = json.dumps({"model": model, "sidecars": ["mmproj"]}).encode("utf-8")
+            request = urllib.request.Request(base_url + "/models", data=payload, headers={"Content-Type": "application/json"}, method="POST")
+            self.callbacks.say("Connecting to Hugging Face and checking model files")
+            try:
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    result = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
+            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError, OSError) as exc:
+                raise RouterError(self._describe_start_failure(exc)) from exc
+            if not isinstance(result, dict) or not result.get("success"):
+                error = result.get("error") if isinstance(result, dict) else None
+                detail = str(error.get("message") if isinstance(error, dict) else error or "")
+                detail = detail or "llama.cpp rejected the download request."
+                if is_gated_error(detail):
+                    detail = "Hugging Face denied access. Accept the model terms, then save an authorized token in the manager."
+                raise RouterError(detail)
 
-        stream, events, stop_reader = self._open_sse(base_url)
+        try:
+            stream, events, stop_reader = self._open_sse(base_url)
+        except (OSError, ValueError) as exc:
+            raise RouterError("Could not connect to download progress. Use Resume to reconnect; existing files are kept.") from exc
         try:
             self.callbacks.opened()
             event_name = ""
@@ -221,10 +235,12 @@ class ModelDownloader:
                             counters = list(progress.values()) if isinstance(progress, dict) else []
                             reported_done = sum(int(item.get("done", 0)) for item in counters if isinstance(item, dict))
                             total = sum(int(item.get("total", 0)) for item in counters if isinstance(item, dict))
-                            done = progress_offset + reported_done if progress_offset and reported_done < progress_offset else reported_done
-                            percent = min(100, int(done * 100 / total)) if total else None
-                            if done > last_progress or progress_offset == 0:
+                            # The router reports the file's byte position, including
+                            # any bytes it reused from disk.
+                            if reported_done > done:
                                 last_progress = now
+                            done = reported_done
+                            percent = min(100, int(done * 100 / total)) if total else None
                             if percent is not None and percent >= 100 and finalizing_since is None:
                                 finalizing_since = now
                             self.callbacks.set_progress(done, total, percent)
@@ -255,7 +271,10 @@ class ModelDownloader:
                     self._pause(base_url, model)
                     raise RouterError("No download progress arrived for 10 minutes. The download was paused and partial files are kept. Check Docker logs and internet access, then retry.")
                 if stream_closed:
-                    model_state, listed = self.callbacks.model_status(base_url, model)
+                    try:
+                        model_state, listed = self.callbacks.model_status(base_url, model)
+                    except (OSError, ValueError):
+                        model_state, listed = "unknown", False
                     completed = listed and model_state in ("unloaded", "loaded", "sleeping")
                     if completed:
                         break

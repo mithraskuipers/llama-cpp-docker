@@ -939,7 +939,6 @@ class ManagerTui(App[int]):
         if info.get("partial"):
             job["done"] = max(int(info.get("partial_size") or 0), int((previous or {}).get("done") or 0))
             job["total"] = int((previous or {}).get("total") or 0)
-            job["progress_offset"] = job["done"]
             if job["total"]:
                 job["percent"] = min(99, int(job["done"] * 100 / job["total"]))
             job["message"] = f"Resuming from {self.manager.format_size(job['done'])} already downloaded"
@@ -969,15 +968,14 @@ class ManagerTui(App[int]):
         if not job or job.get("state") not in ("Paused", "Failed"):
             return
         info = self.manager.model_cache_info(job["model"])
-        if info.get("cached"):
+        if info.get("cached") and not info.get("partial"):
             job.update(state="Complete", done=info.get("size", job.get("done", 0)), total=max(info.get("size", 0), job.get("total", 0)), percent=100, message="Model files are present under models/downloaded")
             self._publish_job(job)
             return
         if info.get("partial"):
-            job["done"] = max(int(info.get("partial_size") or 0), int(job.get("done") or 0))
+            job["done"] = int(info.get("partial_size") or 0)
             if job.get("total"):
                 job["percent"] = min(99, int(job["done"] * 100 / job["total"]))
-        job["progress_offset"] = int(job.get("done") or 0)
         job["replace"] = False
         job["speed_samples"] = []
         job["speed_bps"] = None
@@ -1142,9 +1140,8 @@ class ManagerTui(App[int]):
                 raise RuntimeError("llama.cpp could not remove this cached model. Stop any active use and try again.")
 
         callbacks = _TuiDownloadCallbacks(self, job, job_id, base_url)
-        offset = int(job.get("progress_offset") or 0)
         downloader = download.ModelDownloader(callbacks)
-        downloader.run(model, self.manager, progress_offset=offset)
+        downloader.run(model, self.manager)
         if job.get("_paused"):
             return
         size = self.manager.format_size(int(job.get("total") or 0)) if job.get("total") else "size unavailable"

@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import threading
 import time
+import tempfile
 import webbrowser
 from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,6 +28,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
 from llama_manager import Manager, ROOT
+from download import is_hf_model
 import opencode_diagnostics
 
 
@@ -62,7 +64,12 @@ label{display:block;color:var(--muted);font-size:12px;font-weight:600;margin:12p
 <section class="card page-target" id="requirements-panel"><div class="section-head"><div><p class="eyebrow">System</p><h2>Docker and GPU readiness</h2></div><span id="system-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small">Docker Engine must be running Linux containers and Compose v2 must be available. Windows CUDA also requires the Windows WSL 2 feature/kernel and Docker Desktop Settings &gt; General &gt; Use WSL 2 based engine &gt; Apply &amp; restart. You do not need to install a separate Ubuntu/Kali WSL distribution to launch from Windows. The manager checks CUDA access with a test container; CPU mode works without a GPU.</p><div class="grid two"><div class="card"><h3>DOCKER</h3><div id="docker-readiness" class="value">Checking...</div><div class="muted small">Docker status is rechecked before an image build and service action.</div></div><div class="card"><h3>GPU</h3><div id="gpu-readiness" class="value">Checking...</div><div class="muted small">Use the Windows NVIDIA driver. Do not install a Linux NVIDIA driver or CUDA Toolkit in Kali/OpenCode.</div><div class="actions" style="margin-top:10px"><button type="button" id="recheck-cuda">Recheck CUDA</button><button type="button" id="copy-cuda-test">Copy GPU test command</button></div></div></div><details id="cuda-diagnostics-panel" style="margin-top:12px"><summary>GPU diagnostic details and next steps</summary><p id="cuda-diagnostic-summary" class="muted small"></p><div class="muted small">Checks</div><pre id="cuda-diagnostic-facts" class="small" style="white-space:pre-wrap"></pre><div class="muted small">Recommended steps</div><ul id="cuda-next-steps" class="small"></ul><div class="muted small">Exact Docker test</div><pre id="cuda-test-command" class="small" style="white-space:pre-wrap"></pre><div class="muted small">Docker error output</div><pre id="cuda-docker-output" class="small" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details><p id="requirements-guidance" class="muted small" role="status">Checking system readiness...</p></section>
 <section class="card page-target" id="backend-panel"><div class="section-head"><div><p class="eyebrow">Step 1</p><h2>Server image</h2></div><span id="backend-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small" id="image-guidance">The server image is required before a model can be downloaded and started.</p><form id="image-form"><div class="row"><div><label for="profile">Backend</label><select id="profile"><option value="cpu">CPU</option><option value="cuda">CUDA GPU</option></select></div><div><label for="mode">Image</label><select id="mode"><option value="prebuilt">Official prebuilt</option><option value="source">Build from source</option></select></div></div><label class="small"><input id="install-allow-unverified" type="checkbox" style="width:auto;margin-right:8px">Try the install anyway if an image registry or GitHub source cannot be verified</label><div class="muted small">This override only applies to external-source checks. Docker, Compose, Linux containers, and CUDA GPU access remain required for the selected setup.</div><div class="actions" style="margin-top:12px"><button class="primary" type="submit">Install server image</button></div></form><p class="muted small">CUDA is checked before the dashboard opens and checked again before installation.</p></section>
 <section class="grid two">
-<article class="card page-target" id="model-panel"><div class="section-head"><div><p class="eyebrow">Step 2</p><h2>Model</h2></div><span id="model-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small">Install Step 1 first. Choosing an example only fills the field; Download & start runs after the server image is installed.</p><form id="model-form"><label for="model">Model repository</label><div class="row"><input id="model" placeholder="owner/repository:quantization"><button class="primary" type="submit">Download &amp; start</button></div></form><div class="muted small" style="margin-top:12px">QUICK SELECT - USE AN EXAMPLE TO FILL THE FIELD</div><div id="model-feedback" class="muted small" role="status">Install the server image in Step 1 first. Examples only fill the model field; Download &amp; start downloads and starts.</div><div id="model-examples" class="examples">Loading examples…</div></article>
+<article class="card page-target" id="model-panel"><div class="section-head"><div><p class="eyebrow">Step 2</p><h2>Model</h2></div><span id="model-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small">Install Step 1 first. Choosing an example only fills the field; Download & start runs after the server image is installed.</p><form id="model-form"><label for="model">Model repository</label><div class="row"><input id="model" placeholder="owner/repository:quantization"><button class="primary" type="submit">Download &amp; start</button></div></form><div class="muted small" style="margin-top:12px">QUICK SELECT - USE AN EXAMPLE TO FILL THE FIELD</div><div id="model-feedback" class="muted small" role="status">Install the server image in Step 1 first. Examples only fill the model field; Download &amp; start downloads and starts.</div><div id="model-examples" class="examples">Loading examples…</div>
+<div id="model-resume" class="hidden" style="margin-top:14px">
+<h3>Continue a download</h3>
+<p class="muted small">Resume reconnects to an active download or uses any partial files saved on disk.</p>
+<div id="model-resume-list" class="actions"></div>
+</div></article>
 <article class="card page-target" id="service-panel"><div class="section-head"><div><p class="eyebrow">Step 3</p><h2>Service</h2></div><span id="service-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small" id="service-guidance">After Step 1, choose a model in Step 2. Download & start downloads the model and starts the server.</p><div class="actions"><button class="primary" data-action="start" disabled>Checking service status…</button><button data-action="stop" disabled>Stop service</button><button data-action="restart" disabled>Restart service</button></div><div class="links" id="service-links"></div></article>
 </section>
 <section class="card"><div class="section-head"><div><p class="eyebrow">Connections</p><h2>OpenCode integrations</h2></div><span id="opencode-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><div id="integration-status" class="muted small">No integration operation has run in this session.</div><label for="target">OpenCode profile</label><div class="row"><select id="target" disabled><option>Checking available profiles.</option></select><button id="refresh-opencode-profiles" type="button">Refresh profiles</button></div><div id="opencode-profile-readiness" class="muted small" role="status">Checking Windows, macOS, Linux, and WSL OpenCode profiles.</div><p class="muted small">Connect each profile once. Downloaded models and local GGUFs appear in OpenCode’s /models menu. If the service is running in single-model mode, restart it once after connecting.</p><div class="actions" style="margin-top:12px"><button data-integration="opencode" data-ready="false" disabled>Connect model library</button><button data-integration="rag" data-ready="false" disabled>Connect local RAG</button></div></section>
@@ -271,8 +278,26 @@ function status(s) {
   $('#integration-status').innerHTML = states.length
     ? states.map(([key, value]) => '<div class="' + (value.ok ? 'good' : 'bad') + '"><b>' + esc(key) + '</b>: ' + esc(value.message) + '</div>').join('')
     : 'No integration operation has run in this session.';
+  renderDownloadCheckpoints(s.download_checkpoints || []);
   updatePrimaryStep();
   if (searchProfiles.length) updateSearchProfileReadiness();
+}
+function renderDownloadCheckpoints(models) {
+  const panel = $('#model-resume');
+  const list = $('#model-resume-list');
+  panel.classList.toggle('hidden', !models.length);
+  const key = JSON.stringify(models);
+  if (list.dataset.models === key) return;
+  list.dataset.models = key;
+  list.replaceChildren();
+  for (const model of models) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Resume ' + model;
+    button.onclick = () => action('model', {model});
+    list.append(button);
+  }
+  syncActionButtons();
 }
 function updatePrimaryStep() {
   const s = window.currentStatus || {};
@@ -557,6 +582,7 @@ class Dashboard:
         self.network = network
         self.log_lines: list[str] = []
         self.log_lock = threading.RLock()
+        self.download_checkpoints_path = ROOT / "models" / ".web-downloads.json"
         self.operation_lock = threading.Lock()
         self.websearch_lock = threading.Lock()
         self._websearch_checked_at = 0.0
@@ -725,6 +751,7 @@ class Dashboard:
             "image_installed": image_installed,
             "model": model,
             "router_mode": router_mode,
+            "download_checkpoints": self.download_checkpoints(),
             "running_router_mode": self.manager.container_uses_router(container),
             "context": env.get("LLAMA_CTX", "8192"),
             "port": port or env.get("LLAMA_PORT", ""),
@@ -738,6 +765,71 @@ class Dashboard:
             "integrations": dict(self.integration_state),
             "searxng": self.websearch_status(),
         }
+
+    def download_checkpoints(self) -> list[str]:
+        try:
+            models = json.loads(self.download_checkpoints_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        return [model for model in models if isinstance(model, str) and is_hf_model(model)] if isinstance(models, list) else []
+
+    def save_download_checkpoints(self, models: list[str]) -> None:
+        # Only the serialized web operation worker writes checkpoints. Replace
+        # the previous file atomically so a crash cannot leave half a record.
+        path = self.download_checkpoints_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+                temporary = Path(handle.name)
+                json.dump(models, handle)
+                handle.flush()
+            temporary.replace(path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    def download_model(self, model: str) -> bool:
+        manager = self.manager
+        checkpoints = self.download_checkpoints()
+        existing = [name for name in checkpoints if name.casefold() != model.casefold()]
+        if len(existing) != len(checkpoints):
+            self.log(f"Resuming {model}. Any files already downloaded will be reused when available.")
+        self.save_download_checkpoints([model, *existing])
+        if manager.router_enabled(manager.env()):
+            if not manager.start_service():
+                return False
+            state = (manager.inspect() or {}).get("State") or {}
+            health = (state.get("Health") or {}).get("Status")
+            if health == "starting" and not manager.wait_ready():
+                return False
+            ok = manager.download_router_model(model)
+        else:
+            container = manager.inspect() or {}
+            config = container.get("Config") or {}
+            variables = dict(item.split("=", 1) for item in config.get("Env") or [] if "=" in item)
+            state = container.get("State") or {}
+            matching_model = (state.get("Running") and not manager.container_uses_router(container)
+                              and variables.get("LLAMA_MODEL") == model)
+            manager.set_env({"LLAMA_MODEL": model, "LLAMA_ROUTER_MODE": "false", "LLAMA_ARG_HF_FILE": ""})
+            if matching_model and (state.get("Health") or {}).get("Status") == "starting":
+                ok = manager.wait_ready()
+            else:
+                ok = manager.start_service(force=not matching_model)
+                if matching_model and ok:
+                    # start_service can reuse a running container before it is healthy.
+                    state = (manager.inspect() or {}).get("State") or {}
+                    if (state.get("Health") or {}).get("Status") != "healthy":
+                        ok = manager.wait_ready()
+        if ok:
+            self.save_download_checkpoints(existing)
+        return ok
+
+    def clear_model_cache(self) -> bool:
+        if not self.manager.clear_downloaded_models():
+            return False
+        self.download_checkpoints_path.unlink(missing_ok=True)
+        return True
 
     def models(self) -> list[dict[str, str]]:
         entries: list[dict[str, str]] = []
@@ -1067,20 +1159,9 @@ class Handler(BaseHTTPRequestHandler):
             profile, mode = manager.selected_backend(container)
             if manager.image_for(profile, mode) not in manager.installed_images():
                 self.send_json({"error": "Install the selected server image in Step 1, then return to Step 2 to download a model."}, 400); return
-            def choose_model() -> Any:
-                if manager.router_enabled(manager.env()):
-                    if not manager.check_model_access(model) or not manager.start_service():
-                        return False
-                    state = (manager.inspect() or {}).get("State") or {}
-                    health = (state.get("Health") or {}).get("Status")
-                    if health == "starting" and not manager.wait_ready():
-                        return False
-                    return manager.download_router_model(model)
-                manager.set_env({"LLAMA_MODEL": model, "LLAMA_ROUTER_MODE": "false", "LLAMA_ARG_HF_FILE": ""})
-                return manager.start_service(force=True)
             name = f"Adding {model} to the model library" if manager.router_enabled(manager.env()) else (
                 f"Downloading and {'switching to' if was_running else 'starting'} {model}")
-            start(name, choose_model); return
+            start(name, lambda: self.dashboard.download_model(model)); return
         if action == "context":
             value = str(data.get("context", ""))
             if not value.isdigit() or not 512 <= int(value) <= 1048576: self.send_json({"error": "Context must be between 512 and 1,048,576."}, 400); return
@@ -1088,7 +1169,7 @@ class Handler(BaseHTTPRequestHandler):
         if action == "clear-cache":
             if (manager.inspect() or {}).get("State", {}).get("Running"):
                 self.send_json({"error": "Stop the service before removing downloaded model files."}, 400); return
-            start("Removing downloaded model cache", manager.clear_downloaded_models); return
+            start("Removing downloaded model cache", self.dashboard.clear_model_cache); return
         if action == "delete-model":
             category = str(data.get("category", ""))
             name = str(data.get("name", ""))

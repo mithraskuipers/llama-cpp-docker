@@ -330,6 +330,7 @@ class Cleanup:
             ".rag-venv",
             "models/downloaded",
             "models/.download-state.json",
+            "models/.web-downloads.json",
             "app/__pycache__",
             "__pycache__",
         ]

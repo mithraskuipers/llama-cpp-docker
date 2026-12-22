@@ -102,6 +102,7 @@ curl "http://localhost:${PORT}/v1/chat/completions" \
 - Settings in `.env`: `LLAMA_PORT` (8080), `LLAMA_BIND` (local or network binding), `LLAMA_MANAGER_PORT` (8765), `LLAMA_CTX` (8192), `LLAMA_CONTEXT_SHIFT` (false), `LLAMA_MODEL`, `LLAMA_ARG_HF_FILE` (selected GGUF file within a Hugging Face repository), `HF_TOKEN`, `LLAMA_NGL` (GPU layers), and `LLAMA_CPP_REF`.
 - Model files and llama.cpp downloads persist under `models/`.
 - During startup, press **X** to cancel model downloading and stop the container cleanly. Downloaded parts stay in `models/downloaded/` and can resume next time.
+- After an interruption, use **Continue a download** in the browser or **View downloads → Resume** in the terminal interface. Closing the browser tab lets the manager keep working. If the manager or Docker stops, Resume uses any partial files still on disk.
 - `docker compose -f docker/docker-compose.yml down` stops the CPU service without deleting model files under `models/`. Include both compose files as above for CUDA. `--rmi local` also removes the built image.
 
 ## GPU/model notes

@@ -1731,6 +1731,7 @@ class Manager:
         class TextCallbacks(download.DownloadCallbacks):
             def __init__(self) -> None:
                 self._announced_finalizing = False
+                self.paused = False
 
             def say(self, value: str) -> None:
                 manager.say(value, "gray")
@@ -1748,13 +1749,15 @@ class Manager:
                 return manager.read_key().lower() == "x"
 
             def mark_paused(self) -> None:
+                self.paused = True
                 manager.say("\n\nDownload paused. Partial files remain and can resume next time.", "yellow")
 
             def model_status(self, base_url: str, model: str) -> tuple[str, bool]:
                 return manager.router_model_status(base_url, model)
 
+        callbacks = TextCallbacks()
         try:
-            download.ModelDownloader(TextCallbacks()).run(model, self)
+            download.ModelDownloader(callbacks).run(model, self)
         except download.RouterError as exc:
             manager.say(str(exc), "red")
             if download.is_gated_error(str(exc)):
@@ -1769,6 +1772,8 @@ class Manager:
             return False
         except Exception as exc:
             manager.say(f"Download could not complete: {type(exc).__name__}: {exc}", "red")
+            return False
+        if callbacks.paused:
             return False
         manager.say("\nModel downloaded and added to the router cache.", "green")
         manager.say(f"It is now available from http://localhost:{self.container_port(self.inspect())}.")
