@@ -6,9 +6,15 @@ server_name='llama-cpp-web-search'
 mcp_image='isokoliuk/mcp-searxng:2.14.0'
 network_name='llama-cpp-docker-websearch'
 marker='<!-- managed-by: llama-cpp-docker -->'
-protocol_patcher_b64="${2:-}"
-windows_docker_b64="${3:-}"
-target_script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+protocol_patcher_b64="${WEB_SEARCH_PROTOCOL_PATCHER_B64:-${2:-}}"
+windows_docker_b64="${WEB_SEARCH_WINDOWS_DOCKER_B64:-${3:-}}"
+target_action="${WEB_SEARCH_TARGET_ACTION:-${1:-}}"
+target_script_source="${BASH_SOURCE[0]:-}"
+if [[ -n "$target_script_source" ]]; then
+  target_script_dir="$(cd -- "$(dirname -- "$target_script_source")" && pwd -P)"
+else
+  target_script_dir="$PWD"
+fi
 
 decode_base64_text() {
   local encoded="$1" decoded
@@ -298,7 +304,7 @@ undo_search() {
   else echo 'Changed files were kept. Run Undo again after reviewing them.'; fi
 }
 
-case "${1:-}" in
+case "$target_action" in
   check)
     command -v python3 >/dev/null 2>&1 || { echo 'Python 3 is required to inspect OpenCode JSONC config.' >&2; exit 1; }
     if run_config_helper --check "$config_root" "$server_name"; then

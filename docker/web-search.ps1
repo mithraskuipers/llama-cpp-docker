@@ -68,9 +68,10 @@ function Invoke-WslTarget([string]$Action, [string]$Distro, [string]$User, [stri
     # Keep the WSL command line short. Passing both complete files as base64
     # arguments exceeds Windows' process command-line limit and makes wsl.exe
     # fail before the distro is started. The payload is streamed over stdin.
-    # With ``bash -s``, the first argument after ``--`` becomes $1. Do not
-    # insert a script-name placeholder: the target expects the action in $1.
-    $command = 'printf "%s" "$script64" | base64 -d | bash -s -- ' + $Action + ' "$patcher64" "$dockerExe64"'
+    # Pass control data through the environment instead of nested Bash
+    # positional arguments. This avoids argument shifting across WSL's login
+    # shell and the streamed target script.
+    $command = 'printf "%s" "$script64" | base64 -d | WEB_SEARCH_TARGET_ACTION=' + $Action + ' WEB_SEARCH_PROTOCOL_PATCHER_B64="$patcher64" WEB_SEARCH_WINDOWS_DOCKER_B64="$dockerExe64" bash'
     $payload = "script64='$script64'`npatcher64='$patcher64'`ndockerExe64='$dockerExe64'`n$command`n"
     if ($Action -eq 'check') { Write-Host "Checking the OpenCode MCP profile in WSL '$Distro' for user '$User'..." -ForegroundColor Cyan }
     else { Write-Host "Updating web search in WSL profile '$Distro' for user '$User'..." -ForegroundColor Cyan }
