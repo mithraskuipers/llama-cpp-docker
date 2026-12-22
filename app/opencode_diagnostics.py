@@ -8,7 +8,7 @@ import re
 import shlex
 import subprocess
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 from llama_manager import ROOT
@@ -73,6 +73,38 @@ def get_json(url):
         return json.loads(response.read(2_000_000))
 
 
+def describe_model_context(base, rows):
+    """Report the configured router window and a measured active-model window."""
+    try:
+        props = get_json(base + "/props")
+        if not isinstance(props, dict):
+            return ""
+        configured = (props.get("ui_settings") or {}).get("llamaCppManager") or {}
+        context = configured.get("context")
+        slots = configured.get("parallel")
+        measured = (props.get("default_generation_settings") or {}).get("n_ctx")
+        if props.get("role") == "router":
+            active = next((row.get("id") for row in rows if isinstance(row, dict)
+                           and isinstance(row.get("status"), dict) and row["status"].get("value") == "loaded"), None)
+            if active:
+                try:
+                    query = urlencode({"model": active, "autoload": "false"})
+                    model_props = get_json(base + "/props?" + query)
+                    measured = (model_props.get("default_generation_settings") or {}).get("n_ctx")
+                except (OSError, ValueError, AttributeError):
+                    pass
+        summary = []
+        if isinstance(context, int) and context > 0:
+            summary.append(f"Server configured for {context:,} tokens across {slots} request slot(s)")
+        if isinstance(measured, int) and measured > 0:
+            summary.append(f"loaded model reports {measured:,} tokens per request")
+        else:
+            summary.append("per-request limit unavailable until a model is loaded")
+        return ". ".join(summary) + "."
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
 def model_api(profile, settings):
     base = urlsplit(settings["baseURL"])
     if base.scheme != "http" or base.username or base.password or not base.hostname:
@@ -107,8 +139,10 @@ exit 1
         return "Not checked", "The saved endpoint is outside local loopback."
     for endpoint in endpoints:
         try:
-            if get_json(saved + endpoint).get("data"):
-                return "Passed", saved + endpoint
+            rows = get_json(saved + endpoint).get("data")
+            if isinstance(rows, list) and rows:
+                details = describe_model_context(saved, rows)
+                return "Passed", "\n".join(filter(None, (saved + endpoint, details)))
         except (OSError, ValueError, AttributeError):
             continue
     return "Failed", f"No model inventory at {saved}. Start llama.cpp with a model."
@@ -128,6 +162,14 @@ def inspect_profile(profile, search_port=None, live=False):
             if not isinstance(settings, dict) or not isinstance(settings.get("baseURL"), str):
                 raise ValueError("Missing baseURL in plugin settings.")
             add("llama.cpp configuration", "Configured", "Discovery plugin and endpoint settings are present.")
+            bundled = (ROOT / "docker/opencode-plugin/index.ts").read_text(encoding="utf-8-sig")
+            if files["plugin"].read_text(encoding="utf-8-sig") != bundled:
+                add("OpenCode model discovery plugin", "Update available",
+                    "This profile differs from the bundled plugin. Use Connect model library to update the app-managed copy, then restart OpenCode.")
+            fallback = settings.get("context")
+            if isinstance(fallback, int):
+                add("Saved OpenCode context fallback", "Configured",
+                    f"{fallback:,} tokens. The discovery plugin uses live server and model settings when available.")
         except (OSError, ValueError) as exc:
             settings = None
             add("llama.cpp configuration", "Failed", str(exc))
@@ -143,6 +185,14 @@ def inspect_profile(profile, search_port=None, live=False):
             continue
         try:
             config = json.loads(config_helper.strip_jsonc_comments(files[key].read_text(encoding="utf-8-sig")))
+            for provider_key in ("providers", "provider"):
+                providers = config.get(provider_key)
+                provider = providers.get("llama-cpp") if isinstance(providers, dict) else None
+                models = provider.get("models") if isinstance(provider, dict) else None
+                if isinstance(models, dict) and any(isinstance(model, dict) and model.get("limit")
+                                                   for model in models.values()):
+                    add("OpenCode context overrides", "Review",
+                        f"{files[key].name} contains explicit llama.cpp model limits. Review those settings if OpenCode still shows an old limit.")
             mcp = config.get("mcp", {})
             servers.update({name: mcp[name] for name in SERVERS.values() if name in mcp})
             nested = mcp.get("servers")

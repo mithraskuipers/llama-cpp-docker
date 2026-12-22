@@ -8,14 +8,16 @@ type LlamaModel = {
   id?: string
   name?: string
   context_length?: number
-  status?: { value?: string }
+  status?: { value?: string; args?: string[] }
   architecture?: { input_modalities?: string[] }
   capabilities?: { tools?: boolean }
   chat_template_tool_use?: unknown
 }
 type LlamaProps = {
+  role?: string
   default_generation_settings?: { n_ctx?: number }
   chat_template_tool_use?: unknown
+  ui_settings?: { llamaCppManager?: { context?: number; parallel?: number } }
 }
 let lastDiscoveryError = ""
 let lastDiscoveryResult = ""
@@ -106,6 +108,34 @@ function validContext(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 512
 }
 
+function positiveArg(args: unknown, ...flags: string[]): number | undefined {
+  if (!Array.isArray(args)) return undefined
+  for (let i = args.length - 1; i >= 0; i--) {
+    const arg = args[i]
+    if (typeof arg !== "string") continue
+    const [flag, inline] = arg.split("=", 2)
+    if (!flags.includes(flag)) continue
+    const value = Number(inline ?? args[i + 1])
+    return Number.isSafeInteger(value) && value > 0 ? value : undefined
+  }
+}
+
+function contextForModel(row: LlamaModel, props: LlamaProps | null, root: LlamaProps | null, fallback: number): number {
+  const measured = props?.default_generation_settings?.n_ctx
+  if (validContext(measured)) return measured
+
+  const configured = root?.ui_settings?.llamaCppManager
+  const total = positiveArg(row.status?.args, "--ctx-size", "-c") ?? configured?.context
+  const slots = positiveArg(row.status?.args, "--parallel", "-np") ?? configured?.parallel
+  // The saved OpenCode value is only a fallback for older services. An
+  // unloaded model's context_length can be its training limit, not a budget.
+  const estimated = validContext(total)
+    ? Math.max(512, Math.floor(total / (slots && slots > 0 ? slots : 1)))
+    : fallback
+  const perSlotCap = positiveArg(row.status?.args, "--kv-unified-per-slot")
+  return Math.min(estimated, perSlotCap ?? estimated, validContext(row.context_length) ? row.context_length : estimated)
+}
+
 async function requestProps(baseURL: string, signal: AbortSignal, model?: string): Promise<LlamaProps | null> {
   // Probing metadata must never load an idle model or evict the active one.
   const query = model ? "?" + new URLSearchParams({ model, autoload: "false" }) : ""
@@ -122,6 +152,7 @@ async function requestModels(settings: Settings) {
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 4000)
   try {
+    const rootPropsRequest = requestProps(baseURL, controller.signal)
     let response: Response
     let payload: any
     let rows: LlamaModel[]
@@ -138,18 +169,19 @@ async function requestModels(settings: Settings) {
     }
     const providerID = Provider.ID.make("llama-cpp")
     const models = new Map<string, ReturnType<typeof Model.Info.default>>()
-    const singleModelProps = settings.routerMode ? null : await requestProps(baseURL, controller.signal)
+    const rootProps = await rootPropsRequest
+    const router = rootProps?.role === "router" ||
+      (!validContext(rootProps?.default_generation_settings?.n_ctx) && settings.routerMode)
     await Promise.all(rows.map(async (row) => {
       if (typeof row?.id !== "string" || row.id.length === 0) return
       const id = row.id
       const base = Model.Info.default(providerID, Model.ID.make(id))
       const modalities = row.architecture?.input_modalities
       const input: Array<"text" | "image"> = Array.isArray(modalities) && modalities.includes("image") ? ["text", "image"] : ["text"]
-      const props = singleModelProps ?? (settings.routerMode && row.status?.value === "loaded"
-        ? await requestProps(baseURL, controller.signal, id)
-        : null)
-      const servedContext = props?.default_generation_settings?.n_ctx
-      const contextLimit = validContext(servedContext) ? servedContext : validContext(row.context_length) ? row.context_length : context
+      const props = router
+        ? row.status?.value === "loaded" ? await requestProps(baseURL, controller.signal, id) : null
+        : rootProps
+      const contextLimit = contextForModel(row, props, rootProps, context)
       const tools = typeof row.capabilities?.tools === "boolean"
         ? row.capabilities.tools
         : hasToolUseTemplate(row.chat_template_tool_use) || hasToolUseTemplate(props?.chat_template_tool_use)

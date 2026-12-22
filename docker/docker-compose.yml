@@ -25,6 +25,8 @@ services:
       LLAMA_HOST: 0.0.0.0
       LLAMA_PORT: 8080
       LLAMA_CTX: ${LLAMA_CTX:-8192}
+      LLAMA_ARG_N_PARALLEL: "${LLAMA_PARALLEL:-1}"
+      LLAMA_ARG_UI_CONFIG: '{"llamaCppManager":{"context":${LLAMA_CTX:-8192},"parallel":${LLAMA_PARALLEL:-1}}}'
       LLAMA_CONTEXT_SHIFT: ${LLAMA_CONTEXT_SHIFT:-false}
       LLAMA_NGL: ${LLAMA_NGL:-0}
       LLAMA_CACHE: /models/downloaded/llama.cpp

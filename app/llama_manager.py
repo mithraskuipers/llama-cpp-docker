@@ -823,6 +823,18 @@ class Manager:
         self.prepare_legacy_cache(quiet=quiet)
         env = self.env()
         try:
+            context = int(env.get("LLAMA_CTX", "8192"))
+            parallel = int(env.get("LLAMA_PARALLEL", "1"))
+            if context < 0 or parallel < 1:
+                raise ValueError
+        except ValueError:
+            self.say("Set LLAMA_CTX to a nonnegative integer and LLAMA_PARALLEL to a positive integer in .env.", "red")
+            return False
+        # Compose gives inherited variables priority over --env-file. Apply the
+        # manager's saved settings when recreating the service.
+        os.environ["LLAMA_CTX"] = str(context)
+        os.environ["LLAMA_PARALLEL"] = str(parallel)
+        try:
             preferred = int(os.environ.get("LLAMA_PORT") or env.get("LLAMA_PORT") or "8080")
         except ValueError:
             if not quiet:
@@ -1421,8 +1433,13 @@ class Manager:
         if container and self.container_uses_router(container) != router:
             self.say("Applying the saved llama.cpp model library setting.", "cyan")
             force = True
-        if container and self.container_env(container).get("LLAMA_CTX", "8192") != env.get("LLAMA_CTX", "8192"):
-            self.say("Applying the saved llama.cpp context window.", "cyan")
+        runtime = self.container_env(container)
+        if container and (
+            runtime.get("LLAMA_CTX", "8192") != env.get("LLAMA_CTX", "8192")
+            or runtime.get("LLAMA_ARG_N_PARALLEL") != env.get("LLAMA_PARALLEL", "1")
+            or not runtime.get("LLAMA_ARG_UI_CONFIG")
+        ):
+            self.say("Applying the saved llama.cpp context and request slot settings.", "cyan")
             force = True
         if container and state.get("Status") == "running" and self.container_port(container) and selected_image_matches and not force and not restart:
             self.show_status()
