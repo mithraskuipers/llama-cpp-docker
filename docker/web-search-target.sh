@@ -7,7 +7,16 @@ mcp_image='isokoliuk/mcp-searxng:2.14.0'
 network_name='llama-cpp-docker-websearch'
 marker='<!-- managed-by: llama-cpp-docker -->'
 protocol_patcher_b64="${2:-}"
+windows_docker_b64="${3:-}"
 target_script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+
+decode_base64_text() {
+  local encoded="$1" decoded
+  if decoded="$(printf '%s' "$encoded" | base64 -d 2>/dev/null)"; then printf '%s' "$decoded"; return 0; fi
+  if decoded="$(printf '%s' "$encoded" | base64 -D 2>/dev/null)"; then printf '%s' "$decoded"; return 0; fi
+  return 1
+}
+windows_docker_bin="$(decode_base64_text "$windows_docker_b64" 2>/dev/null || true)"
 
 # Prefer a native WSL OpenCode binary. A Windows shim under /mnt/... would read
 # and write the Windows config, while this script manages the WSL profile.
@@ -138,8 +147,21 @@ check_managed_config() {
 }
 configure_search() {
   local status f before after changed=0 docker_bin
+  docker_bin="$windows_docker_bin"
+  if [[ -z "$docker_bin" ]]; then
+    echo 'Windows Docker Desktop was not reachable from this WSL user. Start Docker Desktop and make sure WSL Windows app interop is enabled; Docker Desktop WSL Integration is not required.' >&2
+    return 1
+  fi
+  if ! "$docker_bin" info --format='{{.ServerVersion}}' >/dev/null 2>&1; then
+    echo 'The Windows Docker Desktop CLI could not connect from this WSL user. Start Docker Desktop and check WSL Windows app interop; a Linux Docker Engine is not required.' >&2
+    return 1
+  fi
   if [[ -f "$state_file" ]]; then
     if check_managed_config; then
+      if ! run_config_helper --replace-managed "$config_root" "$server_name" "$docker_bin" "$network_name" "$mcp_image"; then
+        echo 'Could not safely refresh the app-managed SearXNG connector command. No unrelated OpenCode entries were changed.' >&2
+        return 1
+      fi
       if ! set_legacy_protocol; then
         echo 'Could not apply the MCP compatibility protocol. No success was reported; review the OpenCode config and retry setup.' >&2
         return 1
@@ -162,6 +184,10 @@ configure_search() {
       else
         status=$?
         if (( status != 3 )); then echo 'OpenCode config could not be inspected safely.' >&2; return 1; fi
+        if ! run_config_helper --replace-managed "$config_root" "$server_name" "$docker_bin" "$network_name" "$mcp_image"; then
+          echo 'Could not safely refresh the app-managed SearXNG connector command. No unrelated OpenCode entries were changed.' >&2
+          return 1
+        fi
         for f in opencode.json opencode.jsonc; do
           if [[ -f "$config_root/$f" ]]; then state_set "AFTER_$f" "$(file_hash "$config_root/$f")"; fi
         done
@@ -195,8 +221,7 @@ configure_search() {
     else state_set "BEFORE_EXISTS_$f" false; fi
   done
   echo 'Adding SearXNG to the global OpenCode profile (CLI or Desktop)...'
-  docker_bin="$(command -v docker 2>/dev/null || true)"
-  if [[ -z "$docker_bin" ]] || ! run_config_helper --add "$config_root" "$server_name" "$docker_bin" "$network_name" "$mcp_image"; then
+  if ! run_config_helper --add "$config_root" "$server_name" "$docker_bin" "$network_name" "$mcp_image"; then
     echo 'OpenCode could not add the MCP server. Restoring config files changed during setup.' >&2
     for f in opencode.json opencode.jsonc; do
       if [[ "$(state_value "BEFORE_EXISTS_$f")" == true ]]; then cp -p "$config_root/.llama-cpp-docker-websearch-backup.$f" "$config_root/$f"; else rm -f "$config_root/$f"; fi

@@ -51,6 +51,54 @@ class OpenCodeMcpConfigTests(unittest.TestCase):
             self.assertIn("user-tool", value["mcp"]["servers"])
             self.assertIn("llama-cpp-web-search", value["mcp"]["servers"])
 
+    def test_replace_managed_server_refreshes_docker_exe_and_keeps_other_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            profile = Path(temporary)
+            config = profile / "opencode.jsonc"
+            config.write_text(
+                '{\n  // User setting stays intact\n  "theme": "dark",\n  "mcp": {"servers": {'
+                '"llama-cpp-web-search": {"type":"local","command":["docker","run","--rm","-i",'
+                '"--network","llama-cpp-docker-websearch","-e","SEARXNG_URL",'
+                '"isokoliuk/mcp-searxng:2.14.0"],'
+                '"environment":{"SEARXNG_URL":"http://searxng:8080"}}}}}\n',
+                encoding="utf-8",
+            )
+
+            HELPER.replace_managed_server(
+                profile,
+                "llama-cpp-web-search",
+                "/mnt/c/Program Files/Docker/Desktop/resources/bin/docker.exe",
+                "llama-cpp-docker-websearch",
+                "isokoliuk/mcp-searxng:2.14.0",
+            )
+
+            written = config.read_text(encoding="utf-8")
+            self.assertIn("// User setting stays intact", written)
+            value = json.loads(HELPER.strip_jsonc_comments(written))
+            server = value["mcp"]["servers"]["llama-cpp-web-search"]
+            self.assertEqual(server["command"][0], "/mnt/c/Program Files/Docker/Desktop/resources/bin/docker.exe")
+            self.assertEqual(server["environment"]["SEARXNG_URL"], "http://searxng:8080")
+            self.assertEqual(server["protocol"], "legacy")
+            self.assertEqual(value["theme"], "dark")
+
+    def test_replace_managed_server_refuses_unowned_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            profile = Path(temporary)
+            config = profile / "opencode.jsonc"
+            original = '{"mcp":{"servers":{"llama-cpp-web-search":{"command":["docker","run"]}}}}\n'
+            config.write_text(original, encoding="utf-8")
+
+            with self.assertRaisesRegex(ValueError, "not owned by this app"):
+                HELPER.replace_managed_server(
+                    profile,
+                    "llama-cpp-web-search",
+                    "/mnt/c/docker.exe",
+                    "llama-cpp-docker-websearch",
+                    "isokoliuk/mcp-searxng:2.14.0",
+                )
+
+            self.assertEqual(config.read_text(encoding="utf-8"), original)
+
     def test_protocol_patch_and_remove_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             profile = Path(temporary)

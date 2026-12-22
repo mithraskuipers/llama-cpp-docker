@@ -361,6 +361,60 @@ def add_server(directory: Path, server_name: str, docker_bin: str, network: str,
     return add_entry(directory, server_name, entry)
 
 
+def replace_managed_server(directory: Path, server_name: str, docker_bin: str, network: str, image: str) -> Path:
+    """Refresh this app's connector command, refusing to replace unrelated entries."""
+    entry = {
+        "type": "local",
+        "command": [docker_bin, "run", "--rm", "-i", "--network", network, "-e", "SEARXNG_URL", image],
+        "environment": {"SEARXNG_URL": "http://searxng:8080"},
+        "protocol": "legacy",
+    }
+    target_path = ("mcp", "servers", server_name)
+    owner_markers = (network.lower(), image.lower())
+    updated_paths: list[Path] = []
+    for path in config_files(directory):
+        raw = path.read_text(encoding="utf-8-sig")
+        parsed = json.loads(strip_jsonc_comments(raw))
+        mcp = parsed.get("mcp") if isinstance(parsed, dict) else None
+        servers = mcp.get("servers") if isinstance(mcp, dict) else None
+        if not isinstance(servers, dict) or server_name not in servers:
+            continue
+        current = servers[server_name]
+        current_text = json.dumps(current, ensure_ascii=False).lower()
+        if not all(marker in current_text for marker in owner_markers):
+            raise ValueError(f"OpenCode MCP server '{server_name}' is not owned by this app; it was left unchanged")
+        current_command = current.get("command") if isinstance(current, dict) else None
+        if (
+            not isinstance(current, dict)
+            or current.get("type") != "local"
+            or not isinstance(current_command, list)
+            or len(current_command) != len(entry["command"])
+            or current_command[1:] != entry["command"][1:]
+            or current.get("environment") != entry["environment"]
+            or current.get("protocol", "legacy") not in ("auto", "legacy")
+        ):
+            raise ValueError(f"OpenCode MCP server '{server_name}' no longer matches the managed connector; it was left unchanged")
+        if current == entry:
+            updated_paths.append(path)
+            continue
+        spans = object_spans(raw)
+        span = spans.get(target_path)
+        if span is None:
+            raise ValueError(f"Could not locate managed MCP server '{server_name}' in {path}")
+        open_start, _open_end, close_start, _children, _first_key = span
+        line_start = raw.rfind("\n", 0, open_start) + 1
+        indent_match = re.match(r"[ \t]*", raw[line_start:open_start])
+        indent = indent_match.group(0) if indent_match else ""
+        replacement = json.dumps(entry, ensure_ascii=False, indent=2).replace("\n", "\n" + indent)
+        updated = raw[:open_start] + replacement + raw[close_start + 1:]
+        json.loads(strip_jsonc_comments(updated))
+        write_config(path, updated)
+        updated_paths.append(path)
+    if not updated_paths:
+        raise ValueError(f"No app-managed OpenCode MCP server '{server_name}' was found")
+    return updated_paths[-1]
+
+
 def add_entry(directory: Path, server_name: str, entry: object) -> Path:
     if not isinstance(entry, dict):
         raise ValueError("An OpenCode MCP server entry must be a JSON object")
@@ -460,10 +514,10 @@ def remove_server(directory: Path, server_name: str, owner_marker: str = "") -> 
 def main() -> int:
     mode = "protocol"
     args = sys.argv[1:]
-    if args and args[0] in ("--add", "--add-entry", "--check", "--remove"):
+    if args and args[0] in ("--add", "--add-entry", "--check", "--remove", "--replace-managed"):
         mode = args.pop(0)[2:]
-    if (mode == "protocol" and len(args) != 2) or (mode == "check" and len(args) != 2) or (mode == "remove" and len(args) not in (2, 3)) or (mode == "add" and len(args) != 5) or (mode == "add-entry" and len(args) != 3):
-        print("Usage: set-opencode-mcp-protocol.py CONFIG_DIRECTORY SERVER_NAME | --check CONFIG_DIRECTORY SERVER_NAME | --remove CONFIG_DIRECTORY SERVER_NAME [OWNER_MARKER] | --add CONFIG_DIRECTORY SERVER_NAME DOCKER_PATH NETWORK IMAGE | --add-entry CONFIG_DIRECTORY SERVER_NAME JSON|-", file=sys.stderr)
+    if (mode == "protocol" and len(args) != 2) or (mode == "check" and len(args) != 2) or (mode == "remove" and len(args) not in (2, 3)) or (mode in ("add", "replace-managed") and len(args) != 5) or (mode == "add-entry" and len(args) != 3):
+        print("Usage: set-opencode-mcp-protocol.py CONFIG_DIRECTORY SERVER_NAME | --check CONFIG_DIRECTORY SERVER_NAME | --remove CONFIG_DIRECTORY SERVER_NAME [OWNER_MARKER] | --add CONFIG_DIRECTORY SERVER_NAME DOCKER_PATH NETWORK IMAGE | --replace-managed CONFIG_DIRECTORY SERVER_NAME DOCKER_PATH NETWORK IMAGE | --add-entry CONFIG_DIRECTORY SERVER_NAME JSON|-", file=sys.stderr)
         return 2
     directory = Path(args[0])
     server_name = args[1]
@@ -484,6 +538,14 @@ def main() -> int:
             return 0
         except (OSError, ValueError, json.JSONDecodeError) as error:
             print(f"Could not safely configure OpenCode MCP server: {error}", file=sys.stderr)
+            return 1
+    if mode == "replace-managed":
+        try:
+            path = replace_managed_server(directory, server_name, args[2], args[3], args[4])
+            print(f"Updated app-managed MCP server '{server_name}' in {path}.")
+            return 0
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            print(f"Could not safely update OpenCode MCP server: {error}", file=sys.stderr)
             return 1
     if mode == "add-entry":
         try:

@@ -59,11 +59,12 @@ function Invoke-Wsl([string]$Command, [string]$Distro, [string]$User = '') {
     finally { $ErrorActionPreference = $previous }
     return [pscustomobject]@{ Output = ($output -join [Environment]::NewLine); ExitCode = $exitCode }
 }
-function Invoke-WslTarget([string]$Action, [string]$Distro, [string]$User) {
+function Invoke-WslTarget([string]$Action, [string]$Distro, [string]$User, [string]$DockerExe = '') {
     $source = [System.IO.File]::ReadAllText((Join-Path $root 'docker/web-search-target.sh'))
     $script64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($source))
     $patcher = [System.IO.File]::ReadAllText((Join-Path $root 'docker/set-opencode-mcp-protocol.py'))
     $patcher64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($patcher))
+    $dockerExe64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($DockerExe))
     # Keep the WSL command line short. Passing both complete files as base64
     # arguments exceeds Windows' process command-line limit and makes wsl.exe
     # fail before the distro is started. The payload is streamed over stdin.
@@ -71,8 +72,8 @@ function Invoke-WslTarget([string]$Action, [string]$Distro, [string]$User) {
     # dummy script name so the target action is received as $1; otherwise the
     # target script sees the patcher payload as its action and exits with its
     # usage code (2).
-    $command = 'printf "%s" "$script64" | base64 -d | bash -s -- web-search-target ' + $Action + ' "$patcher64"'
-    $payload = "script64='$script64'`npatcher64='$patcher64'`n$command`n"
+    $command = 'printf "%s" "$script64" | base64 -d | bash -s -- web-search-target ' + $Action + ' "$patcher64" "$dockerExe64"'
+    $payload = "script64='$script64'`npatcher64='$patcher64'`ndockerExe64='$dockerExe64'`n$command`n"
     if ($Action -eq 'check') { Write-Host "Checking the OpenCode MCP profile in WSL '$Distro' for user '$User'..." -ForegroundColor Cyan }
     else { Write-Host "Updating web search in WSL profile '$Distro' for user '$User'..." -ForegroundColor Cyan }
     Invoke-WslStream $command $Distro $User $payload
@@ -273,10 +274,12 @@ function Get-WslOpenCodeConfigCommand {
     $bootstrap = Get-WslOpenCodeBootstrap
     return $bootstrap + ' config_root="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"; cli_config="$(opencode debug paths config 2>/dev/null | tail -n 1 | tr -d "\r" || true)"; if [ -z "$cli_config" ]; then cli_config="$(opencode path config 2>/dev/null | tail -n 1 | tr -d "\r" || true)"; fi; case "$cli_config" in /*) if [ -d "$cli_config" ]; then config_root="$cli_config"; elif [ -f "$cli_config" ]; then config_root="$(dirname -- "$cli_config")"; fi ;; esac; printf "%s\n" "$config_root"'
 }
-function Get-WslProfileProbeCommand {
+function Get-WslProfileProbeCommand([string]$WindowsDockerPath = '') {
     $probe = Get-WslOpenCodeProbeCommand
     $config = Get-WslOpenCodeConfigCommand
-    return 'opencode_bin="$(' + $probe + ' 2>/dev/null || true)"; opencode_available=false; version=""; if [ -n "$opencode_bin" ]; then opencode_available=true; version="$(opencode --version 2>/dev/null | head -n 1 || true)"; fi; config_root="$(' + $config + ')"; config_available=false; [ -d "$config_root" ] && config_available=true; docker_available=false; command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker_available=true; python_available=false; command -v python3 >/dev/null 2>&1 && python_available=true; search_configured=false; [ -f "$config_root/.llama-cpp-docker-websearch.state" ] && search_configured=true; printf "opencode=%s\nversion=%s\nconfig=%s\ndocker=%s\npython=%s\nconfigured=%s\n" "$opencode_available" "$version" "$config_available" "$docker_available" "$python_available" "$search_configured"'
+    $dockerPath64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($WindowsDockerPath))
+    $dockerProbe = 'docker_available=false; docker_exe=""; windows_docker="$(printf %s ' + $dockerPath64 + ' | base64 -d 2>/dev/null || true)"; if [ -n "$windows_docker" ]; then docker_exe="$(wslpath -u "$windows_docker" 2>/dev/null || true)"; if [ -n "$docker_exe" ] && "$docker_exe" info --format="{{.ServerVersion}}" >/dev/null 2>&1; then docker_available=true; else docker_exe=""; fi; fi; '
+    return 'opencode_bin="$(' + $probe + ' 2>/dev/null || true)"; opencode_available=false; version=""; if [ -n "$opencode_bin" ]; then opencode_available=true; version="$(opencode --version 2>/dev/null | head -n 1 || true)"; fi; config_root="$(' + $config + ')"; config_available=false; [ -d "$config_root" ] && config_available=true; ' + $dockerProbe + 'python_available=false; command -v python3 >/dev/null 2>&1 && python_available=true; search_configured=false; [ -f "$config_root/.llama-cpp-docker-websearch.state" ] && search_configured=true; printf "opencode=%s\nversion=%s\nconfig=%s\ndocker=%s\ndocker_exe=%s\npython=%s\nconfigured=%s\n" "$opencode_available" "$version" "$config_available" "$docker_available" "$docker_exe" "$python_available" "$search_configured"'
 }
 function Get-WslProfileUsers([string]$Distro) {
     $accountCommand = 'awk -F: ''($3 == 0 || ($3 >= 1000 && $7 !~ /(nologin|false)$/)) { printf "%s|%s|%s\n", $1, $3, $6 }'' /etc/passwd'
@@ -304,7 +307,8 @@ function Restart-Searxng {
 function Get-ProfileTargets {
     $targets = @(); $opencode = Get-Command opencode -ErrorAction SilentlyContinue
     $config = Test-Path -LiteralPath $configRoot
-    $dockerAvailable = (Invoke-NativeCapture 'docker' @('info','--format={{.ServerVersion}}')).ExitCode -eq 0
+    $dockerCommand = Get-Command docker -ErrorAction SilentlyContinue
+    $dockerAvailable = $dockerCommand -and (Invoke-NativeCapture $dockerCommand.Source @('info','--format={{.ServerVersion}}')).ExitCode -eq 0
     $pythonAvailable = Test-Path -LiteralPath (Join-Path $root '.venv/Scripts/python.exe')
     $configured = Test-Path -LiteralPath $statePath
     $desktopCandidates = @(
@@ -323,16 +327,17 @@ function Get-ProfileTargets {
             $users = @(Get-WslProfileUsers $distro)
             $distroTargets = @()
             foreach ($account in $users) {
-                $probe = Invoke-Wsl (Get-WslProfileProbeCommand) $distro $account.Name
+                $dockerPath = if ($dockerCommand) { [string]$dockerCommand.Source } else { '' }
+                $probe = Invoke-Wsl (Get-WslProfileProbeCommand $dockerPath) $distro $account.Name
                 $values = @{}
-                foreach ($line in ($probe.Output -split "`r?`n")) { if ($line -match '^([a-z]+)=(.*)$') { $values[$matches[1]] = $matches[2] } }
+                foreach ($line in ($probe.Output -split "`r?`n")) { if ($line -match '^([a-z_]+)=(.*)$') { $values[$matches[1]] = $matches[2] } }
                 $available = $values.opencode -eq 'true' -or $values.config -eq 'true'
                 $distroTargets += [pscustomobject]@{
                     Label="WSL: $distro ($($account.Name))"; Id="wsl:$distro`:$($account.Name)"; Distro=$distro; User=$account.Name
                     OpenCode=if($values.opencode -eq 'true'){'CLI available'}elseif($values.config -eq 'true'){'Config found'}else{'Not detected'}
                     Docker=if($values.docker -eq 'true'){'Available'}else{'Unavailable'}
                     Python=if($values.python -eq 'true'){'Available'}else{'Unavailable'}
-                    Configured=($values.configured -eq 'true'); Command=$null; Available=$available
+                    Configured=($values.configured -eq 'true'); DockerExe=$values.docker_exe; Command=$null; Available=$available
                 }
             }
             $foundTargets = @($distroTargets | Where-Object { $_.Available })
@@ -379,8 +384,8 @@ function Configure-WindowsTarget {
     }
     $dockerCommand = Get-Command docker -ErrorAction SilentlyContinue
     if (-not $dockerCommand) { throw 'Docker CLI is unavailable on Windows. Start Docker Desktop and verify docker info before connecting OpenCode.' }
-    $opencodeArgs = @('--add',$configRoot,$mcpServer,$dockerCommand.Source,$networkName,$mcpImage)
-    $add = Invoke-NativeCapture $python @((Join-Path $root 'docker/set-opencode-mcp-protocol.py') + $opencodeArgs)
+    $addArguments = @((Join-Path $root 'docker/set-opencode-mcp-protocol.py')) + @('--add',$configRoot,$mcpServer,$dockerCommand.Source,$networkName,$mcpImage)
+    $add = Invoke-NativeCapture -Executable $python -Arguments $addArguments
     if ($add.ExitCode -ne 0) {
         Write-Host $add.Output -ForegroundColor Red
         foreach ($item in $backups) { $path=Join-Path $configRoot $item.Name; if($item.BeforeExists){Copy-Item (Join-Path $configRoot $item.BackupName) $path -Force}else{Remove-Item $path -Force -ErrorAction SilentlyContinue}; Remove-Item (Join-Path $configRoot $item.BackupName) -Force -ErrorAction SilentlyContinue }
@@ -471,16 +476,16 @@ if ($Action) {
                 $hostProfile = $targets | Where-Object { $_.Label -eq 'Windows' } | Select-Object -First 1
                 if (-not $hostProfile -or $hostProfile.Docker -ne 'Available') { throw 'Docker is unavailable on the Windows host. Start Docker Desktop and verify docker info before setting up SearXNG.' }
                 if ($selectedTarget.OpenCode -eq 'Not detected') { throw "OpenCode Desktop or its global config was not found in $($selectedTarget.Label). Install or open OpenCode, then refresh profiles." }
-                if ($selectedTarget.Docker -ne 'Available') { throw "Docker is unavailable in $($selectedTarget.Label). Enable Docker Desktop WSL Integration for this distro, then verify 'docker info'." }
+                if ($selectedTarget.Docker -ne 'Available') { throw "Windows Docker Desktop could not be reached from $($selectedTarget.Label). Start Docker Desktop and check WSL Windows app interop. Docker Desktop WSL Integration and a Linux Docker Engine are not required." }
                 if ($selectedTarget.Python -ne 'Available') { throw "Python 3 is required in $($selectedTarget.Label) to safely update OpenCode's JSONC config. Install Python 3 there, then retry." }
                 if ($selectedTarget.Conflict) { throw "The MCP server name '$mcpServer' is already used by an unmanaged OpenCode entry in $($selectedTarget.Label). Rename or remove that entry, then retry." }
-                if ($selectedTarget.Distro) { Invoke-WslTarget 'check' $selectedTarget.Distro $selectedTarget.User }
+                if ($selectedTarget.Distro) { Invoke-WslTarget 'check' $selectedTarget.Distro $selectedTarget.User $selectedTarget.DockerExe }
                 if (-not (Start-Searxng)) { throw 'SearXNG did not become ready. Review the service output above.' }
                 Write-Host "Downloading the OpenCode search connector image ($mcpImage)..." -ForegroundColor Cyan
                 Invoke-NativeStream 'docker' @('pull',$mcpImage)
                 if ($script:nativeStreamExitCode -ne 0) { throw 'Docker could not download the OpenCode search connector image.' }
-                if ($selectedTarget.Distro) { Invoke-WslTarget 'configure' $selectedTarget.Distro $selectedTarget.User } else { Configure-WindowsTarget }
-            } elseif ($selectedTarget.Distro) { Invoke-WslTarget 'undo' $selectedTarget.Distro $selectedTarget.User }
+                if ($selectedTarget.Distro) { Invoke-WslTarget 'configure' $selectedTarget.Distro $selectedTarget.User $selectedTarget.DockerExe } else { Configure-WindowsTarget }
+            } elseif ($selectedTarget.Distro) { Invoke-WslTarget 'undo' $selectedTarget.Distro $selectedTarget.User $selectedTarget.DockerExe }
             else { Undo-WindowsTarget }
         } elseif ($Action -eq 'start') {
             if (-not (Start-Searxng)) { throw 'SearXNG did not become ready. Review the service output above.' }
@@ -535,8 +540,8 @@ function Show-TargetGuidance($Target) {
             Write-Host 'Install the OpenCode CLI inside this WSL distro, or open OpenCode in this distro and refresh profiles.' -ForegroundColor Yellow
         }
         if ($Target.Docker -ne 'Available') {
-            Write-Host 'Enable this distro in Docker Desktop > Settings > Resources > WSL Integration, then Apply & Restart.' -ForegroundColor Yellow
-            Write-Host 'In a new terminal in this distro, verify: docker info' -ForegroundColor Yellow
+            Write-Host 'Start Docker Desktop on Windows and check that Windows application interop is enabled for this WSL user.' -ForegroundColor Yellow
+            Write-Host 'A Linux Docker Engine and Docker Desktop WSL Integration are not required for this profile.' -ForegroundColor Gray
         }
         if ($Target.Python -ne 'Available') { Write-Host 'Install Python 3 in this WSL distro and verify: python3 --version' -ForegroundColor Yellow }
     } elseif ($Target.OpenCode -eq 'Not detected') {
@@ -554,8 +559,8 @@ $addressPort = Get-RunningSearxngPort
 if (-not $addressPort) { $addressPort = Get-EnvValue 'SEARXNG_PORT' '8888' }
 Write-Host ('  SearXNG  {0}' -f $serviceLabel) -ForegroundColor $serviceColor
 Write-Host "  Address  http://localhost:$addressPort" -ForegroundColor Gray
-Write-Host '  Profile setup works with OpenCode Desktop or CLI and needs Docker in that same environment.' -ForegroundColor Gray
-Write-Host '  WSL profiles also need Docker Desktop integration enabled for that distro.' -ForegroundColor Gray
+Write-Host '  SearXNG and its MCP connector run through Docker Desktop on Windows.' -ForegroundColor Gray
+Write-Host '  WSL profiles need Windows app interop; they do not need a Linux Docker Engine or Docker Desktop WSL Integration.' -ForegroundColor Gray
 Write-Host ''
 Write-Host 'OPENCODE PROFILES' -ForegroundColor Cyan
 foreach ($target in $targets) {
@@ -634,9 +639,9 @@ switch ($choice) {
             $pull = Invoke-NativeCapture 'docker' @('pull',$mcpImage)
             if ($pull.ExitCode -ne 0) { Write-Host $pull.Output -ForegroundColor Red; exit 1 }
             Write-Host 'OpenCode search tools are ready to configure.' -ForegroundColor Gray
-            if ($target.Distro) { Invoke-WslTarget 'configure' $target.Distro $target.User } else { Configure-WindowsTarget }
+            if ($target.Distro) { Invoke-WslTarget 'configure' $target.Distro $target.User $target.DockerExe } else { Configure-WindowsTarget }
         } else {
-            if ($target.Distro) { Invoke-WslTarget 'undo' $target.Distro $target.User } else { Undo-WindowsTarget }
+            if ($target.Distro) { Invoke-WslTarget 'undo' $target.Distro $target.User $target.DockerExe } else { Undo-WindowsTarget }
         }
         exit 0
     }

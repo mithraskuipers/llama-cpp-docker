@@ -3390,7 +3390,7 @@ class WebSearchScreen(Screen[None]):
                 yield Static("OPENCODE PROFILE", classes="web-title")
                 yield Static("Loading profiles...", id="profile-select-hint", classes="web-select-hint")
                 yield Select([], prompt="Choose an OpenCode profile", id="profile-select", disabled=True)
-                yield Static("Set up & connect starts SearXNG, downloads the OpenCode connector, and adds web search to the selected Desktop or CLI profile. Windows, macOS, Linux, and every WSL distro use their own global configuration.", id="profile-note")
+                yield Static("Set up & connect starts SearXNG, downloads the OpenCode connector, and adds web search to the selected Desktop or CLI profile. On Windows, Docker Desktop runs both containers; WSL profiles use Windows Docker through WSL interop and do not need a Linux Docker Engine or WSL Integration.", id="profile-note")
                 with Horizontal(classes="web-actions"):
                     yield Button("Set up & connect", id="configure", variant="primary", disabled=True)
                     yield Button("Remove setup", id="undo", disabled=True)
@@ -3506,8 +3506,7 @@ class WebSearchScreen(Screen[None]):
                 guidance.append("Install or open OpenCode in this profile. Desktop setup does not require the CLI")
         if not docker_ready:
             if str(profile.get("Label", "")).startswith("WSL:"):
-                distro = str(profile.get("Distro") or "this distro")
-                guidance.append(f"In Docker Desktop Settings > Resources > WSL Integration, enable {distro}, Apply & Restart, then run docker info inside it")
+                guidance.append("Start Docker Desktop on Windows and check WSL Windows app interop; this profile does not need a Linux Docker Engine or Docker Desktop WSL Integration")
             else:
                 guidance.append("Start Docker Desktop and verify with docker info")
         if not python_ready:
@@ -3521,7 +3520,7 @@ class WebSearchScreen(Screen[None]):
         if guidance:
             details += " " + ". ".join(guidance) + "."
         if str(profile.get("Label", "")).startswith("WSL:"):
-            details += " OpenCode and Docker integration are configured separately for every WSL distro."
+            details += " This profile uses Windows Docker Desktop through WSL interop; a Linux Docker Engine and Docker Desktop WSL Integration are not required."
         self.query_one("#profile-note", Static).update(details)
 
     def _set_profile_actions(self, profile: dict[str, Any] | None) -> None:
