@@ -94,7 +94,7 @@ label{display:block;color:var(--muted);font-size:12px;font-weight:600;margin:12p
 <p class="muted small">Choose Windows or a specific WSL user. Only that profile's global OpenCode configuration is updated.</p>
 <label for="search-target">OpenCode profile</label><div class="row"><select id="search-target" disabled><option>Checking available profiles...</option></select><button id="refresh-search-profiles" type="button">Refresh profiles</button></div>
 <div id="search-profile-readiness" class="muted small" role="status">Checking the selected profile.</div>
-<div class="actions"><button class="primary" data-integration="web-search-connect" data-ready="false" disabled>Connect OpenCode</button><button data-integration="web-search-undo" data-ready="false" disabled>Undo Web Search</button></div>
+<div class="actions"><button class="primary" data-integration="web-search-install" data-ready="false" disabled>Install</button><button data-integration="web-search-repair" data-ready="false" disabled>Repair</button><button data-integration="web-search-undo" data-ready="false" disabled>Undo</button></div>
 <div class="search-connect-note"><a href="#integration-diagnostics">Check OpenCode profiles and open config files</a><br>After connecting, restart OpenCode and open <code>/mcps</code>. Confirm <code>llama-cpp-web-search</code> is connected; its search tools should be listed there. You can also search with <code>/llama-search</code>.</div>
 </article>
 </div>
@@ -106,6 +106,7 @@ label{display:block;color:var(--muted);font-size:12px;font-weight:600;margin:12p
 <section class="card"><div class="split"><div><h2 style="margin-bottom:3px">Uninstall everything</h2><div class="muted small">Remove project containers and images, tool-downloaded models, generated data, settings, and app-managed OpenCode connections. Modified or unrelated config entries are preserved; project source files stay.</div></div><button class="danger" id="reset">Review full uninstall</button></div><label class="small"><input id="remove-models" type="checkbox" style="width:auto;margin-right:6px"> Also delete manually added model files</label></section>
 </main><script>
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)]; let busy=false, actionPending=false, refreshing=false, imageChoiceInitialized=false, contextChoiceInitialized=false, backendChoicePending=false, modelChoicePending=false, lastModelRefresh=0, suggestionsLoaded=false, actionNotice='', actionNoticeUntil=0, lastCudaCategory=null, searchProfiles=[], searchProfilesError='', openCodeProfiles=[], openCodeProfilesError='';
+let searchProfilesRequest = 0, searchProfilesLoading = false;
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function setReadiness(id,state,label){const node=document.getElementById(id);if(!node)return;node.className='status-chip '+state;const copy=node.querySelector('.status-copy');if(copy)copy.textContent=label}
 function statusCard(href,title,index,state,label,headline,detail,action){return '<a class="card status-card is-'+state+'" href="'+href+'" aria-label="'+esc(title+': '+label+'. '+action)+'"><div class="status-card-top"><span class="status-index">'+index+'</span><span class="status-chip '+state+'"><span class="status-dot"></span>'+esc(label)+'</span></div><h2>'+esc(title)+'</h2><div class="value">'+esc(headline)+'</div><p class="status-detail">'+esc(detail)+'</p><div class="status-foot">'+esc(action)+' &rarr;</div></a>'}
@@ -190,10 +191,10 @@ function status(s) {
   const searchService = s.searxng || {};
   const selectedSearchProfile = searchProfiles.find(item => String(item.Label || '') === $('#search-target').value) || searchProfiles[0];
   const searchConfigured = Boolean(selectedSearchProfile?.Configured);
-  const searchCardState = searchService.running ? (searchConfigured ? 'ok' : 'pending') : searchService.state === 'unavailable' ? 'error' : 'neutral';
-  const searchCardLabel = searchConfigured ? (searchService.running ? 'Configured' : 'Service stopped') : searchService.running ? 'Ready to connect' : searchService.state === 'unavailable' ? 'Docker needed' : 'Optional';
+  const searchCardState = searchProfilesLoading ? 'neutral' : searchService.running ? (searchConfigured ? 'ok' : 'pending') : searchService.state === 'unavailable' ? 'error' : 'neutral';
+  const searchCardLabel = searchProfilesLoading ? 'Checking profile' : searchConfigured ? (searchService.running ? 'Configured' : 'Service stopped') : searchService.running ? 'Ready to install' : searchService.state === 'unavailable' ? 'Docker needed' : 'Optional';
   const searchCardHeadline = searchConfigured ? 'OpenCode profile configured' : searchService.running ? 'SearXNG is running' : 'Set up local web search';
-  const searchCardDetail = searchConfigured ? (searchService.running ? 'Restart OpenCode and confirm the MCP in /mcps.' : 'Start SearXNG before using the configured connection.') : searchService.running ? 'Choose a Windows or WSL profile, then connect it.' : 'Install and start SearXNG, then connect OpenCode.';
+  const searchCardDetail = searchConfigured ? (searchService.running ? 'Restart OpenCode and confirm the MCP in /mcps.' : 'Start SearXNG before using the configured connection.') : searchService.running ? 'Choose an OpenCode profile, then select Install.' : 'Start SearXNG, then install Web Search for an OpenCode profile.';
   const statusMarkup =
     statusCard('#requirements-panel','Docker / GPU','00',systemState,systemLabel,systemHeadline,systemDetail,systemReady?'System ready':'Review system checks') +
     statusCard('#backend-panel','Backend','01',backendState,backendLabel,backendHeadline,imageDetail || 'No image selected',needsImage?'Review server image':'View installed image') +
@@ -313,16 +314,24 @@ function syncActionButtons(){const running=Boolean(window.currentStatus?.service
 function updateSearchProfileReadiness() {
   const select = $('#search-target');
   const profile = searchProfiles.find(item => String(item.Label || item.Id || item.Distro) === select.value) || searchProfiles[0];
-  const button = $('[data-integration="web-search-connect"]');
+  const install = $('[data-integration="web-search-install"]');
+  const repair = $('[data-integration="web-search-repair"]');
   const undo = $('[data-integration="web-search-undo"]');
-  undo.dataset.ready = String(Boolean(profile?.Configured));
+  if (searchProfilesLoading) {
+    for (const button of [install, repair, undo]) button.dataset.ready = 'false';
+    setReadiness('web-search-readiness', 'neutral', 'Checking profile');
+    syncActionButtons();
+    return;
+  }
+  const installed = Boolean(profile?.Configured);
+  undo.dataset.ready = String(installed);
   const service = window.currentStatus?.searxng || {};
   const serviceRunning = Boolean(service.running);
   if (!profile) {
     $('#search-profile-readiness').textContent = searchProfilesError || 'No OpenCode profiles were found. Install or open OpenCode, then refresh profiles.';
     setReadiness('web-search-readiness', service.state === 'unavailable' ? 'error' : 'neutral', service.state === 'unavailable' ? 'Docker needed' : 'Choose profile');
-    button.dataset.ready = 'false';
-    button.textContent = 'Connect OpenCode';
+    install.dataset.ready = 'false';
+    repair.dataset.ready = 'false';
     syncActionButtons();
     return;
   }
@@ -334,28 +343,32 @@ function updateSearchProfileReadiness() {
   const blockers = [];
   if (service.state === 'unavailable' || !hostReady) blockers.push('Docker Desktop is unavailable on Windows. Start it, verify docker info in Windows PowerShell, then refresh profiles.');
   else if (profile.Docker !== 'Available') blockers.push(String(profile.Label).startsWith('WSL:') ? 'Windows Docker Desktop could not be reached from this WSL user. Check WSL Windows app interop; Linux Docker and Docker Desktop WSL Integration are not required.' : 'Docker is unavailable in this profile. Start Docker and verify docker info.');
-  if (!serviceRunning) blockers.push('Step 1: install and start SearXNG above. Then connect this profile in Step 2.');
+  if (!serviceRunning) blockers.push(installed ? 'Start SearXNG before repairing the connection.' : 'Start SearXNG in Step 1, then choose Install.');
   if (!openCodeReady) blockers.push(profile.Label === 'Windows' ? 'Open or install OpenCode Desktop, or install the CLI, then refresh profiles.' : 'OpenCode was not found for this WSL user. Switch to the user that has OpenCode, then refresh profiles.');
   if (profile.Python !== 'Available') blockers.push(profile.Label === 'Windows' ? 'The manager Python environment is missing. Restart it from start.bat, then refresh profiles.' : 'Python 3 is required for safe config updates in this WSL profile. Install it, then refresh profiles.');
   if (profile.Conflict) blockers.push('Another OpenCode MCP entry already uses llama-cpp-web-search. Rename or remove that entry before connecting.');
   let note = blockers.join(' ');
-  if (profile.Configured) note += (note ? ' ' : '') + 'The MCP entry is in this profile. Restart OpenCode and check /mcps; connect again to repair or recheck it.';
-  else if (!note) note = 'Ready. Connect adds SearXNG to this OpenCode profile only.';
+  if (installed) note += (note ? ' ' : '') + 'Web Search is installed for this profile. Repair checks the connection. Undo removes the OpenCode integration.';
+  else if (!note) note = 'Web Search is not installed for this profile. Choose Install to add it.';
   $('#search-profile-readiness').textContent = note;
   const readinessState = canConnect ? (profile.Configured ? 'ok' : 'pending') : serviceRunning && !requirementsReady ? 'error' : 'pending';
-  const readinessLabel = profile.Configured ? (serviceRunning ? 'Configured' : 'Service stopped') : canConnect ? 'Ready to connect' : serviceRunning ? 'Needs attention' : 'Start SearXNG first';
+  const readinessLabel = installed ? (serviceRunning ? 'Installed' : 'Installed · SearXNG stopped') : canConnect ? 'Ready to install' : serviceRunning ? 'Needs attention' : 'Start SearXNG first';
   setReadiness('web-search-readiness', readinessState, readinessLabel);
-  button.dataset.ready = canConnect ? 'true' : 'false';
-  button.textContent = profile.Configured ? 'Repair and verify connection' : 'Connect OpenCode';
+  install.dataset.ready = String(canConnect && !installed);
+  repair.dataset.ready = String(canConnect && installed);
   syncActionButtons();
 }
 async function loadSearchProfiles(force = false) {
+  const request = ++searchProfilesRequest;
+  searchProfilesLoading = true;
   const readiness = $('#search-profile-readiness');
   const select = $('#search-target');
   readiness.textContent = 'Checking OpenCode, Docker, and Python for each profile...';
   select.disabled = true;
+  updateSearchProfileReadiness();
   try {
     const data = await get('/api/web-search/profiles' + (force ? '?refresh=1' : ''));
+    if (request !== searchProfilesRequest) return;
     window.searchProfilePlatform = data.platform || 'linux';
     searchProfilesError = data.error || '';
     searchProfiles = Array.isArray(data.profiles) ? data.profiles : [];
@@ -369,13 +382,17 @@ async function loadSearchProfiles(force = false) {
       select.appendChild(option);
     }
     if (searchProfiles.some(item => item.Label === previous)) select.value = previous;
-    select.disabled = !searchProfiles.length;
-    updateSearchProfileReadiness();
-    if (window.currentStatus) status(window.currentStatus);
   } catch (error) {
+    if (request !== searchProfilesRequest) return;
     searchProfilesError = 'Could not check profiles. Use Refresh profiles to try again.';
     searchProfiles = [];
-    updateSearchProfileReadiness();
+  } finally {
+    if (request === searchProfilesRequest) {
+      searchProfilesLoading = false;
+      select.disabled = !searchProfiles.length;
+      updateSearchProfileReadiness();
+      if (window.currentStatus) status(window.currentStatus);
+    }
   }
 }
 function updateOpenCodeProfileReadiness() {
@@ -413,12 +430,12 @@ document.addEventListener('click', event => {
   if (event.target.closest('[data-example-model]')) emphasizeModelStep();
 });
 let diagnosticOperation = null;
-function operation(o){const blocked=o.status==='blocked';busy=!!o.running;if(actionPending&&(o.running||o.success!==null||blocked))actionPending=false;let e=$('#operation');e.className='op '+(o.running?'running':blocked?'blocked':o.success===true?'done':o.success===false?'failed':'');e.style.color=blocked?'var(--amber)':'';if(o.success===false)e.title='The latest details stay visible here; open Live Activity for the full log.';let detail=o.latest?' - '+o.latest:'';let elapsed=o.elapsed?' ('+Math.floor(o.elapsed)+'s)':'';e.textContent=o.running?'Working: '+o.name+elapsed+detail:blocked?'Not started: '+o.latest:o.success===true?o.name+': completed successfully'+detail:o.success===false?'Failed: '+(o.latest&&o.latest!=='Starting'?o.latest:'Open Live Activity for details.'):o.name||'Ready.';if(actionNotice&&Date.now()<actionNoticeUntil){e.className='op failed';e.style.color='';e.textContent=actionNotice}else if(Date.now()>=actionNoticeUntil)actionNotice='';const led=$('#activity-led');led.className='activity-led '+(actionNotice&&Date.now()<actionNoticeUntil?'failed':o.running?'running':o.success===true?'done':o.success===false?'failed':blocked?'blocked':'');if(!o.running && o.success!==null && diagnosticOperation!==o.started && /Connecting Web Search|Configuring opencode|Configuring rag|Undoing /.test(o.name||"")){diagnosticOperation=o.started;loadOpenCodeProfiles();loadSearchProfiles();scanDiagnostics()}syncActionButtons()}
+function operation(o){const blocked=o.status==='blocked';busy=!!o.running;if(actionPending&&(o.running||o.success!==null||blocked))actionPending=false;let e=$('#operation');e.className='op '+(o.running?'running':blocked?'blocked':o.success===true?'done':o.success===false?'failed':'');e.style.color=blocked?'var(--amber)':'';if(o.success===false)e.title='The latest details stay visible here; open Live Activity for the full log.';let detail=o.latest?' - '+o.latest:'';let elapsed=o.elapsed?' ('+Math.floor(o.elapsed)+'s)':'';e.textContent=o.running?'Working: '+o.name+elapsed+detail:blocked?'Not started: '+o.latest:o.success===true?o.name+': completed successfully'+detail:o.success===false?'Failed: '+(o.latest&&o.latest!=='Starting'?o.latest:'Open Live Activity for details.'):o.name||'Ready.';if(actionNotice&&Date.now()<actionNoticeUntil){e.className='op failed';e.style.color='';e.textContent=actionNotice}else if(Date.now()>=actionNoticeUntil)actionNotice='';const led=$('#activity-led');led.className='activity-led '+(actionNotice&&Date.now()<actionNoticeUntil?'failed':o.running?'running':o.success===true?'done':o.success===false?'failed':blocked?'blocked':'');if(!o.running && o.success!==null && diagnosticOperation!==o.started && /Installing Web Search|Repairing Web Search|Connecting Web Search|Configuring opencode|Configuring rag|Undoing /.test(o.name||"")){diagnosticOperation=o.started;if(o.name.includes('Web Search'))loadSearchProfiles(true);else loadOpenCodeProfiles();scanDiagnostics()}syncActionButtons()}
 function models(items){$('#model-files').innerHTML=items.length?items.map(m=>`<div class="file-row ${m.downloaded?'downloaded':'manual'}"><span class="file-meta"><b>${m.downloaded?'DOWNLOADED':'MANUAL'}</b> · ${esc(m.name)} <span class="muted">(${esc(m.category)} · ${esc(m.size)})</span></span>${m.downloaded?`<button class="file-delete" data-delete-model="${esc(m.name)}" data-delete-category="${esc(m.category)}">Delete file</button>`:''}</div>`).join(''):'No model files found yet.';$$('[data-delete-model]').forEach(b=>b.onclick=()=>{if(confirm('Delete this downloaded model file?'))action('delete-model',{name:b.dataset.deleteModel,category:b.dataset.deleteCategory})})}
 function suggestions(items){$('#model-examples').innerHTML=items.length?items.map(m=>`<button type="button" data-example-model="${esc(m.model)}">Use ${esc(m.title)} <span class="muted">(${esc(m.size)})</span></button>`).join(''):'No examples available.';$$('[data-example-model]').forEach(b=>b.onclick=()=>{$('#model').value=b.dataset.exampleModel;const action=window.currentStatus?.router_mode?'Download to library':window.currentStatus?.service_running?'Download & switch model':'Download & start';$('#model-feedback').textContent='Selected example filled the field. Review it, then click '+action+' to continue.';$('#model').focus()})}
 async function refresh(forceModels=false){if(refreshing)return;refreshing=true;try{let shouldLoadModels=forceModels||Date.now()-lastModelRefresh>15000;let [s,o,l,m,x]=await Promise.all([get('/api/status'),get('/api/operation'),get('/api/logs'),shouldLoadModels?get('/api/models'):Promise.resolve(null),suggestionsLoaded?Promise.resolve(null):get('/api/suggestions')]);status(s);if(m){models(m.items||[]);lastModelRefresh=Date.now()}if(x){suggestions(x.items||[]);suggestionsLoaded=true}operation(o);const logText=String(l.lines||'Waiting for activity.');$('#log').textContent=logText;const latest=logText.trim().split(/\r?\n/).filter(Boolean).slice(-1)[0]||'Waiting for activity.';const activityLine=o.running?(o.latest&&o.latest!=='Starting'?o.latest:'Working: '+(o.name||'the current operation')):latest;$('#activity-preview').textContent=activityLine;$('#activity-preview').title=activityLine;$('#log').scrollTop=$('#log').scrollHeight}catch(e){$('#operation').textContent='Dashboard connection lost. Refresh the page.';$('#activity-preview').textContent='The manager connection was lost; refresh this page to reconnect.';$('#activity-led').className='activity-led failed'}finally{refreshing=false}}
 function announceActionError(message){actionNotice=message;actionNoticeUntil=Date.now()+15000;let e=$('#operation');e.className='op failed';e.textContent=message;$('#activity-led').className='activity-led failed'}
-async function action(name,data){if(busy||actionPending)return;actionPending=true;syncActionButtons();const labels={'check-cuda':'Checking CUDA and Docker GPU access',install:'Installing the server image',model:window.currentStatus?.router_mode?'Downloading to the model library':'Downloading the model and starting the service',start:'Starting the service',stop:'Stopping the service',restart:'Restarting the service',context:'Saving service settings','web-search-connect':'Connecting Web Search to OpenCode','web-search-undo':'Undoing Web Search','opencode-undo':'Undoing the model library','rag-undo':'Undoing Local RAG',opencode:'Connecting OpenCode','rag':'Setting up local RAG','searxng-start':'Installing or starting SearXNG','searxng-stop':'Stopping SearXNG','searxng-restart':'Restarting SearXNG',uninstall:'Removing the selected image','clear-cache':'Removing downloaded model files','delete-model':'Deleting the selected model'};$('#operation').className='op running';$('#operation').textContent='Sending request: '+(labels[name]||name);$('#activity-led').className='activity-led running';$('#activity-preview').textContent='Request sent. Live output will appear here as it arrives.';try{let r=await post('/api/action',Object.assign({action:name},data||{}));if(r.error){actionPending=false;await refresh(true);announceActionError(r.error);if(name.startsWith('web-search-'))focusPanel('#web-search-panel');else if(name==='model'){$('#model-feedback').textContent=r.error;if(r.error.includes('Step 1'))focusPanel('#backend-panel');else focusPanel('#model-panel')}else if(['start','restart'].includes(name)){if(r.error.includes('Step 1'))focusPanel('#backend-panel');else if(r.error.includes('Step 2'))focusPanel('#model-panel')}syncActionButtons();return}if(name==='model'&&window.currentStatus?.router_mode){modelChoicePending=false}await refresh(true)}catch(e){actionPending=false;announceActionError('The request could not reach the manager. Check the connection and try again.');if(name.startsWith('web-search-'))focusPanel('#web-search-panel');syncActionButtons()}}
+async function action(name,data){if(busy||actionPending)return;actionPending=true;syncActionButtons();const labels={'check-cuda':'Checking CUDA and Docker GPU access',install:'Installing the server image',model:window.currentStatus?.router_mode?'Downloading to the model library':'Downloading the model and starting the service',start:'Starting the service',stop:'Stopping the service',restart:'Restarting the service',context:'Saving service settings','web-search-install':'Installing Web Search in OpenCode','web-search-repair':'Repairing Web Search in OpenCode','web-search-undo':'Undoing Web Search','opencode-undo':'Undoing the model library','rag-undo':'Undoing Local RAG',opencode:'Connecting OpenCode','rag':'Setting up local RAG','searxng-start':'Installing or starting SearXNG','searxng-stop':'Stopping SearXNG','searxng-restart':'Restarting SearXNG',uninstall:'Removing the selected image','clear-cache':'Removing downloaded model files','delete-model':'Deleting the selected model'};$('#operation').className='op running';$('#operation').textContent='Sending request: '+(labels[name]||name);$('#activity-led').className='activity-led running';$('#activity-preview').textContent='Request sent. Live output will appear here as it arrives.';try{let r=await post('/api/action',Object.assign({action:name},data||{}));if(r.error){actionPending=false;await refresh(true);announceActionError(r.error);if(name.startsWith('web-search-')){focusPanel('#web-search-panel');loadSearchProfiles(true)}else if(name==='model'){$('#model-feedback').textContent=r.error;if(r.error.includes('Step 1'))focusPanel('#backend-panel');else focusPanel('#model-panel')}else if(['start','restart'].includes(name)){if(r.error.includes('Step 1'))focusPanel('#backend-panel');else if(r.error.includes('Step 2'))focusPanel('#model-panel')}syncActionButtons();return}if(name==='model'&&window.currentStatus?.router_mode){modelChoicePending=false}await refresh(true)}catch(e){actionPending=false;announceActionError('The request could not reach the manager. Check the connection and try again.');if(name.startsWith('web-search-'))focusPanel('#web-search-panel');syncActionButtons()}}
 $$('[data-action]').forEach(b=>b.onclick=()=>{const name=b.dataset.action;if(name==='uninstall'&&!confirm('Remove the llama.cpp container and project images? Your .env file and all downloaded and manual model files will be kept.'))return;if(name==='start'&&window.currentStatus?.service_running){announceActionError('The service is already running. Use Stop or Restart instead.');return}if(['start','restart'].includes(name)){if(!window.currentStatus?.image_installed||backendChoicePending){focusPanel('#backend-panel');return}if(!window.currentStatus?.model&&!window.currentStatus?.router_mode){focusPanel('#model-panel');return}}action(name)});
 $('#model-form').onsubmit=e=>{e.preventDefault();if(!window.currentStatus?.image_installed||backendChoicePending){$('#model-feedback').textContent='Nothing was downloaded. Complete Step 1 above by installing the selected server image, then return here.';focusPanel('#backend-panel');return}let model=$('#model').value.trim();if(!model){$('#model-feedback').textContent='Choose an example or enter a Hugging Face model repository first.';focusPanel('#model-panel');$('#model').focus();return}action('model',{model})};
 $('#image-form').onsubmit=e=>{e.preventDefault();action('install',{profile:$('#profile').value,mode:$('#mode').value,allow_unverified:$('#install-allow-unverified').checked})};
@@ -1217,6 +1234,8 @@ class Handler(BaseHTTPRequestHandler):
             "rag-undo": ("rag", True, "Undoing Local RAG in OpenCode"),
             "web-search": ("web-search", False, "Connecting Web Search to OpenCode"),
             "web-search-connect": ("web-search", False, "Connecting Web Search to OpenCode"),
+            "web-search-install": ("web-search", False, "Installing Web Search in OpenCode"),
+            "web-search-repair": ("web-search", False, "Repairing Web Search in OpenCode"),
             "web-search-undo": ("web-search", True, "Undoing Web Search in OpenCode"),
         }
         if action in integration_actions:
@@ -1225,13 +1244,26 @@ class Handler(BaseHTTPRequestHandler):
             if not target:
                 self.send_json({"error": "Select the OpenCode profile first."}, 400)
                 return
-            if undo:
-                source = self.dashboard.websearch_profiles() if kind == "web-search" else self.dashboard.opencode_profiles()
+            if action in ("web-search-install", "web-search-repair", "web-search-undo"):
+                source = self.dashboard.websearch_profiles()
+                profile = next((item for item in source["profiles"] if target in (item.get("Id"), item.get("Label"))), None)
+                if profile is None:
+                    self.send_json({"error": "The OpenCode profile is unavailable. Refresh profiles and retry."}, 404)
+                    return
+                installed = bool(profile.get("Configured"))
+                if action == "web-search-install" and installed:
+                    self.send_json({"error": "Web Search is already installed. Use Repair or Undo."}, 409)
+                    return
+                if action != "web-search-install" and not installed:
+                    self.send_json({"error": "Web Search is not installed for this profile. Use Install first."}, 409)
+                    return
+            elif undo:
+                source = self.dashboard.opencode_profiles()
                 if not any(target in (profile.get("Id"), profile.get("Label")) for profile in source["profiles"]):
                     self.send_json({"error": "The OpenCode profile is unavailable. Refresh profiles and retry."}, 404)
                     return
             if kind == "web-search" and not undo and not self.dashboard.websearch_status(force=True).get("running"):
-                self.send_json({"error": "Start SearXNG first. Then select the OpenCode profile and choose Connect."}, 409)
+                self.send_json({"error": "Start SearXNG before installing or repairing Web Search."}, 409)
                 return
             start(name, lambda: self.dashboard.run_integration(kind, target, undo=undo))
             return
