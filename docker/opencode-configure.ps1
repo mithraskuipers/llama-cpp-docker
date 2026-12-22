@@ -464,6 +464,7 @@ if ($actionChoice -eq '2') {
         }
         Write-Host 'Restart OpenCode in this environment to apply plugin removal.' -ForegroundColor Cyan
     } elseif (-not $selectedTarget.Configured) { Write-Host 'No llama.cpp plugin setup was found in this environment.' -ForegroundColor Yellow }
+    else { exit 1 }
     exit 0
 }
 $health = $false

@@ -299,7 +299,7 @@ undo_search() {
     rm -f "$config_root/.llama-cpp-docker-websearch-backup.$f"
   done
   if (( complete )); then rm -f "$state_file"; echo 'OpenCode web search setup was undone. SearXNG and its data were kept.'
-  else echo 'Changed files were kept. Run Undo again after reviewing them.'; fi
+  else echo 'Undo could not finish. Changed files were kept. Review the activity output before retrying.' >&2; return 1; fi
 }
 
 case "$target_action" in

@@ -357,6 +357,7 @@ function Undo-WindowsTarget {
     if (-not (Test-Path -LiteralPath $statePath)) { Write-Host 'No app-managed SearXNG setup was found for Windows OpenCode.' -ForegroundColor Yellow; return }
     $python = Join-Path $root '.venv/Scripts/python.exe'
     $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json; $complete=$true
+    if ($state.AppId -ne 'llama-cpp-docker-websearch') { throw 'The Web Search ownership record is invalid. No files were removed.' }
     if (Test-Path -LiteralPath $commandPath) {
         if ((Get-Content -LiteralPath $commandPath -Raw).Contains($marker)) { Remove-Item -LiteralPath $commandPath -Force; Write-Host 'Removed /llama-search.' -ForegroundColor Green }
         else { Write-Host 'The search command changed after setup, so it was kept.' -ForegroundColor Yellow; $complete=$false }
@@ -379,7 +380,7 @@ function Undo-WindowsTarget {
         Remove-Item -LiteralPath (Join-Path $configRoot $item.BackupName) -Force -ErrorAction SilentlyContinue
     }
     if ($complete) { Remove-Item -LiteralPath $statePath -Force; Write-Host 'OpenCode web search was removed. SearXNG and its data were kept.' -ForegroundColor Green }
-    else { Write-Host 'Changed files were kept. Review them, then run Undo again if appropriate.' -ForegroundColor Yellow }
+    else { throw 'Undo could not finish. Changed files were kept. Review the activity output before retrying.' }
 }
 
 function Verify-WindowsOpenCodeMcp {
