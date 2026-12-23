@@ -129,7 +129,7 @@ Search for: \$ARGUMENTS
 EOF
 }
 verify_mcp_registration() {
-  local status
+  local status listed='' server_line='' list_status=0 attempt
   if run_config_helper --check "$config_root" "$server_name"; then
     echo "OpenCode did not write MCP server '$server_name' to its global config." >&2
     return 1
@@ -140,24 +140,27 @@ verify_mcp_registration() {
     echo 'OpenCode CLI is unavailable in this profile. Restart OpenCode Desktop, open /mcps, and confirm llama-cpp-web-search is connected.'
     return 0
   fi
-  local listed server_line
-  if ! listed="$(cd "$HOME" && "$opencode_bin" mcp list 2>&1)"; then
-    printf '%s\n' "$listed" >&2
-    echo 'OpenCode could not start or list its MCP servers. The config entry is present; use /mcps after restarting OpenCode and review this error if it remains disconnected.' >&2
-    return 1
-  fi
-  printf '%s\n' "$listed"
-  server_line="$(printf '%s\n' "$listed" | grep -F "$server_name" | head -n 1 || true)"
+  for ((attempt=1; attempt<=15; attempt++)); do
+    if listed="$(cd "$HOME" && "$opencode_bin" mcp list 2>&1)"; then list_status=0; else list_status=$?; fi
+    server_line="$(printf '%s\n' "$listed" | grep -F "$server_name" | head -n 1 || true)"
+    if (( list_status == 0 )) && printf '%s\n' "$server_line" | grep -iqw connected &&
+       ! printf '%s\n' "$server_line" | grep -Eiq 'not connected|failed|disconnected|disabled|error|timeout'; then
+      printf '%s\n' "$listed"
+      echo "OpenCode mcp list verified '$server_name'. Restart the app, then confirm it in /mcps."
+      return 0
+    fi
+    if (( attempt == 1 )); then
+      echo 'Waiting for OpenCode to finish loading the global MCP profile...'
+    fi
+    if (( attempt < 15 )); then sleep 2; fi
+  done
+  [[ -z "$listed" ]] || printf '%s\n' "$listed" >&2
   if [[ -z "$server_line" ]]; then
-    echo "OpenCode mcp list did not show '$server_name'. Check that this CLI uses $config_root, then restart OpenCode and retry." >&2
-    return 1
+    echo "The global config contains '$server_name', but OpenCode mcp list still reports no server after 30 seconds. Restart OpenCode, then check /mcps. Profile: $config_root" >&2
+  else
+    echo "OpenCode lists '$server_name' but did not connect after 30 seconds: $server_line. Check Docker access in this WSL profile and review /mcps." >&2
   fi
-  if ! printf '%s\n' "$server_line" | grep -iqw connected ||
-     printf '%s\n' "$server_line" | grep -Eiq 'not connected|failed|disconnected|disabled|error|timeout'; then
-    echo "OpenCode listed '$server_name' but did not connect: $server_line" >&2
-    return 1
-  fi
-  echo "OpenCode mcp list verified '$server_name'. Restart the app, then confirm it in /mcps."
+  return 1
 }
 check_managed_config() {
   local f expected actual

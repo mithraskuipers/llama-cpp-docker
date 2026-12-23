@@ -390,12 +390,19 @@ function Verify-WindowsOpenCodeMcp {
         return
     }
     Write-Host 'Checking the registered server with OpenCode mcp list...' -ForegroundColor Cyan
-    $listed = Invoke-NativeCapture $openCode.Source @('mcp','list')
+    $listed = $null
+    $serverLine = $null
+    for ($attempt=1; $attempt -le 15; $attempt++) {
+        $listed = Invoke-NativeCapture $openCode.Source @('mcp','list')
+        $serverLine = @($listed.Output -split '\r?\n' | Where-Object { $_ -match [regex]::Escape($mcpServer) }) | Select-Object -First 1
+        if ($listed.ExitCode -eq 0 -and $serverLine -match '\bconnected\b' -and $serverLine -notmatch 'not connected|failed|disconnected|disabled|error|timeout') { break }
+        if ($attempt -eq 1) { Write-Host 'Waiting for OpenCode to finish loading the global MCP profile...' -ForegroundColor Gray }
+        if ($attempt -lt 15) { Start-Sleep -Seconds 2 }
+    }
     if ($listed.Output) { Write-Host $listed.Output }
     if ($listed.ExitCode -ne 0) { throw "OpenCode mcp list failed with exit code $($listed.ExitCode). Review the output above, then verify the profile in /mcps." }
-    $serverLine = @($listed.Output -split '\r?\n' | Where-Object { $_ -match [regex]::Escape($mcpServer) }) | Select-Object -First 1
-    if (-not $serverLine) { throw "OpenCode mcp list did not show '$mcpServer'. The config entry is in $configRoot; verify that this is the profile used by OpenCode." }
-    if ($serverLine -notmatch '\bconnected\b' -or $serverLine -match 'not connected|failed|disconnected|disabled|error|timeout') { throw "OpenCode listed '$mcpServer' but did not connect: $serverLine" }
+    if (-not $serverLine) { throw "The global config contains '$mcpServer', but OpenCode mcp list still reports no server after 30 seconds. Restart OpenCode, then check /mcps. Profile: $configRoot" }
+    if ($serverLine -notmatch '\bconnected\b' -or $serverLine -match 'not connected|failed|disconnected|disabled|error|timeout') { throw "OpenCode lists '$mcpServer' but did not connect after 30 seconds: $serverLine. Check Docker and review /mcps." }
     Write-Host "OpenCode mcp list verified '$mcpServer'. Restart OpenCode and confirm it in /mcps." -ForegroundColor Green
 }
 
