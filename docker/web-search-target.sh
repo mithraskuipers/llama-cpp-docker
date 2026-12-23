@@ -128,6 +128,20 @@ and include the source URLs.
 Search for: \$ARGUMENTS
 EOF
 }
+install_search_guidance() {
+  local result previous
+  if ! result="$(run_config_helper --install-search-instructions "$config_root")"; then
+    echo 'Could not safely add the default SearXNG search guidance to the global OpenCode instructions.' >&2
+    return 1
+  fi
+  previous="$(state_value SEARCH_INSTRUCTIONS_FILE_CREATED)"
+  if [[ "$result" == created || "$previous" == true ]]; then
+    state_set SEARCH_INSTRUCTIONS_FILE_CREATED true
+  else
+    state_set SEARCH_INSTRUCTIONS_FILE_CREATED false
+  fi
+  echo 'Added SearXNG as the preferred tool for web research in global OpenCode instructions.'
+}
 verify_mcp_registration() {
   local status listed='' server_line='' list_status=0 attempt
   if run_config_helper --check "$config_root" "$server_name"; then
@@ -202,6 +216,7 @@ configure_search() {
       # Ensure the /llama-search command exists and is fresh.
       write_search_command
       state_set COMMAND_SHA256 "$(file_hash "$command_file")"
+      install_search_guidance || return 1
       verify_mcp_registration
       echo 'Web search is configured for this OpenCode profile and verified by the profile check.'
       return 0
@@ -224,6 +239,7 @@ configure_search() {
         fi
         write_search_command
         state_set COMMAND_SHA256 "$(file_hash "$command_file")"
+        install_search_guidance || return 1
         verify_mcp_registration
         echo 'Web search registration was found; the /llama-search command was (re)created.'
         return 0
@@ -270,9 +286,10 @@ configure_search() {
   if (( changed == 0 )); then echo 'OpenCode reported success but no global config file changed.' >&2; return 1; fi
   write_search_command
   state_set COMMAND_SHA256 "$(file_hash "$command_file")"
+  install_search_guidance || return 1
   verify_mcp_registration
-  printf 'Configured web search in this OpenCode profile.\n'
-  printf 'Restart OpenCode and use /llama-search <question> to search explicitly.\n'
+  printf 'Configured web search and its default research instructions in this OpenCode profile.\n'
+  printf 'Start a new OpenCode session to apply the instructions. Use /llama-search <question> for an explicit search.\n'
 }
 undo_search() {
   local f expected actual complete=1 check_status
@@ -281,6 +298,13 @@ undo_search() {
   if [[ -f "$command_file" ]]; then
     if grep -Fq "$marker" "$command_file"; then rm "$command_file"; echo 'Removed /llama-search.'
     else echo 'The search command changed after setup, so it was kept.'; complete=0; fi
+  fi
+  local instruction_result
+  if instruction_result="$(run_config_helper --remove-search-instructions "$config_root" "$(state_value SEARCH_INSTRUCTIONS_FILE_CREATED)")"; then
+    [[ "$instruction_result" == removed ]] && echo 'Removed the app-managed global search instructions.'
+  else
+    echo 'The global search instructions could not be safely removed and were kept.' >&2
+    complete=0
   fi
   for f in opencode.json opencode.jsonc; do
     expected="$(state_value "AFTER_$f")"; [[ -n "$expected" ]] || continue

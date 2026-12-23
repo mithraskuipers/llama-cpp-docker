@@ -302,6 +302,20 @@ function Write-WindowsSearchCommand {
     $command = "---`ndescription: Search the web with the local SearXNG service`n---`n$marker`nUse llama-cpp-web-search_searxng_web_search with the required query parameter. Then use llama-cpp-web-search_web_url_read on the most relevant result URLs. Answer concisely and include the source URLs.`n`nSearch for: `$ARGUMENTS`n"
     [System.IO.File]::WriteAllText($commandPath,$command,[System.Text.UTF8Encoding]::new($false))
 }
+function Install-SearchGuidance($State) {
+    $python = Join-Path $root '.venv/Scripts/python.exe'
+    $result = Invoke-NativeCapture $python @((Join-Path $root 'docker/set-opencode-mcp-protocol.py'),'--install-search-instructions',$configRoot)
+    if ($result.ExitCode -ne 0) { throw $result.Output }
+    $wasCreated = $false
+    if ($State -is [System.Collections.IDictionary]) {
+        if ($State.Contains('InstructionsFileCreated')) { $wasCreated = [bool]$State['InstructionsFileCreated'] }
+    } elseif ($State.PSObject.Properties['InstructionsFileCreated']) { $wasCreated = [bool]$State.InstructionsFileCreated }
+    $created = $result.Output.Trim() -eq 'created'
+    if ($State -is [System.Collections.IDictionary]) { $State['InstructionsFileCreated'] = $wasCreated -or $created }
+    elseif ($State.PSObject.Properties['InstructionsFileCreated']) { $State.InstructionsFileCreated = $wasCreated -or $created }
+    else { $State | Add-Member -NotePropertyName InstructionsFileCreated -NotePropertyValue ($wasCreated -or $created) -Force }
+    Write-Host 'Added SearXNG as the preferred tool for web research in global OpenCode instructions.' -ForegroundColor Green
+}
 function Configure-WindowsTarget {
     $python = Join-Path $root '.venv/Scripts/python.exe'
     if (-not (Test-Path -LiteralPath $python)) { throw 'The project Python environment is missing. Restart the manager from start.bat, then retry.' }
@@ -324,6 +338,8 @@ function Configure-WindowsTarget {
         foreach ($item in $state.ConfigFiles) { $file=Join-Path $configRoot $item.Name; if (Test-Path $file) { $item.AfterHash=Get-Hash $file } }
         Write-WindowsSearchCommand
         $state.CommandHash = Get-Hash $commandPath
+        [System.IO.File]::WriteAllText($statePath,($state | ConvertTo-Json -Depth 8),[System.Text.UTF8Encoding]::new($false))
+        Install-SearchGuidance $state
         [System.IO.File]::WriteAllText($statePath,($state | ConvertTo-Json -Depth 8),[System.Text.UTF8Encoding]::new($false))
         Write-Host $replace.Output
         Verify-WindowsOpenCodeMcp
@@ -348,7 +364,9 @@ function Configure-WindowsTarget {
     $changed = @(); foreach ($item in $backups) { $path=Join-Path $configRoot $item.Name; if(Test-Path $path){$after=Get-Hash $path;if($after -ne $item.BeforeHash){$item.AfterHash=$after;$changed+=$item}} }
     if ($changed.Count -eq 0) { throw 'OpenCode reported success, but no global config file changed. Review OpenCode output.' }
     Write-WindowsSearchCommand
-    $state = @{ AppId='llama-cpp-docker-websearch'; ConfigFiles=$changed; CommandHash=(Get-Hash $commandPath) }
+    $state = @{ AppId='llama-cpp-docker-websearch'; ConfigFiles=$changed; CommandHash=(Get-Hash $commandPath); InstructionsFileCreated=$false }
+    [System.IO.File]::WriteAllText($statePath,($state | ConvertTo-Json -Depth 8),[System.Text.UTF8Encoding]::new($false))
+    Install-SearchGuidance $state
     [System.IO.File]::WriteAllText($statePath,($state | ConvertTo-Json -Depth 8),[System.Text.UTF8Encoding]::new($false))
     Write-Host $add.Output
     Verify-WindowsOpenCodeMcp
@@ -379,6 +397,11 @@ function Undo-WindowsTarget {
         else { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
         Remove-Item -LiteralPath (Join-Path $configRoot $item.BackupName) -Force -ErrorAction SilentlyContinue
     }
+    $removeEmptyInstructions = $false
+    if ($state.PSObject.Properties['InstructionsFileCreated']) { $removeEmptyInstructions = [bool]$state.InstructionsFileCreated }
+    $instructions = Invoke-NativeCapture $python @((Join-Path $root 'docker/set-opencode-mcp-protocol.py'),'--remove-search-instructions',$configRoot,([string]$removeEmptyInstructions))
+    if ($instructions.ExitCode -ne 0) { Write-Host $instructions.Output -ForegroundColor Yellow; $complete=$false }
+    elseif ($instructions.Output.Trim() -eq 'removed') { Write-Host 'Removed the app-managed global search instructions.' -ForegroundColor Green }
     if ($complete) { Remove-Item -LiteralPath $statePath -Force; Write-Host 'OpenCode web search was removed. SearXNG and its data were kept.' -ForegroundColor Green }
     else { throw 'Undo could not finish. Changed files were kept. Review the activity output before retrying.' }
 }
@@ -386,7 +409,7 @@ function Undo-WindowsTarget {
 function Verify-WindowsOpenCodeMcp {
     $openCode = Get-Command opencode -ErrorAction SilentlyContinue
     if (-not $openCode) {
-        Write-Host "The MCP entry is saved in $configRoot. Restart OpenCode Desktop, open /mcps, and confirm llama-cpp-web-search is connected." -ForegroundColor Green
+        Write-Host "The MCP entry is saved in $configRoot. Restart OpenCode Desktop or start a new session to load the default search instructions, then confirm llama-cpp-web-search in /mcps." -ForegroundColor Green
         return
     }
     Write-Host 'Checking the registered server with OpenCode mcp list...' -ForegroundColor Cyan
@@ -403,7 +426,7 @@ function Verify-WindowsOpenCodeMcp {
     if ($listed.ExitCode -ne 0) { throw "OpenCode mcp list failed with exit code $($listed.ExitCode). Review the output above, then verify the profile in /mcps." }
     if (-not $serverLine) { throw "The global config contains '$mcpServer', but OpenCode mcp list still reports no server after 30 seconds. Restart OpenCode, then check /mcps. Profile: $configRoot" }
     if ($serverLine -notmatch '\bconnected\b' -or $serverLine -match 'not connected|failed|disconnected|disabled|error|timeout') { throw "OpenCode lists '$mcpServer' but did not connect after 30 seconds: $serverLine. Check Docker and review /mcps." }
-    Write-Host "OpenCode mcp list verified '$mcpServer'. Restart OpenCode and confirm it in /mcps." -ForegroundColor Green
+    Write-Host "OpenCode mcp list verified '$mcpServer'. Restart OpenCode or start a new session to load the default search instructions." -ForegroundColor Green
 }
 
 function Connect-OpenCodeTarget([string]$TargetName, [bool]$StartServiceFirst = $false) {

@@ -82,7 +82,7 @@ PAGE = r'''<!doctype html>
 </section>
 <section class="card page-target" id="web-search-panel" data-workspace="search">
 <div class="section-head"><div><p class="eyebrow">Optional integration</p><h2>Web search</h2></div><span id="web-search-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
-<p class="muted small">Web search is independent of llama.cpp. Set up the SearXNG service first, then connect the OpenCode profile you want to use. Windows and WSL profiles share the Windows Docker Desktop service.</p>
+<p class="muted small">Web search is independent of llama.cpp. Set up the SearXNG service first, then connect the OpenCode profile you want to use. Connecting adds global guidance that prefers this SearXNG MCP for web research and tells the model not to claim searches it did not run. Start a new OpenCode session afterward. The model still decides when to call its tools. Windows and WSL profiles share the Windows Docker Desktop service.</p>
 <div class="search-steps">
 <article class="search-step" aria-labelledby="search-service-title">
 <div class="search-step-head"><span class="step-number">1</span><h3 id="search-service-title">Install and start SearXNG</h3></div>

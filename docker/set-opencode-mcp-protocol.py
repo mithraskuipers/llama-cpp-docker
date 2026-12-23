@@ -339,6 +339,79 @@ def config_files(directory: Path) -> list[Path]:
     return [directory / name for name in ("opencode.json", "opencode.jsonc") if (directory / name).is_file()]
 
 
+SEARCH_GUIDANCE_BEGIN = "<!-- llama-cpp-docker: web search guidance begin -->"
+SEARCH_GUIDANCE_END = "<!-- llama-cpp-docker: web search guidance end -->"
+
+
+def search_guidance_block(newline: str) -> str:
+    lines = [
+        SEARCH_GUIDANCE_BEGIN,
+        "When the user asks for web research, current facts, or information that should be verified against external sources, use the connected SearXNG MCP by default.",
+        "Call `llama-cpp-web-search_searxng_web_search` before answering. Use `llama-cpp-web-search_web_url_read` to inspect relevant result pages when snippets are insufficient, and cite the source URLs in your answer.",
+        "Do not claim to have searched or used a tool unless the tool call actually completed. If the SearXNG tools are unavailable or fail, say so and do not invent search results.",
+        "Skip web search when the user explicitly asks you not to browse or the task is purely creative, translation, or simple arithmetic.",
+        SEARCH_GUIDANCE_END,
+    ]
+    return newline.join(lines)
+
+
+def read_instructions(path: Path) -> str:
+    with path.open("r", encoding="utf-8-sig", newline="") as stream:
+        return stream.read()
+
+
+def install_search_guidance(directory: Path) -> bool:
+    path = directory / "AGENTS.md"
+    existed = path.exists()
+    source = read_instructions(path) if existed else ""
+    newline = "\r\n" if "\r\n" in source else "\n"
+    start = source.find(SEARCH_GUIDANCE_BEGIN)
+    end = source.find(SEARCH_GUIDANCE_END)
+    if (start < 0) != (end < 0) or (
+        start >= 0
+        and (
+            source.find(SEARCH_GUIDANCE_BEGIN, start + 1) >= 0
+            or source.find(SEARCH_GUIDANCE_END, end + 1) >= 0
+            or end < start
+        )
+    ):
+        raise ValueError(f"Managed search instructions have incomplete or duplicate markers in {path}")
+    block = search_guidance_block(newline)
+    if start >= 0:
+        block_end = end + len(SEARCH_GUIDANCE_END)
+        updated = source[:start] + block + source[block_end:]
+    else:
+        if not source or source.endswith(newline * 2):
+            separator = ""
+        elif source.endswith(newline):
+            separator = newline
+        else:
+            separator = newline * 2
+        updated = source + separator + block + newline
+    write_config(path, updated)
+    return not existed
+
+
+def remove_search_guidance(directory: Path, remove_empty_file: bool = False) -> bool:
+    path = directory / "AGENTS.md"
+    if not path.is_file():
+        return False
+    source = read_instructions(path)
+    start = source.find(SEARCH_GUIDANCE_BEGIN)
+    end = source.find(SEARCH_GUIDANCE_END)
+    if start < 0 and end < 0:
+        return False
+    if start < 0 or end < start or source.find(SEARCH_GUIDANCE_BEGIN, start + 1) >= 0 or source.find(SEARCH_GUIDANCE_END, end + 1) >= 0:
+        raise ValueError(f"Managed search instructions have incomplete or duplicate markers in {path}")
+    block_end = end + len(SEARCH_GUIDANCE_END)
+    updated = source[:start] + source[block_end:]
+    if remove_empty_file and not updated.strip():
+        path.unlink()
+    else:
+        write_config(path, updated)
+    return True
+
+
 def server_exists(directory: Path, server_name: str) -> bool:
     for path in config_files(directory):
         value = json.loads(strip_jsonc_comments(path.read_text(encoding="utf-8-sig")))
@@ -553,12 +626,27 @@ def remove_server(directory: Path, server_name: str, owner_marker: str = "") -> 
 def main() -> int:
     mode = "protocol"
     args = sys.argv[1:]
-    if args and args[0] in ("--add", "--add-entry", "--check", "--remove", "--replace-managed"):
+    if args and args[0] in (
+        "--add", "--add-entry", "--check", "--remove", "--replace-managed",
+        "--install-search-instructions", "--remove-search-instructions",
+    ):
         mode = args.pop(0)[2:]
-    if (mode == "protocol" and len(args) != 2) or (mode == "check" and len(args) != 2) or (mode == "remove" and len(args) not in (2, 3)) or (mode in ("add", "replace-managed") and len(args) not in (5, 6)) or (mode == "add-entry" and len(args) != 3):
-        print("Usage: set-opencode-mcp-protocol.py CONFIG_DIRECTORY SERVER_NAME | --check CONFIG_DIRECTORY SERVER_NAME | --remove CONFIG_DIRECTORY SERVER_NAME [OWNER_MARKER] | --add CONFIG_DIRECTORY SERVER_NAME DOCKER_PATH NETWORK IMAGE [OPENCODE_VERSION] | --replace-managed CONFIG_DIRECTORY SERVER_NAME DOCKER_PATH NETWORK IMAGE [OPENCODE_VERSION] | --add-entry CONFIG_DIRECTORY SERVER_NAME JSON|-", file=sys.stderr)
+    if (mode == "protocol" and len(args) != 2) or (mode == "check" and len(args) != 2) or (mode == "remove" and len(args) not in (2, 3)) or (mode in ("add", "replace-managed") and len(args) not in (5, 6)) or (mode == "add-entry" and len(args) != 3) or (mode == "install-search-instructions" and len(args) != 1) or (mode == "remove-search-instructions" and len(args) not in (1, 2)):
+        print("Usage: set-opencode-mcp-protocol.py CONFIG_DIRECTORY SERVER_NAME | --check CONFIG_DIRECTORY SERVER_NAME | --remove CONFIG_DIRECTORY SERVER_NAME [OWNER_MARKER] | --add CONFIG_DIRECTORY SERVER_NAME DOCKER_PATH NETWORK IMAGE [OPENCODE_VERSION] | --replace-managed CONFIG_DIRECTORY SERVER_NAME DOCKER_PATH NETWORK IMAGE [OPENCODE_VERSION] | --add-entry CONFIG_DIRECTORY SERVER_NAME JSON|- | --install-search-instructions CONFIG_DIRECTORY | --remove-search-instructions CONFIG_DIRECTORY [REMOVE_EMPTY_FILE]", file=sys.stderr)
         return 2
     directory = Path(args[0])
+    if mode in ("install-search-instructions", "remove-search-instructions"):
+        try:
+            if mode == "install-search-instructions":
+                created = install_search_guidance(directory)
+                print("created" if created else "existing")
+            else:
+                remove_empty_file = len(args) == 2 and args[1].lower() in ("1", "true", "yes")
+                print("removed" if remove_search_guidance(directory, remove_empty_file) else "absent")
+            return 0
+        except (OSError, ValueError) as error:
+            print(f"Could not safely update global OpenCode search instructions: {error}", file=sys.stderr)
+            return 1
     server_name = args[1]
     if mode == "check":
         try:
