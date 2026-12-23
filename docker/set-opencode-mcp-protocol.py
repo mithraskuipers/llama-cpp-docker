@@ -416,6 +416,22 @@ def remove_search_guidance(directory: Path, remove_empty_file: bool = False) -> 
     return True
 
 
+def search_guidance_enabled(directory: Path) -> bool:
+    path = directory / "AGENTS.md"
+    if not path.is_file():
+        return False
+    source = read_instructions(path)
+    start = source.find(SEARCH_GUIDANCE_BEGIN)
+    end = source.find(SEARCH_GUIDANCE_END)
+    if start < 0 and end < 0:
+        return False
+    if (start < 0 or end < start or
+            source.find(SEARCH_GUIDANCE_BEGIN, start + 1) >= 0 or
+            source.find(SEARCH_GUIDANCE_END, end + 1) >= 0):
+        raise ValueError(f"Managed search instructions have incomplete or duplicate markers in {path}")
+    return True
+
+
 def server_exists(directory: Path, server_name: str) -> bool:
     for path in config_files(directory):
         value = json.loads(strip_jsonc_comments(path.read_text(encoding="utf-8-sig")))
@@ -633,17 +649,20 @@ def main() -> int:
     if args and args[0] in (
         "--add", "--add-entry", "--check", "--remove", "--replace-managed",
         "--install-search-instructions", "--remove-search-instructions",
+        "--search-instructions-status",
     ):
         mode = args.pop(0)[2:]
-    if (mode == "protocol" and len(args) != 2) or (mode == "check" and len(args) != 2) or (mode == "remove" and len(args) not in (2, 3)) or (mode in ("add", "replace-managed") and len(args) not in (5, 6)) or (mode == "add-entry" and len(args) != 3) or (mode == "install-search-instructions" and len(args) != 1) or (mode == "remove-search-instructions" and len(args) not in (1, 2)):
-        print("Usage: set-opencode-mcp-protocol.py CONFIG_DIRECTORY SERVER_NAME | --check CONFIG_DIRECTORY SERVER_NAME | --remove CONFIG_DIRECTORY SERVER_NAME [OWNER_MARKER] | --add CONFIG_DIRECTORY SERVER_NAME DOCKER_PATH NETWORK IMAGE [OPENCODE_VERSION] | --replace-managed CONFIG_DIRECTORY SERVER_NAME DOCKER_PATH NETWORK IMAGE [OPENCODE_VERSION] | --add-entry CONFIG_DIRECTORY SERVER_NAME JSON|- | --install-search-instructions CONFIG_DIRECTORY | --remove-search-instructions CONFIG_DIRECTORY [REMOVE_EMPTY_FILE]", file=sys.stderr)
+    if (mode == "protocol" and len(args) != 2) or (mode == "check" and len(args) != 2) or (mode == "remove" and len(args) not in (2, 3)) or (mode in ("add", "replace-managed") and len(args) not in (5, 6)) or (mode == "add-entry" and len(args) != 3) or (mode in ("install-search-instructions", "search-instructions-status") and len(args) != 1) or (mode == "remove-search-instructions" and len(args) not in (1, 2)):
+        print("Usage: set-opencode-mcp-protocol.py CONFIG_DIRECTORY SERVER_NAME | --check CONFIG_DIRECTORY SERVER_NAME | --remove CONFIG_DIRECTORY SERVER_NAME [OWNER_MARKER] | --add CONFIG_DIRECTORY SERVER_NAME DOCKER_PATH NETWORK IMAGE [OPENCODE_VERSION] | --replace-managed CONFIG_DIRECTORY SERVER_NAME DOCKER_PATH NETWORK IMAGE [OPENCODE_VERSION] | --add-entry CONFIG_DIRECTORY SERVER_NAME JSON|- | --install-search-instructions CONFIG_DIRECTORY | --remove-search-instructions CONFIG_DIRECTORY [REMOVE_EMPTY_FILE] | --search-instructions-status CONFIG_DIRECTORY", file=sys.stderr)
         return 2
     directory = Path(args[0])
-    if mode in ("install-search-instructions", "remove-search-instructions"):
+    if mode in ("install-search-instructions", "remove-search-instructions", "search-instructions-status"):
         try:
             if mode == "install-search-instructions":
                 created = install_search_guidance(directory)
                 print("created" if created else "existing")
+            elif mode == "search-instructions-status":
+                print("enabled" if search_guidance_enabled(directory) else "disabled")
             else:
                 remove_empty_file = len(args) == 2 and args[1].lower() in ("1", "true", "yes")
                 print("removed" if remove_search_guidance(directory, remove_empty_file) else "absent")

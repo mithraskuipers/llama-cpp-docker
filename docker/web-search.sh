@@ -201,7 +201,7 @@ configure_search() {
 }
 
 case "${1:-}:${2:-}" in
-  --status-json:*|--action:undo|--action:connect) ;;
+  --status-json:*|--action:undo|--action:connect|--action:default-on|--action:default-off) ;;
   *) [[ -f .env ]] || cp .env.example .env ;;
 esac
 if command -v docker >/dev/null 2>&1; then
@@ -230,10 +230,11 @@ if [[ "$configured" != configured ]] && command -v python3 >/dev/null 2>&1; then
   python3 docker/set-opencode-mcp-protocol.py --check "$config_root" "$mcp_server" >/dev/null 2>&1 || { check_status=$?; [[ "$check_status" == 3 ]] && mcp_conflict='true'; }
 fi
 if [[ "${1:-}" == --status-json ]]; then
-  python3 - "$service_state" "$(service_port)" "$open_code_status" "$configured" "$(command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && echo Available || echo Unavailable)" "$(command -v python3 >/dev/null 2>&1 && echo Available || echo Unavailable)" "$mcp_conflict" "$config_root" <<'PY'
+  default_search="$(python3 docker/set-opencode-mcp-protocol.py --search-instructions-status "$config_root" 2>/dev/null || echo disabled)"
+  python3 - "$service_state" "$(service_port)" "$open_code_status" "$configured" "$(command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && echo Available || echo Unavailable)" "$(command -v python3 >/dev/null 2>&1 && echo Available || echo Unavailable)" "$mcp_conflict" "$config_root" "$default_search" <<'PY'
 import json, sys
-service, port, opencode, configured, docker, python, conflict, config_root = sys.argv[1:]
-print(json.dumps({"Service": service, "Port": port, "Profiles": [{"Label": "This Linux profile", "Distro": "", "ConfigRoot": config_root, "OpenCode": "CLI available" if opencode == "available" else opencode, "Docker": docker, "Python": python, "Configured": configured == "configured", "Conflict": conflict == "true"}]}))
+service, port, opencode, configured, docker, python, conflict, config_root, default_search = sys.argv[1:]
+print(json.dumps({"Service": service, "Port": port, "Profiles": [{"Label": "This Linux profile", "Distro": "", "ConfigRoot": config_root, "OpenCode": "CLI available" if opencode == "available" else opencode, "Docker": docker, "Python": python, "Configured": configured == "configured", "DefaultSearch": default_search == "enabled", "Conflict": conflict == "true"}]}))
 PY
   exit 0
 fi
@@ -243,6 +244,7 @@ if [[ "${1:-}" == --action ]]; then
     configure) configure_search ;;
     connect) connect_search ;;
     undo) bash docker/web-search-target.sh undo ;;
+    default-on|default-off) bash docker/web-search-target.sh "$action" ;;
     start) start_service ;;
     restart) restart_service ;;
     stop) compose stop searxng && printf 'SearXNG stopped. Settings and data are preserved.\n' ;;

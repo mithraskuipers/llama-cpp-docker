@@ -3387,7 +3387,7 @@ class WebSearchScreen(Screen[None]):
                 yield LoadingIndicator(id="profile-loading")
             with Vertical(classes="web-card"):
                 yield Static("SEARXNG SERVICE", classes="web-title")
-                yield Static("SearXNG is optional and separate from the llama.cpp model service. First install and start SearXNG here. Then connect the selected OpenCode profile below.", classes="web-muted")
+                yield Static("SearXNG is optional and separate from the llama.cpp model service. Start it here, then install its MCP connection in the selected OpenCode profile. Choosing a default search preference is a separate optional action.", classes="web-muted")
                 with Horizontal(classes="web-actions"):
                     yield Button("Start SearXNG", id="start-searxng", disabled=True)
                     yield Button("Stop", id="stop-searxng", disabled=True)
@@ -3397,9 +3397,11 @@ class WebSearchScreen(Screen[None]):
                 yield Static("OPENCODE PROFILE", classes="web-title")
                 yield Static("Loading profiles...", id="profile-select-hint", classes="web-select-hint")
                 yield Select([], prompt="Choose an OpenCode profile", id="profile-select", disabled=True)
-                yield Static("Step 2: connect this OpenCode profile to the running SearXNG service. On Windows, Docker Desktop runs both containers; WSL profiles use Windows Docker through WSL interop and do not need a Linux Docker Engine or WSL Integration.", id="profile-note")
+                yield Static("Step 2: install the MCP connection for this OpenCode profile. This makes search available in /mcps and adds /llama-search without changing OpenCode's default behavior. On Windows, Docker Desktop runs both containers; WSL profiles use Windows Docker through WSL interop and do not need a Linux Docker Engine or WSL Integration.", id="profile-note")
                 with Horizontal(classes="web-actions"):
-                    yield Button("Connect OpenCode", id="configure", variant="primary", disabled=True)
+                    yield Button("Install Web Search MCP", id="configure", variant="primary", disabled=True)
+                    yield Button("Prefer SearXNG by default", id="default-on", disabled=True)
+                    yield Button("Clear default preference", id="default-off", disabled=True)
                     yield Button("Remove setup", id="undo", disabled=True)
             yield RichLog(id="web-log", markup=False, wrap=True, highlight=False)
             yield Button("Back to dashboard", id="back")
@@ -3495,12 +3497,13 @@ class WebSearchScreen(Screen[None]):
         else:
             hint.update(f"Selected profile: {label}")
         configured = bool(profile.get("Configured"))
+        default_search = bool(profile.get("DefaultSearch"))
         opencode_state = str(profile.get("OpenCode", "")).lower()
         opencode_ready = opencode_state in ("cli available", "desktop available", "config found", "desktop profile found")
         docker_ready = profile.get("Docker") == "Available"
         python_ready = profile.get("Python") == "Available"
         mcp_conflict = bool(profile.get("Conflict"))
-        state = "Web search is configured" if configured else "Web search is not configured"
+        state = "Web Search MCP is installed" if configured else "Web Search MCP is not installed"
         readiness = "Ready to configure" if opencode_ready and docker_ready and python_ready and not mcp_conflict else "Setup requirements are missing"
         guidance = []
         if not self._host_docker_ready:
@@ -3524,10 +3527,12 @@ class WebSearchScreen(Screen[None]):
         if mcp_conflict:
             guidance.append("An unmanaged OpenCode MCP entry already uses llama-cpp-web-search. Rename or remove it before setup")
         if self._service.lower() != "running":
-            readiness = "Start SearXNG first"
-            guidance.append("Step 1: install and start SearXNG above. Then connect this profile in Step 2")
+            readiness = "Start SearXNG before installing or repairing the MCP"
+            guidance.append("Step 1: install and start SearXNG above. Then install the MCP connection in Step 2. The default-search preference can be changed independently")
         elif configured:
             guidance.append("Restart OpenCode and confirm llama-cpp-web-search in /mcps")
+        if configured:
+            guidance.append("SearXNG is " + ("preferred for new sessions" if default_search else "not set as the default search; the MCP remains available"))
         details = f"{state}. {readiness}."
         if guidance:
             details += " " + ". ".join(guidance) + "."
@@ -3540,7 +3545,10 @@ class WebSearchScreen(Screen[None]):
         open_code_ready = open_code_state in ("cli available", "desktop available", "config found", "desktop profile found")
         ready = bool(self._service.lower() == "running" and self._host_docker_ready and profile and open_code_ready and profile.get("Docker") == "Available" and profile.get("Python") == "Available" and not profile.get("Conflict"))
         configured = bool(profile and profile.get("Configured"))
+        can_manage_preference = configured and profile.get("Python") == "Available"
         self.query_one("#configure", Button).disabled = not ready or self._busy
+        self.query_one("#default-on", Button).disabled = not can_manage_preference or bool(profile.get("DefaultSearch")) or self._busy
+        self.query_one("#default-off", Button).disabled = not can_manage_preference or not bool(profile.get("DefaultSearch")) or self._busy
         self.query_one("#undo", Button).disabled = not configured or self._busy
 
     def _set_service_actions(self) -> None:
@@ -3566,7 +3574,7 @@ class WebSearchScreen(Screen[None]):
         if action == "remove-searxng":
             self.app.push_screen(ConfirmRemoveScreen(), self._remove_confirmed)
             return
-        if action in ("configure", "undo"):
+        if action in ("configure", "undo", "default-on", "default-off"):
             profile = self.profiles.get(str(self.query_one("#profile-select", Select).value))
             if not profile:
                 return
@@ -3637,7 +3645,7 @@ class WebSearchActionScreen(Screen[bool]):
         yield Footer()
 
     def on_mount(self) -> None:
-        action_labels = {"configure": "Installing and configuring Web Search", "connect": "Connecting OpenCode to SearXNG", "start": "Starting SearXNG", "stop": "Stopping SearXNG", "remove": "Removing SearXNG", "undo": "Removing OpenCode Web Search setup"}
+        action_labels = {"configure": "Installing the Web Search MCP", "connect": "Installing the Web Search MCP", "default-on": "Setting SearXNG as default search", "default-off": "Clearing the default search preference", "start": "Starting SearXNG", "stop": "Stopping SearXNG", "remove": "Removing SearXNG", "undo": "Removing OpenCode Web Search setup"}
         self.query_one("#web-task-title", Static).update(action_labels.get(self.action_name, self.action_name.title()))
         self.run_worker(self._execute, thread=True, exclusive=True)
 
@@ -3685,10 +3693,10 @@ class WebSearchActionScreen(Screen[bool]):
             result.styles.border = ("round", "#238636")
             result.styles.background = "#0d1b11"
             result.styles.color = "#3fb950"
-            heading = {"configure": "Web Search is installed and configured.", "connect": "OpenCode is connected to SearXNG.", "start": "SearXNG is running and ready.", "stop": "SearXNG stopped. Its data is preserved.", "remove": "The SearXNG container was removed. Its data is preserved.", "undo": "Web Search was removed from the selected OpenCode profile."}.get(self.action_name, "The action completed successfully.")
+            heading = {"configure": "Web Search MCP is installed.", "connect": "Web Search MCP is installed.", "default-on": "SearXNG is preferred for web research in new sessions.", "default-off": "The default search preference was cleared.", "start": "SearXNG is running and ready.", "stop": "SearXNG stopped. Its data is preserved.", "remove": "The SearXNG container was removed. Its data is preserved.", "undo": "Web Search was removed from the selected OpenCode profile."}.get(self.action_name, "The action completed successfully.")
             url_match = next((re.search(r"SearXNG is ready at (https?://\S+)", line) for line in reversed(self.output_lines) if "SearXNG is ready at " in line), None)
             url = url_match.group(1).rstrip(".,") if url_match else ""
-            next_step = "Restart OpenCode, then open /mcps and confirm llama-cpp-web-search is connected." if self.action_name in ("configure", "connect") else "Select an OpenCode profile and choose Connect OpenCode." if self.action_name == "start" else ""
+            next_step = "Restart OpenCode, then open /mcps and confirm llama-cpp-web-search is connected. Default search preference is optional." if self.action_name in ("configure", "connect") else "Start a new OpenCode session to apply the preference." if self.action_name in ("default-on", "default-off") else "Select an OpenCode profile and install its MCP connection." if self.action_name == "start" else ""
             result.update("✓  " + heading + (f"\nSearch page: {url}" if url else "") + (f"\n{next_step}" if next_step else ""))
         else:
             state.update("✕  SETUP NEEDS ATTENTION")

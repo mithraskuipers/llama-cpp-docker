@@ -140,7 +140,29 @@ install_search_guidance() {
   else
     state_set SEARCH_INSTRUCTIONS_FILE_CREATED false
   fi
-  echo 'Added SearXNG as the preferred tool for web research in global OpenCode instructions.'
+  echo 'Enabled the optional SearXNG default-search preference in global OpenCode instructions.'
+}
+set_default_search() {
+  local enabled="$1" status result
+  [[ -f "$state_file" && "$(state_value APP_ID)" == "$app_id" ]] || { echo 'Install the Web Search MCP for this profile before changing its default-search preference.' >&2; return 1; }
+  if run_config_helper --check "$config_root" "$server_name" >/dev/null 2>&1; then
+    echo "The managed MCP server '$server_name' is missing from this profile. Repair Web Search before changing its default preference." >&2
+    return 1
+  else status=$?; fi
+  (( status == 3 )) || { echo 'Could not verify the Web Search MCP entry safely.' >&2; return 1; }
+  if [[ "$enabled" == true ]]; then
+    install_search_guidance || return 1
+    state_set DEFAULT_SEARCH true
+    echo 'Default search preference enabled. Start a new OpenCode session to apply it.'
+  else
+    if result="$(run_config_helper --remove-search-instructions "$config_root" "$(state_value SEARCH_INSTRUCTIONS_FILE_CREATED)")"; then
+      state_set DEFAULT_SEARCH false
+      echo 'Default search preference cleared. Start a new OpenCode session to apply it.'
+    else
+      echo 'Could not safely clear the default-search preference.' >&2
+      return 1
+    fi
+  fi
 }
 verify_mcp_registration() {
   local status listed='' server_line='' list_status=0 attempt
@@ -216,9 +238,8 @@ configure_search() {
       # Ensure the /llama-search command exists and is fresh.
       write_search_command
       state_set COMMAND_SHA256 "$(file_hash "$command_file")"
-      install_search_guidance || return 1
       verify_mcp_registration
-      echo 'Web search is configured for this OpenCode profile and verified by the profile check.'
+      echo 'Web Search MCP is installed for this OpenCode profile. Default-search preference is managed separately.'
       return 0
     else
       if [[ -f "$command_file" && "$(file_hash "$command_file")" != "$(state_value COMMAND_SHA256)" ]]; then
@@ -239,7 +260,6 @@ configure_search() {
         fi
         write_search_command
         state_set COMMAND_SHA256 "$(file_hash "$command_file")"
-        install_search_guidance || return 1
         verify_mcp_registration
         echo 'Web search registration was found; the /llama-search command was (re)created.'
         return 0
@@ -286,10 +306,9 @@ configure_search() {
   if (( changed == 0 )); then echo 'OpenCode reported success but no global config file changed.' >&2; return 1; fi
   write_search_command
   state_set COMMAND_SHA256 "$(file_hash "$command_file")"
-  install_search_guidance || return 1
   verify_mcp_registration
-  printf 'Configured web search and its default research instructions in this OpenCode profile.\n'
-  printf 'Start a new OpenCode session to apply the instructions. Use /llama-search <question> for an explicit search.\n'
+  printf 'Installed Web Search MCP in this OpenCode profile. Default-search preference is optional and separate.\n'
+  printf 'Restart OpenCode and confirm llama-cpp-web-search in /mcps. Use /llama-search <question> for explicit search.\n'
 }
 undo_search() {
   local f expected actual complete=1 check_status
@@ -349,6 +368,8 @@ case "$target_action" in
     [[ -n "$opencode_bin" ]] || { echo "OpenCode CLI is unavailable in this profile." >&2; exit 127; }
     exec "$opencode_bin" mcp list ;;
   configure) configure_search ;;
+  default-on) set_default_search true ;;
+  default-off) set_default_search false ;;
   undo) undo_search ;;
-  *) echo 'Usage: web-search-target.sh check|configure|undo' >&2; exit 2 ;;
+  *) echo 'Usage: web-search-target.sh check|configure|default-on|default-off|undo' >&2; exit 2 ;;
 esac

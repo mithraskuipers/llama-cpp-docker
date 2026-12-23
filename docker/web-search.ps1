@@ -1,6 +1,6 @@
 param(
     [switch]$StatusJson,
-    [ValidateSet('configure','connect','undo','start','restart','stop','remove')][string]$Action,
+    [ValidateSet('configure','connect','undo','default-on','default-off','start','restart','stop','remove')][string]$Action,
     [string]$Target
 )
 
@@ -59,7 +59,7 @@ function Invoke-Wsl([string]$Command, [string]$Distro, [string]$User = '') {
     finally { $ErrorActionPreference = $previous }
     return [pscustomobject]@{ Output = ($output -join [Environment]::NewLine); ExitCode = $exitCode }
 }
-function Invoke-WslTarget([ValidateSet('check','configure','undo')][string]$Action, [string]$Distro, [string]$User, [string]$DockerExe = '') {
+function Invoke-WslTarget([ValidateSet('check','configure','undo','default-on','default-off')][string]$Action, [string]$Distro, [string]$User, [string]$DockerExe = '') {
     $sourcePath = Join-Path $root 'docker/web-search-target.sh'
     $source64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($sourcePath))
     $docker64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($DockerExe))
@@ -220,7 +220,7 @@ function Get-WslProfileProbeCommand([string]$WindowsDockerPath = '') {
     $config = Get-WslOpenCodeConfigCommand
     $dockerPath64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($WindowsDockerPath))
     $dockerProbe = 'docker_available=false; docker_exe=""; windows_docker="$(printf %s ' + $dockerPath64 + ' | base64 -d 2>/dev/null || true)"; if [ -n "$windows_docker" ]; then docker_exe="$(wslpath -u "$windows_docker" 2>/dev/null || true)"; if [ -n "$docker_exe" ] && "$docker_exe" info --format="{{.ServerVersion}}" >/dev/null 2>&1; then docker_available=true; else docker_exe=""; fi; fi; '
-    return 'opencode_bin="$(' + $probe + ' 2>/dev/null || true)"; opencode_available=false; version=""; if [ -n "$opencode_bin" ]; then opencode_available=true; version="$(opencode --version 2>/dev/null | head -n 1 || true)"; fi; config_root="$(' + $config + ')"; config_available=false; [ -d "$config_root" ] && config_available=true; ' + $dockerProbe + 'python_available=false; command -v python3 >/dev/null 2>&1 && python_available=true; search_configured=false; [ -f "$config_root/.llama-cpp-docker-websearch.state" ] && search_configured=true; printf "opencode=%s\nversion=%s\nconfig=%s\ndocker=%s\ndocker_exe=%s\npython=%s\nconfigured=%s\nconfig_root=%s\n" "$opencode_available" "$version" "$config_available" "$docker_available" "$docker_exe" "$python_available" "$search_configured" "$config_root"'
+    return 'opencode_bin="$(' + $probe + ' 2>/dev/null || true)"; opencode_available=false; version=""; if [ -n "$opencode_bin" ]; then opencode_available=true; version="$(opencode --version 2>/dev/null | head -n 1 || true)"; fi; config_root="$(' + $config + ')"; config_available=false; [ -d "$config_root" ] && config_available=true; ' + $dockerProbe + 'python_available=false; command -v python3 >/dev/null 2>&1 && python_available=true; search_configured=false; [ -f "$config_root/.llama-cpp-docker-websearch.state" ] && search_configured=true; default_search=false; grep -Fq "<!-- llama-cpp-docker: web search guidance begin -->" "$config_root/AGENTS.md" 2>/dev/null && grep -Fq "<!-- llama-cpp-docker: web search guidance end -->" "$config_root/AGENTS.md" 2>/dev/null && default_search=true; printf "opencode=%s\nversion=%s\nconfig=%s\ndocker=%s\ndocker_exe=%s\npython=%s\nconfigured=%s\ndefault_search=%s\nconfig_root=%s\n" "$opencode_available" "$version" "$config_available" "$docker_available" "$docker_exe" "$python_available" "$search_configured" "$default_search" "$config_root"'
 }
 function Get-WslProfileUsers([string]$Distro) {
     $accountCommand = 'awk -F: ''($3 == 0 || ($3 >= 1000 && $7 !~ /(nologin|false)$/)) { printf "%s|%s|%s\n", $1, $3, $6 }'' /etc/passwd'
@@ -259,7 +259,9 @@ function Get-ProfileTargets {
     )
     $desktop = $desktopCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     $openCodeState = if($opencode){'CLI available'}elseif($desktop){'Desktop available'}elseif($config){'Config found'}else{'Not detected'}
-    $targets += [pscustomobject]@{ Label='Windows'; Id='windows'; ConfigRoot=$configRoot; Distro=''; OpenCode=$openCodeState; Docker=if($dockerAvailable){'Available'}else{'Unavailable'}; Python=if($pythonAvailable){'Available'}else{'Unavailable'}; Configured=$configured; Command=$opencode }
+    $defaultSearch = $false
+    if (Test-Path -LiteralPath (Join-Path $configRoot 'AGENTS.md')) { $defaultSearch = (Invoke-NativeCapture (Join-Path $root '.venv/Scripts/python.exe') @((Join-Path $root 'docker/set-opencode-mcp-protocol.py'),'--search-instructions-status',$configRoot)).Output.Trim() -eq 'enabled' }
+    $targets += [pscustomobject]@{ Label='Windows'; Id='windows'; ConfigRoot=$configRoot; Distro=''; OpenCode=$openCodeState; Docker=if($dockerAvailable){'Available'}else{'Unavailable'}; Python=if($pythonAvailable){'Available'}else{'Unavailable'}; Configured=$configured; DefaultSearch=$defaultSearch; Command=$opencode }
     if ($script:wslCommand) {
         $list = @(& $script:wslCommand.Source --list --quiet 2>$null)
         foreach ($raw in $list) {
@@ -278,7 +280,7 @@ function Get-ProfileTargets {
                     OpenCode=if($values.opencode -eq 'true'){'CLI available'}elseif($values.config -eq 'true'){'Config found'}else{'Not detected'}
                     Docker=if($values.docker -eq 'true'){'Available'}else{'Unavailable'}
                     Python=if($values.python -eq 'true'){'Available'}else{'Unavailable'}
-                    ConfigRoot=$values.config_root; Configured=($values.configured -eq 'true'); DockerExe=$values.docker_exe; Command=$null; Available=$available
+                    ConfigRoot=$values.config_root; Configured=($values.configured -eq 'true'); DefaultSearch=($values.default_search -eq 'true'); DockerExe=$values.docker_exe; Command=$null; Available=$available
                 }
             }
             $foundTargets = @($distroTargets | Where-Object { $_.Available })
@@ -314,7 +316,28 @@ function Install-SearchGuidance($State) {
     if ($State -is [System.Collections.IDictionary]) { $State['InstructionsFileCreated'] = $wasCreated -or $created }
     elseif ($State.PSObject.Properties['InstructionsFileCreated']) { $State.InstructionsFileCreated = $wasCreated -or $created }
     else { $State | Add-Member -NotePropertyName InstructionsFileCreated -NotePropertyValue ($wasCreated -or $created) -Force }
-    Write-Host 'Added SearXNG as the preferred tool for web research in global OpenCode instructions.' -ForegroundColor Green
+    Write-Host 'Enabled the optional SearXNG default-search preference in global OpenCode instructions.' -ForegroundColor Green
+}
+function Set-WindowsDefaultSearch([bool]$Enabled) {
+    if (-not (Test-Path -LiteralPath $statePath)) { throw 'Install Web Search for this profile before changing its default-search preference.' }
+    $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+    if ($state.AppId -ne 'llama-cpp-docker-websearch') { throw 'The Web Search ownership record is invalid. No files were changed.' }
+    $python = Join-Path $root '.venv/Scripts/python.exe'
+    $check = Invoke-NativeCapture $python @((Join-Path $root 'docker/set-opencode-mcp-protocol.py'),'--check',$configRoot,$mcpServer)
+    if ($check.ExitCode -ne 3) { throw 'Repair Web Search before changing its default-search preference. The MCP entry could not be verified.' }
+    if ($Enabled) {
+        Install-SearchGuidance $state
+        [System.IO.File]::WriteAllText($statePath,($state | ConvertTo-Json -Depth 8),[System.Text.UTF8Encoding]::new($false))
+        Write-Host 'Default search preference enabled. Start a new OpenCode session to apply it.' -ForegroundColor Green
+    } else {
+        $removeEmpty = $false
+        if ($state.PSObject.Properties['InstructionsFileCreated']) { $removeEmpty = [bool]$state.InstructionsFileCreated }
+        $result = Invoke-NativeCapture $python @((Join-Path $root 'docker/set-opencode-mcp-protocol.py'),'--remove-search-instructions',$configRoot,([string]$removeEmpty))
+        if ($result.ExitCode -ne 0) { throw $result.Output }
+        $state.InstructionsFileCreated = $false
+        [System.IO.File]::WriteAllText($statePath,($state | ConvertTo-Json -Depth 8),[System.Text.UTF8Encoding]::new($false))
+        Write-Host 'Default search preference cleared. Start a new OpenCode session to apply it.' -ForegroundColor Green
+    }
 }
 function Configure-WindowsTarget {
     $python = Join-Path $root '.venv/Scripts/python.exe'
@@ -338,8 +361,6 @@ function Configure-WindowsTarget {
         foreach ($item in $state.ConfigFiles) { $file=Join-Path $configRoot $item.Name; if (Test-Path $file) { $item.AfterHash=Get-Hash $file } }
         Write-WindowsSearchCommand
         $state.CommandHash = Get-Hash $commandPath
-        [System.IO.File]::WriteAllText($statePath,($state | ConvertTo-Json -Depth 8),[System.Text.UTF8Encoding]::new($false))
-        Install-SearchGuidance $state
         [System.IO.File]::WriteAllText($statePath,($state | ConvertTo-Json -Depth 8),[System.Text.UTF8Encoding]::new($false))
         Write-Host $replace.Output
         Verify-WindowsOpenCodeMcp
@@ -365,8 +386,6 @@ function Configure-WindowsTarget {
     if ($changed.Count -eq 0) { throw 'OpenCode reported success, but no global config file changed. Review OpenCode output.' }
     Write-WindowsSearchCommand
     $state = @{ AppId='llama-cpp-docker-websearch'; ConfigFiles=$changed; CommandHash=(Get-Hash $commandPath); InstructionsFileCreated=$false }
-    [System.IO.File]::WriteAllText($statePath,($state | ConvertTo-Json -Depth 8),[System.Text.UTF8Encoding]::new($false))
-    Install-SearchGuidance $state
     [System.IO.File]::WriteAllText($statePath,($state | ConvertTo-Json -Depth 8),[System.Text.UTF8Encoding]::new($false))
     Write-Host $add.Output
     Verify-WindowsOpenCodeMcp
@@ -409,7 +428,7 @@ function Undo-WindowsTarget {
 function Verify-WindowsOpenCodeMcp {
     $openCode = Get-Command opencode -ErrorAction SilentlyContinue
     if (-not $openCode) {
-        Write-Host "The MCP entry is saved in $configRoot. Restart OpenCode Desktop or start a new session to load the default search instructions, then confirm llama-cpp-web-search in /mcps." -ForegroundColor Green
+        Write-Host "The MCP entry is saved in $configRoot. Restart OpenCode Desktop or start a new session, then confirm llama-cpp-web-search in /mcps. Default search preference is separate." -ForegroundColor Green
         return
     }
     Write-Host 'Checking the registered server with OpenCode mcp list...' -ForegroundColor Cyan
@@ -426,7 +445,7 @@ function Verify-WindowsOpenCodeMcp {
     if ($listed.ExitCode -ne 0) { throw "OpenCode mcp list failed with exit code $($listed.ExitCode). Review the output above, then verify the profile in /mcps." }
     if (-not $serverLine) { throw "The global config contains '$mcpServer', but OpenCode mcp list still reports no server after 30 seconds. Restart OpenCode, then check /mcps. Profile: $configRoot" }
     if ($serverLine -notmatch '\bconnected\b' -or $serverLine -match 'not connected|failed|disconnected|disabled|error|timeout') { throw "OpenCode lists '$mcpServer' but did not connect after 30 seconds: $serverLine. Check Docker and review /mcps." }
-    Write-Host "OpenCode mcp list verified '$mcpServer'. Restart OpenCode or start a new session to load the default search instructions." -ForegroundColor Green
+    Write-Host "OpenCode mcp list verified '$mcpServer'. Restart OpenCode or start a new session to load the MCP server." -ForegroundColor Green
 }
 
 function Connect-OpenCodeTarget([string]$TargetName, [bool]$StartServiceFirst = $false) {
@@ -461,7 +480,7 @@ function Connect-OpenCodeTarget([string]$TargetName, [bool]$StartServiceFirst = 
     else { Configure-WindowsTarget }
 }
 
-if (-not $StatusJson -and $Action -notin @('undo','connect','check') -and -not (Test-Path -LiteralPath $envPath)) { Copy-Item (Join-Path $root '.env.example') $envPath }
+if (-not $StatusJson -and $Action -notin @('undo','connect','check','default-on','default-off') -and -not (Test-Path -LiteralPath $envPath)) { Copy-Item (Join-Path $root '.env.example') $envPath }
 if ($Action) { Write-Host 'Checking Docker and OpenCode profiles before setup...' -ForegroundColor Cyan }
 $windowsOpenCode = Get-Command opencode -ErrorAction SilentlyContinue
 if ($windowsOpenCode) {
@@ -486,7 +505,7 @@ elseif ($serviceProbe.ExitCode -ne 0) { $serviceState = 'unavailable' }
 elseif (-not $serviceState) { $serviceState = 'not installed' }
 
 if ($StatusJson) {
-    $profiles = @($targets | ForEach-Object { [ordered]@{ Label=$_.Label; Id=$_.Id; ConfigRoot=$_.ConfigRoot; Distro=$_.Distro; User=$_.User; OpenCode=$_.OpenCode; Docker=$_.Docker; Python=$_.Python; Configured=[bool]$_.Configured; Conflict=[bool]$_.Conflict } })
+    $profiles = @($targets | ForEach-Object { [ordered]@{ Label=$_.Label; Id=$_.Id; ConfigRoot=$_.ConfigRoot; Distro=$_.Distro; User=$_.User; OpenCode=$_.OpenCode; Docker=$_.Docker; Python=$_.Python; Configured=[bool]$_.Configured; DefaultSearch=[bool]$_.DefaultSearch; Conflict=[bool]$_.Conflict } })
     $reportedPort = Get-RunningSearxngPort
     if (-not $reportedPort) { $reportedPort = Get-EnvValue 'SEARXNG_PORT' '8888' }
     [ordered]@{ Service=$serviceState; Port=$reportedPort; Profiles=$profiles } | ConvertTo-Json -Compress -Depth 5
@@ -494,14 +513,16 @@ if ($StatusJson) {
 }
 if ($Action) {
     try {
-        if ($Action -in @('configure','connect','undo')) {
+        if ($Action -in @('configure','connect','undo','default-on','default-off')) {
             if ($Action -in @('configure','connect')) {
                 Connect-OpenCodeTarget $Target ($Action -eq 'configure')
             } else {
             $selectedTarget = $targets | Where-Object { $_.Id -eq $Target -or $_.Label -eq $Target -or $_.Distro -eq $Target } | Select-Object -First 1
             if (-not $selectedTarget) { throw "OpenCode profile '$Target' was not found." }
-            if ($selectedTarget.Distro) { Invoke-WslTarget 'undo' $selectedTarget.Distro $selectedTarget.User $selectedTarget.DockerExe }
-            else { Undo-WindowsTarget }
+            if ($Action -in @('default-on','default-off') -and -not $selectedTarget.Configured) { throw 'Install Web Search for this profile before changing its default-search preference.' }
+            if ($selectedTarget.Distro) { Invoke-WslTarget $Action $selectedTarget.Distro $selectedTarget.User $selectedTarget.DockerExe }
+            elseif ($Action -eq 'undo') { Undo-WindowsTarget }
+            else { Set-WindowsDefaultSearch ($Action -eq 'default-on') }
             }
         } elseif ($Action -eq 'start') {
             if (-not (Start-Searxng)) { throw 'SearXNG did not become ready. Review the service output above.' }

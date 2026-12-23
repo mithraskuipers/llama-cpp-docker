@@ -374,13 +374,16 @@ function updateSearchProfileReadiness() {
   const install = $('[data-integration="web-search-install"]');
   const repair = $('[data-integration="web-search-repair"]');
   const undo = $('[data-integration="web-search-undo"]');
+  const defaultOn = $('[data-integration="web-search-default-on"]');
+  const defaultOff = $('[data-integration="web-search-default-off"]');
   if (searchProfilesLoading) {
-    for (const button of [install, repair, undo]) button.dataset.ready = 'false';
+    for (const button of [install, repair, undo, defaultOn, defaultOff]) button.dataset.ready = 'false';
     setReadiness('web-search-readiness', 'neutral', 'Checking profile');
     syncActionButtons();
     return;
   }
   const installed = Boolean(profile?.Configured);
+  const defaultSearch = Boolean(profile?.DefaultSearch);
   undo.dataset.ready = String(installed);
   const service = window.currentStatus?.searxng || {};
   const serviceRunning = Boolean(service.running);
@@ -389,6 +392,9 @@ function updateSearchProfileReadiness() {
     setReadiness('web-search-readiness', service.state === 'unavailable' ? 'error' : 'neutral', service.state === 'unavailable' ? 'Docker needed' : 'Choose profile');
     install.dataset.ready = 'false';
     repair.dataset.ready = 'false';
+    defaultOn.dataset.ready = 'false';
+    defaultOff.dataset.ready = 'false';
+    $('#search-default-readiness').textContent = 'Select a detected OpenCode profile first.';
     syncActionButtons();
     return;
   }
@@ -405,14 +411,21 @@ function updateSearchProfileReadiness() {
   if (profile.Python !== 'Available') blockers.push(profile.Label === 'Windows' ? 'The manager Python environment is missing. Restart it from start.bat, then refresh profiles.' : 'Python 3 is required for safe config updates in this WSL profile. Install it, then refresh profiles.');
   if (profile.Conflict) blockers.push('Another OpenCode MCP entry already uses llama-cpp-web-search. Rename or remove that entry before connecting.');
   let note = blockers.join(' ');
-  if (installed) note += (note ? ' ' : '') + 'Web Search is installed for this profile. Repair checks the connection. Undo removes the OpenCode integration.';
+  if (installed) note += (note ? ' ' : '') + 'Web Search MCP is installed. Repair checks the connection. Undo removes the MCP and this app’s default preference.';
   else if (!note) note = 'Web Search is not installed for this profile. Choose Install to add it.';
   $('#search-profile-readiness').textContent = note;
-  const readinessState = canConnect ? (profile.Configured ? 'ok' : 'pending') : serviceRunning && !requirementsReady ? 'error' : 'pending';
-  const readinessLabel = installed ? (serviceRunning ? 'Installed' : 'Installed · SearXNG stopped') : canConnect ? 'Ready to install' : serviceRunning ? 'Needs attention' : 'Start SearXNG first';
+  $('#search-default-readiness').textContent = !installed
+    ? 'Install the MCP connection above before setting a default. This preference is optional.'
+    : defaultSearch
+      ? 'SearXNG is currently preferred for web research in new OpenCode sessions.'
+      : 'No default preference is set. OpenCode can still use the connected MCP when requested.';
+  const readinessState = installed ? 'ok' : canConnect ? 'pending' : serviceRunning && !requirementsReady ? 'error' : 'pending';
+  const readinessLabel = installed ? (defaultSearch ? 'Connected · default' : 'Connected · optional') : canConnect ? 'Ready to install' : serviceRunning ? 'Needs attention' : 'Start SearXNG first';
   setReadiness('web-search-readiness', readinessState, readinessLabel);
   install.dataset.ready = String(canConnect && !installed);
   repair.dataset.ready = String(canConnect && installed);
+  defaultOn.dataset.ready = String(installed && profile.Python === 'Available' && !defaultSearch);
+  defaultOff.dataset.ready = String(installed && profile.Python === 'Available' && defaultSearch);
   syncActionButtons();
 }
 async function loadSearchProfiles(force = false) {
@@ -434,7 +447,7 @@ async function loadSearchProfiles(force = false) {
     for (const profile of searchProfiles) {
       const option = document.createElement('option');
       option.value = String(profile.Label || '');
-      const configState = profile.Configured ? 'MCP configured' : (profile.OpenCode || 'OpenCode missing');
+      const configState = profile.Configured ? 'MCP connected' + (profile.DefaultSearch ? ' · default' : '') : (profile.OpenCode || 'OpenCode missing');
       option.textContent = profile.Label + ' - ' + configState + ' - Docker ' + (profile.Docker || 'unknown') + ' - Python ' + (profile.Python || 'unknown') + (profile.Conflict ? ' - name conflict' : '');
       select.appendChild(option);
     }
@@ -517,7 +530,7 @@ function operation(result) {
   if (!result.running && result.success !== null && diagnosticOperation !== result.started &&
       /Installing Web Search|Repairing Web Search|Connecting Web Search|Configuring opencode|Configuring rag|Undoing /.test(result.name || '')) {
     diagnosticOperation = result.started;
-    if (result.name.includes('Web Search')) loadSearchProfiles(true);
+    if (/Web Search|default search preference/i.test(result.name || '')) loadSearchProfiles(true);
     else loadOpenCodeProfiles();
     if (activeWorkspace === 'opencode') scanDiagnostics();
   }
@@ -539,7 +552,8 @@ async function action(name, data = {}) {
     start:'Starting llama.cpp', stop:'Stopping llama.cpp', restart:'Restarting llama.cpp',
     context:'Saving context window', 'context-apply':'Saving context and restarting llama.cpp',
     'web-search-install':'Installing Web Search', 'web-search-repair':'Repairing Web Search',
-    'web-search-undo':'Undoing Web Search', 'opencode-undo':'Undoing model library',
+    'web-search-undo':'Undoing Web Search', 'web-search-default-on':'Setting SearXNG as default search',
+    'web-search-default-off':'Clearing default search preference', 'opencode-undo':'Undoing model library',
     'rag-undo':'Undoing Local RAG', opencode:'Connecting OpenCode', rag:'Connecting Local RAG',
     'searxng-start':'Starting SearXNG', 'searxng-stop':'Stopping SearXNG', 'searxng-restart':'Restarting SearXNG',
     uninstall:'Removing server image', 'clear-cache':'Removing downloads', 'delete-model':'Deleting model'

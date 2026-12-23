@@ -82,7 +82,7 @@ PAGE = r'''<!doctype html>
 </section>
 <section class="card page-target" id="web-search-panel" data-workspace="search">
 <div class="section-head"><div><p class="eyebrow">Optional integration</p><h2>Web search</h2></div><span id="web-search-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
-<p class="muted small">Web search is independent of llama.cpp. Set up the SearXNG service first, then connect the OpenCode profile you want to use. Connecting adds global guidance that prefers this SearXNG MCP for web research and tells the model not to claim searches it did not run. Start a new OpenCode session afterward. The model still decides when to call its tools. Windows and WSL profiles share the Windows Docker Desktop service.</p>
+<p class="muted small">Web search is independent of llama.cpp. Start SearXNG, then install its MCP connection in the OpenCode profile you want. Installing the connection makes the search tools available in <code>/mcps</code> and adds <code>/llama-search</code>; it does not change which tool OpenCode prefers by default. You can set that preference separately below. Windows and WSL profiles share the Windows Docker Desktop service.</p>
 <div class="search-steps">
 <article class="search-step" aria-labelledby="search-service-title">
 <div class="search-step-head"><span class="step-number">1</span><h3 id="search-service-title">Install and start SearXNG</h3></div>
@@ -91,12 +91,18 @@ PAGE = r'''<!doctype html>
 <div class="actions"><button class="primary" data-action="searxng-start" disabled>Checking status...</button><button data-action="searxng-stop" disabled>Stop</button><button data-action="searxng-restart" disabled>Restart</button></div>
 </article>
 <article class="search-step" aria-labelledby="search-connect-title">
-<div class="search-step-head"><span class="step-number">2</span><h3 id="search-connect-title">Connect an OpenCode profile</h3></div>
+<div class="search-step-head"><span class="step-number">2</span><h3 id="search-connect-title">Install search tools in OpenCode</h3></div>
 <p class="muted small">Choose Windows or a specific WSL user. Only that profile's global OpenCode configuration is updated.</p>
 <label for="search-target">OpenCode profile</label><div class="row"><select id="search-target" disabled><option>Checking available profiles...</option></select><button id="refresh-search-profiles" type="button">Refresh profiles</button></div>
 <div id="search-profile-readiness" class="muted small" role="status">Checking the selected profile.</div>
 <div class="actions"><button class="primary" data-integration="web-search-install" data-ready="false" disabled>Install</button><button data-integration="web-search-repair" data-ready="false" disabled>Repair</button><button data-integration="web-search-undo" data-ready="false" disabled>Undo</button></div>
-<div class="search-connect-note"><a href="#integration-diagnostics">Check OpenCode profiles and open config files</a><br>After connecting, restart OpenCode and open <code>/mcps</code>. Confirm <code>llama-cpp-web-search</code> is connected; its search tools should be listed there. You can also search with <code>/llama-search</code>.</div>
+<div class="search-connect-note"><a href="#integration-diagnostics">Check OpenCode profiles and open config files</a><br>After installing, restart OpenCode and open <code>/mcps</code>. Confirm <code>llama-cpp-web-search</code> is connected; its tools will be available without changing the default search behavior.</div>
+<div class="search-preference" style="margin-top:18px;padding-top:16px;border-top:1px solid #e5e6eb">
+<div class="search-step-head"><span class="step-number" aria-hidden="true">↗</span><h3>Default search preference</h3></div>
+<p class="muted small">Optional. This adds a managed instruction to the selected profile’s global <code>AGENTS.md</code> asking OpenCode to use SearXNG for web research. It affects new sessions. It does not change whether the MCP is installed.</p>
+<div id="search-default-readiness" class="muted small" role="status">Checking default-search preference.</div>
+<div class="actions"><button data-integration="web-search-default-on" data-ready="false" disabled>Prefer SearXNG by default</button><button data-integration="web-search-default-off" data-ready="false" disabled>Clear default preference</button></div>
+</div>
 </article>
 </div>
 </section>
@@ -564,15 +570,16 @@ class Dashboard:
         warnings = "; ".join(dict.fromkeys(source["error"] for source in (models, search) if source["error"]))
         return profiles, warnings
 
-    def run_integration(self, kind: str, target: str, *, undo: bool = False) -> Any:
+    def run_integration(self, kind: str, target: str, *, undo: bool = False, mode: str | None = None) -> Any:
         self.log(f"Target: {target}")
         if undo:
             self.log("Removing this integration from the selected OpenCode profile.")
         if kind == "web-search":
             helper = ROOT / "docker" / ("web-search.ps1" if self.manager.windows else "web-search.sh")
+            helper_action = "undo" if undo else (mode or "connect")
             # Use the visible profile label so multiple Linux users in one
             # distro remain individually selectable by the PowerShell helper.
-            args = (["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper), "-Action", "undo" if undo else "connect", "-Target", target] if self.manager.windows else ["bash", str(helper), "--action", "undo" if undo else "connect"])
+            args = (["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper), "-Action", helper_action, "-Target", target] if self.manager.windows else ["bash", str(helper), "--action", helper_action])
         elif kind == "opencode":
             helper = ROOT / "docker" / ("opencode-configure.ps1" if self.manager.windows else "opencode-configure.sh")
             args = (["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper), "-Action", "undo" if undo else "configure", "-Target", target] if self.manager.windows else ["bash", str(helper), "--action", "undo" if undo else "configure", "--target", target])
@@ -598,8 +605,10 @@ class Dashboard:
             message = f"Failed with exit code {result.returncode}. See Live Activity."
         elif undo:
             message = "Undo finished. Restart OpenCode to apply the change."
+        elif kind == "web-search" and mode in ("default-on", "default-off"):
+            message = "Preference saved. Start a new OpenCode session to apply it."
         elif kind == "web-search":
-            message = "MCP entry registered. Restart OpenCode, then check /mcps for llama-cpp-web-search."
+            message = "MCP entry registered. Restart OpenCode, then check /mcps for llama-cpp-web-search. Default search preference is separate."
         else:
             message = "Model library connected. Restart llama.cpp once if prompted, then restart OpenCode and use /models."
         self.integration_state[kind] = {"ok": result.returncode == 0, "message": f"{target} · {message}"}
@@ -835,6 +844,8 @@ class Handler(BaseHTTPRequestHandler):
             "web-search-install": ("web-search", False, "Installing Web Search in OpenCode"),
             "web-search-repair": ("web-search", False, "Repairing Web Search in OpenCode"),
             "web-search-undo": ("web-search", True, "Undoing Web Search in OpenCode"),
+            "web-search-default-on": ("web-search", False, "Making SearXNG the default search"),
+            "web-search-default-off": ("web-search", False, "Clearing the default search preference"),
         }
         if action in integration_actions:
             kind, undo, name = integration_actions[action]
@@ -842,8 +853,9 @@ class Handler(BaseHTTPRequestHandler):
             if not target:
                 self.send_json({"error": "Select the OpenCode profile first."}, 400)
                 return
-            if action in ("web-search-install", "web-search-repair", "web-search-undo"):
-                source = self.dashboard.websearch_profiles()
+            search_actions = ("web-search-install", "web-search-repair", "web-search-undo", "web-search-default-on", "web-search-default-off")
+            if action in search_actions:
+                source = self.dashboard.websearch_profiles(force=True)
                 profile = next((item for item in source["profiles"] if target in (item.get("Id"), item.get("Label"))), None)
                 if profile is None:
                     self.send_json({"error": "The OpenCode profile is unavailable. Refresh profiles and retry."}, 404)
@@ -853,17 +865,26 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"error": "Web Search is already installed. Use Repair or Undo."}, 409)
                     return
                 if action != "web-search-install" and not installed:
-                    self.send_json({"error": "Web Search is not installed for this profile. Use Install first."}, 409)
+                    self.send_json({"error": "Install Web Search for this profile before using this action."}, 409)
+                    return
+                if action in ("web-search-default-on", "web-search-default-off") and profile.get("Python") != "Available":
+                    self.send_json({"error": "Python 3 is required in this OpenCode profile to safely update its global instructions."}, 409)
                     return
             elif undo:
                 source = self.dashboard.opencode_profiles()
                 if not any(target in (profile.get("Id"), profile.get("Label")) for profile in source["profiles"]):
                     self.send_json({"error": "The OpenCode profile is unavailable. Refresh profiles and retry."}, 404)
                     return
-            if kind == "web-search" and not undo and not self.dashboard.websearch_status(force=True).get("running"):
+            if action in ("web-search-install", "web-search-repair", "web-search", "web-search-connect") and not self.dashboard.websearch_status(force=True).get("running"):
                 self.send_json({"error": "Start SearXNG before installing or repairing Web Search."}, 409)
                 return
-            start(name, lambda: self.dashboard.run_integration(kind, target, undo=undo))
+            mode = {
+                "web-search-install": "connect",
+                "web-search-repair": "connect",
+                "web-search-default-on": "default-on",
+                "web-search-default-off": "default-off",
+            }.get(action)
+            start(name, lambda: self.dashboard.run_integration(kind, target, undo=undo, mode=mode))
             return
         if action == "reset":
             remove_models = bool(data.get("remove_models"))
