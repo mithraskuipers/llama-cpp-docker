@@ -244,13 +244,11 @@ def patch_server(path: Path, server_name: str) -> bool:
     return True
 
 
-def write_config(path: Path, source: str, *, had_bom: bool | None = None) -> None:
-    """Atomically write validated JSONC, preserving its BOM and POSIX mode."""
+def write_text_file(path: Path, source: str, *, had_bom: bool | None = None) -> None:
+    """Atomically write UTF-8 text, preserving its BOM and POSIX mode."""
     temporary: Path | None = None
-    stage = "validating the config"
+    stage = "inspecting the existing file"
     try:
-        json.loads(strip_jsonc_comments(source))
-        stage = "inspecting the existing config"
         exists = path.exists()
         if had_bom is None:
             had_bom = exists and path.read_bytes().startswith(b"\xef\xbb\xbf")
@@ -258,7 +256,7 @@ def write_config(path: Path, source: str, *, had_bom: bool | None = None) -> Non
         if os.name == "nt" and exists and mode & stat.S_IREAD and not mode & stat.S_IWRITE:
             raise PermissionError(f"OpenCode config is marked read-only: {path}")
         prefix = "\ufeff" if had_bom else ""
-        stage = "creating the temporary config"
+        stage = "creating the temporary file"
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="", dir=path.parent, delete=False) as stream:
             temporary = Path(stream.name)
@@ -270,7 +268,7 @@ def write_config(path: Path, source: str, *, had_bom: bool | None = None) -> Non
         if os.name != "nt":
             stage = "preserving file permissions"
             os.chmod(temporary, mode)
-        stage = "replacing the OpenCode config"
+        stage = "replacing the file"
         os.replace(temporary, path)
         temporary = None
     except OSError as error:
@@ -282,6 +280,12 @@ def write_config(path: Path, source: str, *, had_bom: bool | None = None) -> Non
                 temporary.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def write_config(path: Path, source: str, *, had_bom: bool | None = None) -> None:
+    """Atomically write validated JSONC while preserving its formatting."""
+    json.loads(strip_jsonc_comments(source))
+    write_text_file(path, source, had_bom=had_bom)
 
 
 def insert_member(source: str, parent_path: tuple[str, ...], key: str, value: object) -> str:
@@ -388,7 +392,7 @@ def install_search_guidance(directory: Path) -> bool:
         else:
             separator = newline * 2
         updated = source + separator + block + newline
-    write_config(path, updated)
+    write_text_file(path, updated)
     return not existed
 
 
@@ -408,7 +412,7 @@ def remove_search_guidance(directory: Path, remove_empty_file: bool = False) -> 
     if remove_empty_file and not updated.strip():
         path.unlink()
     else:
-        write_config(path, updated)
+        write_text_file(path, updated)
     return True
 
 
