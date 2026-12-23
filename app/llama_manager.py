@@ -2004,18 +2004,18 @@ class Manager:
             self.say("The RAG module could not be loaded. Restart the manager.", "red")
             return
         rag = RagManager(self)
-        config = rag.load_config()
         while True:
-            source = str(config.get("source_dir", "")).strip()
+            config = rag.load_config()
+            sources = rag.configured_sources(config)
             paths = rag.refresh_paths(config)
             indexed = (paths["index"] / "manifest.json").is_file()
-            venv_ready = rag.venv_python() is not None
+            image_ready = rag.setup_status()["image"]
             self.say("\nLOCAL RAG", "cyan")
             self.say("=" * 64, "gray")
-            self.say(f"Source folder: {source or '<not selected>'}")
-            self.say(f"Index: {'ready' if indexed else 'not built'} | RAG env: {'ready' if venv_ready else 'not set up'}")
-            self.say("\n 1. Select / change source folder")
-            self.say(" 2. Set up RAG environment (venv + PyTorch + packages)")
+            self.say(f"Source folders: {'; '.join(sources) or '<not selected>'}")
+            self.say(f"Index: {'rebuild required' if config.get('rebuild_required') else ('ready' if indexed else 'not built')} | Docker RAG image ({str(config.get('compute_mode', 'cpu')).upper()}): {'ready' if image_ready else 'not set up'}")
+            self.say("\n 1. Set / change source folders (separate paths with ;) ")
+            self.say(" 2. Build Dockerized RAG environment (CPU or CUDA)")
             self.say(" 3. Check RAG dependencies")
             self.say(" 4. Scan source files (report only)")
             self.say(" 5. Preview chunks (report only)")
@@ -2033,30 +2033,33 @@ class Manager:
             if choice == "0" or choice == "q":
                 return
             if choice == "1":
-                new_source = self.ask("Enter a folder to index (blank cancels): ").strip()
-                if new_source:
-                    p = Path(new_source).expanduser()
-                    if p.is_dir():
-                        config["source_dir"] = str(p.resolve())
-                        rag.save_config(config)
-                        self.say(f"Source folder set to: {p.resolve()}", "green")
+                raw_sources = self.ask("Enter folder paths separated by ; (blank clears selection): ").strip()
+                new_sources = list(dict.fromkeys(str(Path(item.strip().strip('"')).expanduser().resolve()) for item in raw_sources.split(";") if item.strip()))
+                missing = [folder for folder in new_sources if not Path(folder).is_dir()]
+                if missing:
+                    self.say("These folders do not exist: " + "; ".join(missing), "red")
+                elif rag.source_signature(sources) != rag.source_signature(new_sources):
+                    if (config.get("indexed_sources") or (paths["index"] / "manifest.json").is_file()) and self.ask("Changing folders requires a full index rebuild. The current index stays until rebuilt. Save this list? [y/N] ", "n").lower() not in ("y", "yes"):
+                        self.say("Folder change cancelled.", "yellow")
                     else:
-                        self.say("Not a directory.", "red")
+                        config["source_dirs"] = new_sources
+                        config["source_dir"] = new_sources[0] if new_sources else ""
+                        rag.save_config(config)
+                        self.say(f"Source folders set: {'; '.join(new_sources) or '<none>'}", "green")
             elif choice == "2":
-                self.say("PyTorch build:", "cyan")
-                self.say("  1. CPU (safe default)\n  2. CUDA 12.8\n  3. Default PyPI wheel")
-                mode = self.ask("Choose [1/2/3], or 0 to cancel: ", "1")
+                self.say("Embedding device:", "cyan")
+                self.say("  1. CPU (recommended, works anywhere)\n  2. CUDA 12.8 (NVIDIA Container Toolkit required)")
+                mode = self.ask("Choose [1/2], or 0 to cancel: ", "1")
                 if mode == "1": rag.setup(torch_mode="cpu")
                 elif mode == "2": rag.setup(torch_mode="cuda")
-                elif mode == "3": rag.setup(torch_mode="default")
                 else: self.say("Cancelled.")
             elif choice == "3":
                 rag.check_dependencies()
             elif choice in ("4", "5", "6", "7", "8", "9", "10", "11", "14"):
-                if not source:
+                if not sources:
                     self.say("Select a source folder first (option 1).", "yellow")
                 else:
-                    self._rag_action(rag, source, paths, choice)
+                    self._rag_action(rag, sources, paths, choice)
             elif choice == "12":
                 target = self.ask("Target [wsl/Windows]: ", "wsl").strip().lower()
                 rag.connect_opencode(target=target if target in ("wsl", "windows") else "wsl")
@@ -2066,7 +2069,7 @@ class Manager:
             else:
                 self.say("Enter a number from 0 to 14.", "yellow")
 
-    def _rag_action(self, rag: Any, source: str, paths: dict[str, Any], choice: str) -> None:
+    def _rag_action(self, rag: Any, source: list[str], paths: dict[str, Any], choice: str) -> None:
         if choice == "4":
             rag.pipeline("scan", source=source, paths=paths)
         elif choice == "5":

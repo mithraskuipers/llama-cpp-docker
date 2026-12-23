@@ -2247,10 +2247,10 @@ class RagScreen(Screen[None]):
             with TabbedContent(initial="rag-index-tab", id="rag-tabs"):
                 with TabPane("Index", id="rag-index-tab"):
                     with Horizontal(classes="rag-row"):
-                        yield Input(placeholder="Choose a folder path", id="rag-source")
-                        yield Button("Save folder", id="rag-set-source", variant="primary")
+                        yield Input(placeholder="Folder paths separated by ;", id="rag-source")
+                        yield Button("Save folders", id="rag-set-source", variant="primary")
                     with Horizontal(classes="rag-row"):
-                        yield Select([("CPU · recommended", "cpu"), ("CUDA 12.8", "cuda"), ("Default PyPI", "default")], value="cpu", id="rag-torch")
+                        yield Select([("CPU · recommended", "cpu"), ("CUDA 12.8 · NVIDIA", "cuda")], value="cpu", id="rag-compute")
                         yield Button("Set up", id="rag-setup")
                         yield Button("Check packages", id="rag-deps")
                     with Grid(id="rag-actions"):
@@ -2284,7 +2284,8 @@ class RagScreen(Screen[None]):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one("#rag-source", Input).value = str(self.config.get("source_dir", ""))
+        self.query_one("#rag-source", Input).value = "; ".join(self.rag.configured_sources(self.config))
+        self.query_one("#rag-compute", Select).value = str(self.config.get("compute_mode", "cpu"))
         if self.manager_app.manager.windows:
             choices = [("This computer - Windows OpenCode", "windows")]
         else:
@@ -2341,19 +2342,20 @@ class RagScreen(Screen[None]):
             self.query_one("#rag-log", RichLog).write(text)
 
     def _refresh_state(self) -> None:
-        source = str(self.config.get("source_dir", "")).strip()
+        sources = self.rag.configured_sources(self.config)
         paths = self.rag.refresh_paths(self.config)
-        ready = self.rag.venv_python() is not None
+        ready = self.rag.setup_status()["image"]
         indexed = (paths["index"] / "manifest.json").is_file()
+        rebuild = bool(self.config.get("rebuild_required"))
         self.query_one("#rag-status", Static).update(
-            f"Environment: {'ready' if ready else 'needs setup'}   ·   Index: {'ready' if indexed else 'not built'}\n"
-            f"Source: {source or 'not selected'}"
+            f"Docker RAG image ({str(self.config.get('compute_mode', 'cpu')).upper()}): {'ready' if ready else 'needs setup'}   ·   Index: {'rebuild required' if rebuild else ('ready' if indexed else 'not built')}\n"
+            f"Sources ({len(sources)}): {'; '.join(sources) if sources else 'not selected'}"
         )
         for action in ("scan", "preview", "ingest", "rebuild", "search", "stats", "backup", "restore", "delete"):
             button = self.query_one(f"#rag-{action}", Button)
-            button.disabled = not bool(source) or self.busy
-        for action in ("connect", "disconnect"):
-            self.query_one(f"#rag-{action}", Button).disabled = not indexed or self.busy
+            button.disabled = not bool(sources) or self.busy
+        self.query_one("#rag-connect", Button).disabled = not indexed or rebuild or self.busy
+        self.query_one("#rag-disconnect", Button).disabled = self.busy
         self.query_one("#rag-setup", Button).disabled = self.busy
         self.query_one("#rag-deps", Button).disabled = self.busy
         self.query_one("#rag-set-source", Button).disabled = self.busy
@@ -2389,17 +2391,27 @@ class RagScreen(Screen[None]):
 
     def _task_finished(self, label: str, message: str) -> None:
         self.busy = False
+        self.config = self.rag.load_config()
         self.query_one("#rag-tabs", TabbedContent).display = True
         self._append_log(f"{label}: {message}")
         self._refresh_state()
         self._refresh_backups()
 
-    def _paths(self) -> tuple[str, dict[str, Path]] | None:
-        source = str(self.config.get("source_dir", "")).strip()
-        if not source:
-            self.notify("Choose a source folder first.", title="Source required", severity="warning")
+    def _paths(self) -> tuple[list[str], dict[str, Path]] | None:
+        sources = self.rag.configured_sources(self.config)
+        if not sources:
+            self.notify("Choose at least one source folder first.", title="Source required", severity="warning")
             return None
-        return source, self.rag.refresh_paths(self.config)
+        return sources, self.rag.refresh_paths(self.config)
+
+    def _save_sources(self, sources: list[str]) -> None:
+        self.config["source_dirs"] = sources
+        self.config["source_dir"] = sources[0] if sources else ""
+        self.rag.save_config(self.config)
+        if self.config.get("rebuild_required"):
+            self.notify("Folder list saved. Rebuild the index before search or OpenCode use.", title="Rebuild required", severity="warning")
+        self._refresh_state()
+        self._refresh_backups()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         button = event.button.id
@@ -2411,29 +2423,32 @@ class RagScreen(Screen[None]):
             self._refresh_state(); self._refresh_backups()
         elif button == "rag-set-source":
             raw = self.query_one("#rag-source", Input).value.strip()
-            path = Path(raw).expanduser() if raw else None
-            if not path or not path.is_dir():
-                self.notify("Enter an existing folder path.", title="Folder not found", severity="warning")
+            new_sources = [str(Path(item.strip().strip('"')).expanduser().resolve()) for item in raw.split(";") if item.strip()]
+            if any(not Path(path).is_dir() for path in new_sources):
+                self.notify("Every folder path must exist and be accessible.", title="Folder not found", severity="warning")
                 return
-            self.config["source_dir"] = str(path.resolve())
-            self.rag.save_config(self.config)
-            self._refresh_state(); self._refresh_backups()
+            previous = self.rag.configured_sources(self.config)
+            old_index = self.rag.refresh_paths(self.config)["index"] / "manifest.json"
+            if self.rag.source_signature(previous) != self.rag.source_signature(new_sources) and (self.config.get("indexed_sources") or old_index.is_file()):
+                self.app.push_screen(ConfirmActionScreen("Changing source folders requires a full index rebuild. The current index stays available until rebuilt. Save this folder list?", confirm_label="Save folders"), lambda ok: self._save_sources(new_sources) if ok else None)
+            else:
+                self._save_sources(new_sources)
         elif button == "rag-setup":
-            mode = str(self.query_one("#rag-torch", Select).value)
-            self._start_task("RAG environment setup", lambda: self.rag.setup(torch_mode=mode))
+            mode = str(self.query_one("#rag-compute", Select).value)
+            self._start_task("Dockerized RAG setup", lambda: self.rag.setup(torch_mode=mode))
         elif button == "rag-deps":
             self._start_task("Dependency check", self.rag.check_dependencies)
         elif button in ("rag-scan", "rag-preview", "rag-ingest", "rag-rebuild", "rag-search", "rag-stats"):
             selected = self._paths()
             if not selected:
                 return
-            source, paths = selected
+            sources, paths = selected
             actions = {
-                "rag-scan": lambda: self.rag.pipeline("scan", source=source, paths=paths),
-                "rag-preview": lambda: self.rag.pipeline("preview", "--limit", "5", source=source, paths=paths),
-                "rag-ingest": lambda: self.rag.pipeline("ingest", source=source, paths=paths),
-                "rag-rebuild": lambda: self.app.push_screen(ConfirmActionScreen("Rebuilding replaces the current index. Continue?", confirm_label="Rebuild"), lambda ok: self._start_task("Rebuild index", lambda: self.rag.pipeline("ingest", "--rebuild", source=source, paths=paths)) if ok else None),
-                "rag-stats": lambda: self.rag.pipeline("stats", source=source, paths=paths),
+                "rag-scan": lambda: self.rag.pipeline("scan", source=sources, paths=paths),
+                "rag-preview": lambda: self.rag.pipeline("preview", "--limit", "5", source=sources, paths=paths),
+                "rag-ingest": lambda: self.rag.pipeline("ingest", source=sources, paths=paths),
+                "rag-rebuild": lambda: self.app.push_screen(ConfirmActionScreen("Rebuilding replaces the current index and re-reads all selected folders. Continue?", confirm_label="Rebuild"), lambda ok: self._start_task("Rebuild index", lambda: self.rag.pipeline("ingest", "--rebuild", source=sources, paths=paths)) if ok else None),
+                "rag-stats": lambda: self.rag.pipeline("stats", source=sources, paths=paths),
             }
             if button == "rag-search":
                 query = self.query_one("#rag-query", Input).value.strip()
@@ -2444,7 +2459,7 @@ class RagScreen(Screen[None]):
                 if not top_k.isdigit() or not 1 <= int(top_k) <= 50:
                     self.notify("Top results must be between 1 and 50.", title="Search", severity="warning")
                     return
-                self._start_task("Search index", lambda: self.rag.pipeline("search", "--query", query, "--top-k", top_k, source=source, paths=paths))
+                self._start_task("Search index", lambda: self.rag.pipeline("search", "--query", query, "--top-k", top_k, source=sources, paths=paths))
             elif button == "rag-rebuild":
                 actions[button]()
             else:

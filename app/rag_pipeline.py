@@ -302,11 +302,13 @@ def chunk_text(text: str, size: int, overlap: int) -> list[str]:
     return result
 
 
-def document_chunks(root: Path, paths: list[Path], settings: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, str]]:
+def document_chunks(root: Path, paths: list[Path], settings: dict[str, Any], source_name: str = "") -> tuple[list[dict[str, Any]], dict[str, str]]:
     docs: list[dict[str, Any]] = []
     hashes: dict[str, str] = {}
     for path in paths:
         rel = path.relative_to(root).as_posix()
+        if source_name:
+            rel = f"{source_name}/{rel}" if rel != "." else source_name
         try:
             digest = sha256_file(path)
             hashes[rel] = digest
@@ -391,15 +393,26 @@ def load_manifest(path: Path) -> dict[str, Any]:
     raise RuntimeError(f"Manifest is unreadable: {path}. Back it up before continuing.")
 
 
+def source_roots(args: argparse.Namespace) -> list[tuple[str, Path]]:
+    roots = [Path(source).resolve() for source in args.source]
+    names = list(args.source_name or [])
+    return [(names[i] if i < len(names) else root.name or f"source-{i + 1}", root)
+            for i, root in enumerate(roots)]
+
+
+def discover_sources(args: argparse.Namespace, settings: dict[str, Any]) -> list[tuple[str, Path, list[Path]]]:
+    return [(name, root, discover(root, settings)) for name, root in source_roots(args)]
+
+
 def do_scan(args: argparse.Namespace) -> None:
-    root = Path(args.source).resolve()
     settings = load_settings(Path(args.settings))
-    paths = discover(root, settings)
+    sources = discover_sources(args, settings)
+    paths = [path for _, _, files in sources for path in files]
     counts = Counter(p.suffix.lower() or "[no extension]" for p in paths)
     total_bytes = sum(p.stat().st_size for p in paths)
     print("\nSOURCE SCAN")
     print(f"+{'-' * 22}+{'-' * 60}+")
-    for label, value in [("Source", root), ("Supported files", f"{len(paths):,}"), ("Total size", f"{total_bytes/1024/1024:,.2f} MiB")]:
+    for label, value in [("Sources", ", ".join(name for name, _, _ in sources)), ("Supported files", f"{len(paths):,}"), ("Total size", f"{total_bytes/1024/1024:,.2f} MiB")]:
         print(f"| {label:<20} | {str(value)[:58]:<58} |")
     print(f"+{'-' * 22}+{'-' * 60}+")
     if counts:
@@ -410,20 +423,23 @@ def do_scan(args: argparse.Namespace) -> None:
         for ext, count in sorted(counts.items()):
             print(f"| {ext[:18]:<18} | {count:>10,} |")
         print(f"+{'-' * 20}+{'-' * 12}+")
-    report = {"source": str(root), "files": len(paths), "bytes": total_bytes,
+    report = {"sources": [{"name": name} for name, _, _ in sources], "files": len(paths), "bytes": total_bytes,
               "extensions": dict(counts), "scanned_at": datetime.now(timezone.utc).isoformat()}
     save_json_atomic(Path(args.reports) / "source_scan.json", report)
 
 
 def do_preview(args: argparse.Namespace) -> None:
-    root = Path(args.source).resolve()
     settings = load_settings(Path(args.settings))
-    paths = discover(root, settings)
-    if not paths:
+    sources = discover_sources(args, settings)
+    selected = [(name if len(sources) > 1 else "", root, path) for name, root, files in sources for path in files]
+    if not selected:
         print("No supported files found.")
         return
-    selected = paths[:max(1, args.limit)]
-    docs, _ = document_chunks(root, selected, settings)
+    selected = selected[:max(1, args.limit)]
+    docs = []
+    for name, root, path in selected:
+        source_docs, _ = document_chunks(root, [path], settings, name)
+        docs.extend(source_docs)
     print(f"Previewing {len(selected)} file(s), {len(docs)} chunk(s):")
     for item in docs[:max(1, args.limit)]:
         print("\n" + "=" * 78)
@@ -435,15 +451,20 @@ def do_preview(args: argparse.Namespace) -> None:
 
 
 def do_ingest(args: argparse.Namespace) -> None:
-    root = Path(args.source).resolve()
     index_dir = Path(args.index)
     settings_path = Path(args.settings)
     manifest_path = index_dir / "manifest.json"
     bm25_path = index_dir / "bm25.json"
     index_dir.mkdir(parents=True, exist_ok=True)
     settings = load_settings(settings_path)
-    paths = discover(root, settings)
-    docs, current_hashes = document_chunks(root, paths, settings)
+    sources = discover_sources(args, settings)
+    paths = [path for _, _, files in sources for path in files]
+    docs: list[dict[str, Any]] = []
+    current_hashes: dict[str, str] = {}
+    for name, root, source_paths in sources:
+        source_docs, source_hashes = document_chunks(root, source_paths, settings, name if len(sources) > 1 else "")
+        docs.extend(source_docs)
+        current_hashes.update(source_hashes)
     manifest = load_manifest(manifest_path)
     previous_files = manifest.get("files", {})
     previous_chunks = manifest.get("chunks", [])
@@ -458,6 +479,7 @@ def do_ingest(args: argparse.Namespace) -> None:
     new_ids = {d["id"] for d in changed_docs}
     stale_ids = [uid for uid in old_changed_ids if uid not in new_ids]
 
+    print(f"Sources: {', '.join(name for name, _, _ in sources)}")
     print(f"Discovered files: {len(paths)}")
     print(f"Changed/new files: {len(changed)} | Deleted files: {len(deleted)}")
     print(f"Chunks to add/update: {len(changed_docs)} | Old chunks to remove: {len(stale_ids)}")
@@ -527,7 +549,7 @@ def do_ingest(args: argparse.Namespace) -> None:
         final_files = {**{k: v for k, v in previous_files.items() if k not in deleted and k not in changed},
                        **{k: v for k, v in current_hashes.items() if k in changed}}
     new_manifest = {
-        "source": str(root),
+        "sources": [{"name": name} for name, _, _ in sources],
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "files": final_files,
         "chunks": final_docs,
@@ -535,7 +557,7 @@ def do_ingest(args: argparse.Namespace) -> None:
     save_json_atomic(manifest_path, new_manifest)
     rebuild_bm25(new_manifest, bm25_path)
     report = {
-        "source": str(root), "files_indexed": len(final_files),
+        "sources": [{"name": name} for name, _, _ in sources], "files_indexed": len(final_files),
         "chunks_indexed": len(final_docs), "changed_files": len(changed),
         "deleted_files": len(deleted), "updated_at": new_manifest["updated_at"],
         "embedding_model": settings["embedding_model"], "device": settings.get("device", "auto"),
@@ -618,7 +640,7 @@ def do_stats(args: argparse.Namespace) -> None:
         vector_count = 0
     types = Counter(d["metadata"].get("file_type", "unknown") for d in chunks)
     rows = [
-        ("Source", manifest.get("source", "not ingested")),
+        ("Sources", ", ".join(item.get("name", "") for item in manifest.get("sources", [])) or manifest.get("source", "not ingested")),
         ("Files", f"{len(files):,}"),
         ("Chunks", f"{len(chunks):,}"),
         ("Vector records", f"{vector_count:,}"),
@@ -672,7 +694,8 @@ def do_mcp(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["scan", "preview", "ingest", "search", "stats", "mcp"])
-    parser.add_argument("--source", required=True)
+    parser.add_argument("--source", action="append", required=True)
+    parser.add_argument("--source-name", action="append", default=[])
     parser.add_argument("--index", required=True)
     parser.add_argument("--reports", required=True)
     parser.add_argument("--settings", required=True)
@@ -682,8 +705,10 @@ def main() -> None:
     parser.add_argument("--max-chars", type=int, default=2400)
     parser.add_argument("--limit", type=int, default=5)
     args = parser.parse_args()
-    if args.command in {"scan", "preview", "ingest"} and not Path(args.source).is_dir():
-        raise SystemExit(f"Source directory does not exist: {args.source}")
+    if args.command in {"scan", "preview", "ingest"}:
+        missing = [source for source in args.source if not Path(source).is_dir()]
+        if missing:
+            raise SystemExit("Source directory does not exist: " + ", ".join(missing))
     if args.command == "scan":
         do_scan(args)
     elif args.command == "preview":

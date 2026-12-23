@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Local RAG setup and management for the llama.cpp Docker manager.
 
-Provides a RAG section: a source folder is scanned, parsed, chunked and
-embedded into a local ChromaDB + BM25 index (via rag_pipeline.py) in a
-dedicated .rag-venv, and the index is exposed to OpenCode as an MCP server
-named 'localrag' (the same registration style as the web-search integration).
+Provides a RAG section: selected source folders are scanned, parsed, chunked
+and embedded into a local ChromaDB + BM25 index in a dedicated Docker image.
+That same container exposes the index to OpenCode as an MCP server named
+'localrag'.
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ import base64
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -21,31 +20,15 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parent.parent
-RAG_VENV = ROOT / ".rag-venv"
 PIPELINE = Path(__file__).resolve().parent / "rag_pipeline.py"
+RAG_DOCKERFILE = ROOT / "docker" / "rag.Dockerfile"
+RAG_IMAGES = {
+    "cpu": "local/llama-cpp-rag:cpu",
+    "cuda": "local/llama-cpp-rag:cuda",
+}
 CONFIG_DIR = ROOT / ".rag"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 WORKSPACE_ROOT_DEFAULT = ROOT / "rag-workspace"
-RAG_PYTHON_OWNERSHIP = ROOT / ".rag-python-installed.json"
-
-RAG_REQUIREMENTS = [
-    "sentence-transformers",
-    "chromadb",
-    "rank-bm25",
-    "markdown-it-py",
-    "pypdf",
-    "tiktoken",
-    "tqdm",
-    "PyYAML",
-    "Pillow",
-    "mcp<2",
-]
-
-# numpy has to be pinned to a wheel-based release on Windows (>=2.0 has cp313+
-# wheels). Without the pin, pip can resolve it to numpy 1.26.x on newer Pythons
-# and try to build it from source, which fails without a C compiler.
-NUMPY_PIN = "numpy>=2.0"
-
 DEFAULT_SETTINGS = {
     "embedding_model": "BAAI/bge-small-en-v1.5",
     "collection_name": "rag_knowledge",
@@ -86,29 +69,14 @@ def _wsl_path(win_path: str) -> str:
     return p
 
 
-def _windows_python_path(path: str) -> str:
-    """Return a path Windows Python can open when launched through WSL interop."""
-    p = str(path).replace("\\", "/")
-    match = re.match(r"^//wsl(?:\$|\.localhost)/[^/]+/mnt/([a-z])/(.*)$", p, re.IGNORECASE)
-    if match:
-        return f"{match.group(1).upper()}:/{match.group(2)}"
-    if re.match(r"^/mnt/[a-z]/", p, re.IGNORECASE):
-        return p[5].upper() + ":/" + p[7:]
-    return p
-
-
 class RagManager:
     def __init__(self, parent: Any) -> None:
         self.parent = parent  # the Manager instance (say/ask/run/docker)
         self.windows = os.name == "nt"
 
     # ---- paths / config ----------------------------------------------------
-    def venv_python(self) -> Path | None:
-        python = RAG_VENV / ("Scripts/python.exe" if self.windows else "bin/python")
-        return python if python.is_file() else None
-
     def load_config(self) -> dict[str, Any]:
-        config = {"source_dir": "", "workspace_root": str(WORKSPACE_ROOT_DEFAULT)}
+        config = {"source_dir": "", "source_dirs": [], "workspace_root": str(WORKSPACE_ROOT_DEFAULT), "compute_mode": "cpu"}
         if CONFIG_FILE.exists():
             try:
                 loaded = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
@@ -119,16 +87,22 @@ class RagManager:
         return config
 
     def save_config(self, config: dict[str, Any]) -> None:
+        prior = self.load_config()
+        previous_sources = self.source_signature(self.configured_sources(prior))
+        current_sources = self.source_signature(self.configured_sources(config))
+        prior_index = self.refresh_paths(prior)["index"] / "manifest.json"
+        if previous_sources != current_sources and (prior.get("indexed_sources") or prior_index.is_file()):
+            config["rebuild_required"] = True
+        if not config.get("project_name"):
+            anchor = (self.configured_sources(prior) or self.configured_sources(config) or [""])[0]
+            config["project_name"] = self.project_name_for_source(anchor)
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         CONFIG_FILE.write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding="utf-8")
 
     def refresh_paths(self, config: dict[str, Any]) -> dict[str, Path]:
-        source = str(config.get("source_dir", "")).strip()
+        sources = self.configured_sources(config)
         workspace = Path(str(config.get("workspace_root", WORKSPACE_ROOT_DEFAULT))).expanduser()
-        name = "default"
-        if source:
-            name = Path(source).name or "default"
-            name = "".join(c if c.isalnum() or c in "._-" else "_" for c in name) or "default"
+        name = self.project_name_for_source(str(config.get("project_name") or (sources[0] if sources else "")))
         project = workspace / "projects" / name
         return {
             "workspace": workspace,
@@ -138,6 +112,27 @@ class RagManager:
             "config": project / "config",
         }
 
+    @staticmethod
+    def configured_sources(config: dict[str, Any]) -> list[str]:
+        raw = config.get("source_dirs") or ([config.get("source_dir")] if config.get("source_dir") else [])
+        return list(dict.fromkeys(str(path).strip() for path in raw if str(path).strip()))
+
+    @staticmethod
+    def project_name_for_source(source: str) -> str:
+        name = Path(source).name if source else "default"
+        return "".join(char if char.isalnum() or char in "._-" else "_" for char in name) or "default"
+
+    @staticmethod
+    def source_signature(sources: list[str]) -> list[str]:
+        return [os.path.normcase(os.path.normpath(str(Path(path).expanduser().resolve()))) for path in sources]
+
+    @staticmethod
+    def image_for_mode(mode: str) -> str:
+        return RAG_IMAGES.get(mode, RAG_IMAGES["cpu"])
+
+    def selected_image(self) -> str:
+        return self.image_for_mode(str(self.load_config().get("compute_mode", "cpu")))
+
     def ensure_settings(self, paths: dict[str, Path]) -> Path:
         settings_path = paths["config"] / "ingestion.json"
         if not settings_path.exists():
@@ -146,154 +141,43 @@ class RagManager:
         return settings_path
 
     def setup_status(self) -> dict[str, bool]:
+        try:
+            result = subprocess.run(["docker", "image", "inspect", self.selected_image()], capture_output=True, text=True, check=False)
+        except OSError:
+            result = subprocess.CompletedProcess(["docker"], 127)
         return {
-            "venv": self.venv_python() is not None,
+            "image": result.returncode == 0,
             "pipeline": PIPELINE.is_file(),
         }
 
-    # ---- venv / dependency setup -------------------------------------------
-    def _compatible_python(self) -> Path | None:
-        """Return a Python (<=3.12) that can install chroma-hnswlib from wheels.
-
-        chroma-hnswlib ships wheels only up to cp312, so chromadb cannot install
-        on Python 3.13+ on Windows without a C compiler. Prefer an existing
-        Python 3.12/3.11; otherwise offer to install Python 3.12 via winget.
-        """
-        candidates: list[Path] = []
-        # py launcher
-        py = shutil.which("py")
-        if py:
-            result = self.parent.run([py, "-0p"], capture=True, quiet=True)
-            for line in result.stdout.splitlines():
-                m = re.match(r".*?-V:(\d+)\.(\d+).*?\s+(\S+.*?\.exe)\s*$", line.strip())
-                if m:
-                    major, minor, exe = int(m.group(1)), int(m.group(2)), m.group(3).strip()
-                    if major == 3 and minor <= 12 and Path(exe).is_file():
-                        candidates.append(Path(exe))
-        # common install locations
-        for pattern in (
-            Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\Python\Python312\python.exe")),
-            Path(r"C:\Python312\python.exe"),
-            Path(r"C:\Python311\python.exe"),
-            Path(r"C:\Python310\python.exe"),
-            Path(r"C:\Program Files\Python312\python.exe"),
-        ):
-            if pattern.is_file() and pattern not in candidates:
-                candidates.append(pattern)
-        if candidates:
-            return candidates[0]
-        # Offer to install Python 3.12 with winget.
-        if self.windows and shutil.which("winget"):
-            installed = self.parent.run(["winget", "list", "--id", "Python.Python.3.12", "--exact"], capture=True, quiet=True)
-            if installed.returncode == 0 and "python.python.3.12" in installed.stdout.lower():
-                self.parent.say("Winget already reports Python 3.12 installed, but its executable was not found in the usual locations. Locate or repair that install before retrying; the manager will not install a second copy.", "yellow")
-                return None
-            if self.parent.ask("RAG needs Python 3.12 (chromadb has no wheels for your newer Python). Install it with winget now? [Y/n] ", "Y").lower() in ("n", "no"):
-                return None
-            self.parent.say("Installing Python 3.12 via winget (this may take a minute)...", "gray")
-            result = self.parent.run(
-                ["winget", "install", "--id", "Python.Python.3.12", "--exact", "--scope", "user", "--accept-package-agreements", "--accept-source-agreements", "--silent"],
-                capture=False,
-            )
-            if result.returncode == 0:
-                py312 = Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\Python\Python312\python.exe"))
-                if py312.is_file():
-                    try:
-                        RAG_PYTHON_OWNERSHIP.write_text(json.dumps({"package": "Python.Python.3.12", "path": str(py312)}, indent=2) + "\n", encoding="utf-8")
-                    except OSError as exc:
-                        self.parent.say(f"Python 3.12 was installed, but its ownership record could not be saved ({exc}). RAG setup stopped so cleanup can remain safe.", "red")
-                        rollback = self.parent.run(["winget", "uninstall", "--id", "Python.Python.3.12", "--exact", "--scope", "user", "--silent", "--accept-source-agreements"], capture=False)
-                        if rollback.returncode:
-                            self.parent.say("Automatic rollback failed. Remove Python 3.12 from Windows Settings > Apps > Installed apps if it was installed only for RAG.", "yellow")
-                        return None
-                    return py312
-            self.parent.say("Could not install Python 3.12. Install it from python.org, then retry.", "red")
-        return None
-
+    # ---- Docker image / dependency setup -----------------------------------
     def setup(self, *, torch_mode: str = "cpu") -> bool:
-        self.parent.say("Setting up the local RAG environment...", "cyan")
-        python = self.venv_python()
-        if python is None:
-            base = self._compatible_python()
-            if base is None:
-                return False
-            self.parent.say("Creating the RAG virtual environment (.rag-venv) with Python 3.12...", "gray")
-            try:
-                result = self.parent.run([str(base), "-m", "venv", str(RAG_VENV)], capture=False)
-                if result.returncode != 0:
-                    self.parent.say("Could not create .rag-venv with Python 3.12.", "red")
-                    return False
-            except OSError as exc:
-                self.parent.say(f"Could not create .rag-venv: {exc}", "red")
-                return False
-            python = self.venv_python()
-            if python is None:
-                self.parent.say("RAG venv creation failed.", "red")
-                return False
-        else:
-            # The existing venv may have been created with a too-new Python
-            # (e.g. 3.15), which chromadb cannot install on. Recreate it with a
-            # compatible interpreter so a broken .rag-venv repairs itself.
-            check = self.parent.run(
-                [str(python), "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
-                capture=True, quiet=True,
-            )
-            version = check.stdout.strip()
-            try:
-                major, minor = (int(x) for x in version.split(".")[:2])
-            except (ValueError, AttributeError):
-                major, minor = 0, 0
-            if not (major == 3 and minor <= 12):
-                base = self._compatible_python()
-                if base is None:
-                    return False
-                self.parent.say(f".rag-venv uses Python {version}, which chromadb cannot install on. Recreating with Python 3.12...", "yellow")
-                shutil.rmtree(RAG_VENV, ignore_errors=True)
-                try:
-                    result = self.parent.run([str(base), "-m", "venv", str(RAG_VENV)], capture=False)
-                    if result.returncode != 0:
-                        self.parent.say("Could not recreate .rag-venv with Python 3.12.", "red")
-                        return False
-                except OSError as exc:
-                    self.parent.say(f"Could not recreate .rag-venv: {exc}", "red")
-                    return False
-                python = self.venv_python()
-                if python is None:
-                    self.parent.say("RAG venv recreation failed.", "red")
-                    return False
-        if torch_mode == "cuda":
-            self.parent.say("Installing PyTorch (CUDA 12.8)...", "gray")
-            self._pip(python, ["torch", "torchvision", "torchaudio", "--index-url", "https://download.pytorch.org/whl/cu128"])
-        elif torch_mode == "cpu":
-            self.parent.say("Installing PyTorch (CPU)...", "gray")
-            self._pip(python, ["torch", "torchvision", "torchaudio", "--index-url", "https://download.pytorch.org/whl/cpu"])
-        else:
-            self.parent.say("Installing PyTorch (default PyPI wheel)...", "gray")
-            self._pip(python, ["torch", "torchvision", "torchaudio"])
-        self.parent.say("Installing numpy (wheel build, avoids source compile)...", "gray")
-        if not self._pip(python, [NUMPY_PIN]):
-            self.parent.say("numpy installation failed. Check the output above.", "red")
+        if torch_mode not in RAG_IMAGES:
+            self.parent.say("Choose CPU or CUDA for RAG embeddings.", "yellow")
             return False
-        self.parent.say("Installing RAG packages...", "gray")
-        if not self._pip(python, RAG_REQUIREMENTS):
-            self.parent.say("RAG package installation failed. Check the output above.", "red")
-            return False
-        self.parent.say("RAG environment ready.", "green")
-        return True
-
-    def _pip(self, python: Path, args: list[str]) -> bool:
-        cmd = [str(python), "-m", "pip", "install", "--disable-pip-version-check", *args]
-        result = self.parent.run(cmd, capture=False)
-        return result.returncode == 0
+        image = self.image_for_mode(torch_mode)
+        torch_index = "https://download.pytorch.org/whl/cu128" if torch_mode == "cuda" else "https://download.pytorch.org/whl/cpu"
+        self.parent.say(f"Building the Dockerized RAG image ({torch_mode.upper()}). The first build downloads Python dependencies and the embedding runtime.", "cyan")
+        result = self.parent.run(["docker", "build", "--build-arg", f"RAG_TORCH_INDEX={torch_index}", "-t", image, "-f", str(RAG_DOCKERFILE), str(ROOT)], capture=False)
+        if result.returncode == 0:
+            config = self.load_config()
+            previous_mode = str(config.get("compute_mode", "cpu"))
+            config["compute_mode"] = torch_mode
+            self.save_config(config)
+            self.parent.say("Dockerized RAG environment ready.", "green")
+            if previous_mode != torch_mode:
+                self.parent.say("Compute mode changed. Reconnect each OpenCode profile so its MCP command uses the selected container image; the index does not need rebuilding.", "yellow")
+            return True
+        self.parent.say("RAG image build failed. Check Docker Desktop/Engine and the output above.", "red")
+        return False
 
     def check_dependencies(self) -> bool:
-        python = self.venv_python()
-        if python is None:
-            self.parent.say("RAG environment not set up yet.", "yellow")
+        if not self.setup_status()["image"]:
+            self.parent.say("RAG Docker image is not built yet. Run RAG setup first.", "yellow")
             return False
         required = ["torch", "sentence-transformers", "chromadb", "rank-bm25", "pypdf", "pyyaml", "mcp"]
         result = self.parent.run(
-            [str(python), "-c", "import importlib.metadata as m\nfor n in " + repr(required) + ":\n try:\n  print(n, m.version(n))\n except Exception:\n  print(n, 'MISSING')"],
+            ["docker", "run", "--rm", *( ["--gpus", "all"] if self.load_config().get("compute_mode") == "cuda" else []), self.selected_image(), "python", "-c", "import importlib.metadata as m\nfor n in " + repr(required) + ":\n try:\n  print(n, m.version(n))\n except Exception:\n  print(n, 'MISSING')"],
             capture=True,
         )
         if result.stdout:
@@ -301,67 +185,106 @@ class RagManager:
         return "MISSING" not in result.stdout
 
     # ---- pipeline runner ----------------------------------------------------
-    def pipeline(self, command: str, *args: str, source: str, paths: dict[str, Path]) -> int:
-        python = self.venv_python()
-        if python is None:
-            self.parent.say("RAG environment not set up yet. Run the RAG setup step first.", "yellow")
+    def pipeline(self, command: str, *args: str, source: str | list[str], paths: dict[str, Path]) -> int:
+        if not self.setup_status()["image"]:
+            self.parent.say("RAG Docker image is not built yet. Run RAG setup first.", "yellow")
+            return 1
+        sources = [source] if isinstance(source, str) else list(source)
+        missing = [folder for folder in sources if not Path(folder).expanduser().is_dir()]
+        if missing:
+            self.parent.say("These source folders are unavailable: " + "; ".join(missing), "yellow")
+            return 1
+        config = self.load_config()
+        if config.get("rebuild_required") and command not in {"scan", "preview", "stats"} and not (command == "ingest" and "--rebuild" in args):
+            self.parent.say("The source folder list changed. Rebuild the index to apply the new list before searching or connecting OpenCode.", "yellow")
             return 1
         settings_path = self.ensure_settings(paths)
-        cmd = [str(python), str(PIPELINE), command, "--source", source,
-               "--index", str(paths["index"]), "--reports", str(paths["reports"]),
-               "--settings", str(settings_path), *args]
+        paths["project"].mkdir(parents=True, exist_ok=True)
+        sources = [str(Path(item).expanduser().resolve()) for item in sources]
+        project_path = str(paths["project"].resolve()).replace("\\", "/")
+        cmd = ["docker", "run", "--rm", "--init", "--label", "com.llama-cpp-docker.component=rag", "-v", f"{project_path}:/rag-data",
+               "-e", "HF_HOME=/rag-data/model-cache"]
+        if not self.windows and hasattr(os, "getuid"):
+            cmd[2:2] = ["--user", f"{os.getuid()}:{os.getgid()}"]
+        for i, folder in enumerate(sources):
+            docker_folder = folder.replace("\\", "/")
+            cmd.extend(["-v", f"{docker_folder}:/sources/{i}:ro"])
+        if config.get("compute_mode") == "cuda":
+            cmd.extend(["--gpus", "all"])
+        cmd.extend([self.image_for_mode(str(config.get("compute_mode", "cpu"))), "python", "/opt/rag/rag_pipeline.py", command])
+        for i, folder in enumerate(sources):
+            cmd.extend(["--source", f"/sources/{i}", "--source-name", f"{i + 1:02d}-{Path(folder).name or 'source'}"])
+        cmd.extend(["--index", "/rag-data/index", "--reports", "/rag-data/reports",
+                    "--settings", "/rag-data/config/ingestion.json", *args])
         result = self.parent.run(cmd, capture=False)
+        if result.returncode == 0 and command == "ingest":
+            if "--rebuild" in args:
+                config["rebuild_required"] = False
+            config["indexed_sources"] = self.source_signature(sources)
+            self.save_config(config)
         return result.returncode
 
     # ---- OpenCode MCP connection -------------------------------------------
     def connect_opencode(self, *, target: str = "wsl", distro: str | None = None, user: str | None = None) -> bool:
         config = self.load_config()
-        source = str(config.get("source_dir", "")).strip()
-        if not source:
+        sources = self.configured_sources(config)
+        if not sources:
             self.parent.say("No source folder selected. Choose one first.", "yellow")
+            return False
+        missing = [folder for folder in sources if not Path(folder).expanduser().is_dir()]
+        if missing:
+            self.parent.say("These source folders are unavailable: " + "; ".join(missing), "yellow")
+            return False
+        if config.get("rebuild_required"):
+            self.parent.say("The source folder list changed. Rebuild the index before connecting OpenCode.", "yellow")
             return False
         paths = self.refresh_paths(config)
         if not (paths["index"] / "manifest.json").is_file():
-            self.parent.say("This source has not been ingested yet. Run the ingest step first, then connect OpenCode.", "yellow")
+            self.parent.say("These folders have not been ingested yet. Build the index first, then connect OpenCode.", "yellow")
             return False
-        python = self.venv_python()
-        if python is None:
-            self.parent.say("RAG environment not set up yet.", "yellow")
+        if not self.setup_status()["image"]:
+            self.parent.say("RAG Docker image is not built yet. Run setup first.", "yellow")
             return False
         settings_path = self.ensure_settings(paths)
         if target in ("windows", "linux"):
-            return self._register_windows(source, paths, python, settings_path)
-        return self._register_wsl(source, paths, python, settings_path, distro=distro, user=user)
+            return self._register_windows(sources, paths, settings_path)
+        return self._register_wsl(sources, paths, settings_path, distro=distro, user=user)
 
-    def _server_command(self, source: str, paths: dict[str, Path], python: Path, settings_path: Path, *, wsl: bool) -> list[str]:
+    def _server_command(self, sources: list[str], paths: dict[str, Path], *, wsl: bool) -> list[str]:
+        project = str(paths["project"].resolve())
+        source_paths = [str(Path(source).expanduser().resolve()) for source in sources]
         if wsl:
-            return [
-                _wsl_path(str(python)),
-                _windows_python_path(str(PIPELINE)), "mcp",
-                "--source", _windows_python_path(source),
-                "--index", _windows_python_path(str(paths["index"])),
-                "--reports", _windows_python_path(str(paths["reports"])),
-                "--settings", _windows_python_path(str(settings_path)),
-            ]
-        return [
-            str(python), str(PIPELINE), "mcp",
-            "--source", source,
-            "--index", str(paths["index"]),
-            "--reports", str(paths["reports"]),
-            "--settings", str(settings_path),
-        ]
+            project = _wsl_path(project)
+            source_paths = [_wsl_path(source) for source in source_paths]
+        project = project.replace("\\", "/")
+        source_paths = [source.replace("\\", "/") for source in source_paths]
+        command = ["docker", "run", "--rm", "-i", "--init", "--label", "com.llama-cpp-docker.component=rag", "-v", f"{project}:/rag-data",
+                   "-e", "HF_HOME=/rag-data/model-cache"]
+        if not self.windows and not wsl and hasattr(os, "getuid"):
+            command[2:2] = ["--user", f"{os.getuid()}:{os.getgid()}"]
+        for i, source in enumerate(source_paths):
+            command.extend(["-v", f"{source}:/sources/{i}:ro"])
+        config = self.load_config()
+        if config.get("compute_mode") == "cuda":
+            command.extend(["--gpus", "all"])
+        command.extend([self.image_for_mode(str(config.get("compute_mode", "cpu"))), "python", "/opt/rag/rag_pipeline.py", "mcp"])
+        for i, source in enumerate(source_paths):
+            command.extend(["--source", f"/sources/{i}", "--source-name", f"{i + 1:02d}-{Path(sources[i]).name or 'source'}"])
+        command.extend(["--index", "/rag-data/index", "--reports", "/rag-data/reports",
+                        "--settings", "/rag-data/config/ingestion.json"])
+        return command
 
-    def _register_windows(self, source: str, paths: dict[str, Path], python: Path, settings_path: Path) -> bool:
+    def _register_windows(self, sources: list[str], paths: dict[str, Path], settings_path: Path) -> bool:
         config_base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser()
         config_dir = config_base / "opencode"
         entry = {
             "type": "local",
-            "command": self._server_command(source, paths, python, settings_path, wsl=False),
+            "command": self._server_command(sources, paths, wsl=False),
             "environment": {},
         }
         helper = Path(__file__).resolve().parent.parent / "docker" / "set-opencode-mcp-protocol.py"
         result = subprocess.run(
-            [sys.executable, str(helper), "--add-entry", str(config_dir), "localrag", "-"],
+            [sys.executable, str(helper), "--replace-managed-entry", str(config_dir), "localrag", "local/llama-cpp-rag|rag_pipeline.py", "-"],
             input=json.dumps(entry, ensure_ascii=False), text=True, capture_output=True, check=False,
         )
         if result.stdout.strip():
@@ -376,7 +299,7 @@ class RagManager:
         self.parent.say("Restart OpenCode, then run /mcps to confirm it is connected.", "cyan")
         return True
 
-    def _register_wsl(self, source: str, paths: dict[str, Path], python: Path, settings_path: Path, *, distro: str | None = None, user: str | None = None) -> bool:
+    def _register_wsl(self, sources: list[str], paths: dict[str, Path], settings_path: Path, *, distro: str | None = None, user: str | None = None) -> bool:
         # Select a detected distro/user profile so the config is written for
         # the same Linux account that actually runs OpenCode.
         if not distro:
@@ -385,7 +308,7 @@ class RagManager:
                 distro, user = selected
         if not distro:
             return False
-        server = self._server_command(source, paths, python, settings_path, wsl=True)
+        server = self._server_command(sources, paths, wsl=True)
         entry = json.dumps({"type": "local", "command": server, "environment": {}}, ensure_ascii=False)
         payload_b64 = base64.b64encode(entry.encode("utf-8")).decode("ascii")
         helper = Path(__file__).resolve().parent.parent / "docker" / "set-opencode-mcp-protocol.py"
@@ -396,7 +319,7 @@ class RagManager:
             "command -v python3 >/dev/null 2>&1 || { echo 'Python 3 is required to safely update the WSL OpenCode config.' >&2; exit 1; }\n"
             "helper=\"$(mktemp)\"; trap 'rm -f \"$helper\"' EXIT\n"
             "printf %s " + helper_b64 + " | base64 -d > \"$helper\"\n"
-            "printf %s " + payload_b64 + " | base64 -d | python3 \"$helper\" --add-entry \"$config\" localrag -\n"
+            "printf %s " + payload_b64 + " | base64 -d | python3 \"$helper\" --replace-managed-entry \"$config\" localrag 'local/llama-cpp-rag|rag_pipeline.py' -\n"
         )
         result = self._run_wsl(script, distro, user)
         if result.returncode != 0:
@@ -451,9 +374,14 @@ class RagManager:
             config_base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser()
             helper = Path(__file__).resolve().parent.parent / "docker" / "set-opencode-mcp-protocol.py"
             result = subprocess.run(
-                [sys.executable, str(helper), "--remove", str(config_base / "opencode"), "localrag", "rag_pipeline.py"],
+                [sys.executable, str(helper), "--remove", str(config_base / "opencode"), "localrag", "local/llama-cpp-rag"],
                 text=True, capture_output=True, check=False,
             )
+            if result.returncode == 0 and "Removed 'localrag'" not in result.stdout:
+                result = subprocess.run(
+                    [sys.executable, str(helper), "--remove", str(config_base / "opencode"), "localrag", "rag_pipeline.py"],
+                    text=True, capture_output=True, check=False,
+                )
             if result.stdout.strip():
                 self.parent.say(result.stdout.strip(), "gray" if result.returncode == 0 else "yellow")
             if result.stderr.strip():
@@ -478,6 +406,7 @@ class RagManager:
             "if ! command -v python3 >/dev/null 2>&1; then echo 'Python 3 unavailable; WSL OpenCode config was left untouched.' >&2; exit 1; fi\n"
             "helper=\"$(mktemp)\"; trap 'rm -f \"$helper\"' EXIT\n"
             "printf %s " + helper_b64 + " | base64 -d > \"$helper\"\n"
+            "python3 \"$helper\" --remove \"$config\" localrag local/llama-cpp-rag\n"
             "python3 \"$helper\" --remove \"$config\" localrag rag_pipeline.py\n"
         )
         result = self._run_wsl(script, distro, user)

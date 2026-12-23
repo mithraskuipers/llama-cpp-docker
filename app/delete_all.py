@@ -21,6 +21,8 @@ LLAMA_IMAGES = (
     "local/llama-cpp:cuda-prebuilt",
     "ghcr.io/ggml-org/llama.cpp:server",
     "ghcr.io/ggml-org/llama.cpp:server-cuda",
+    "local/llama-cpp-rag:cpu",
+    "local/llama-cpp-rag:cuda",
 )
 SEARXNG_IMAGES = ("docker.io/searxng/searxng:latest", "isokoliuk/mcp-searxng:2.14.0", "isokoliuk/mcp-searxng:2.11.0")
 
@@ -126,7 +128,12 @@ class Cleanup:
         python = shutil.which("python") or shutil.which("python3") or sys.executable
         config_base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser()
         config_dir = config_base / "opencode"
-        result = self.command([python, str(updater), "--remove", str(config_dir), "localrag", "rag_pipeline.py"])
+        result = self.command([python, str(updater), "--remove", str(config_dir), "localrag", "local/llama-cpp-rag"])
+        legacy = self.command([python, str(updater), "--remove", str(config_dir), "localrag", "rag_pipeline.py"])
+        if legacy.stdout:
+            result.stdout += legacy.stdout
+        if legacy.stderr:
+            result.stderr += legacy.stderr
         self.show(result)
         success = result.returncode == 0
         if not success:
@@ -168,12 +175,20 @@ class Cleanup:
                     continue
                 result = self.command([
                     "wsl.exe", "--distribution", str(distro), "--user", str(user), "--exec", "python3", "-",
-                    "--remove", wsl_config, "localrag", "rag_pipeline.py",
+                    "--remove", wsl_config, "localrag", "local/llama-cpp-rag",
                 ], input_text=helper_source)
                 self.show(result)
                 if result.returncode:
                     success = False
                     self.problems.append(f"Could not safely remove the local RAG entry in WSL '{distro}' for user '{user}'.")
+                legacy = self.command([
+                    "wsl.exe", "--distribution", str(distro), "--user", str(user), "--exec", "python3", "-",
+                    "--remove", wsl_config, "localrag", "rag_pipeline.py",
+                ], input_text=helper_source)
+                self.show(legacy)
+                if legacy.returncode:
+                    success = False
+                    self.problems.append(f"Could not safely inspect the legacy local RAG entry in WSL '{distro}' for user '{user}'.")
         if not success:
             self.emit("Entries that do not match this project's RAG pipeline are left untouched.")
         return success
@@ -233,6 +248,20 @@ class Cleanup:
         if not self.docker_ready():
             return
         self.emit("\nRemoving project containers...")
+        rag_containers = self.command([
+            "docker", "container", "ls", "--all", "--quiet",
+            "--filter", "label=com.llama-cpp-docker.component=rag",
+        ])
+        if rag_containers.returncode:
+            self.show(rag_containers)
+            self.problems.append("Could not list app-managed RAG containers.")
+        elif rag_containers.stdout.strip():
+            result = self.command(["docker", "container", "rm", "--force", *rag_containers.stdout.split()])
+            self.show(result)
+            if result.returncode:
+                self.problems.append("Could not remove one or more app-managed RAG containers.")
+        else:
+            self.emit("  No app-managed RAG containers are running")
         for name in ("llama-cpp", "llama-cpp-searxng"):
             inspect = self.command(["docker", "container", "inspect", name])
             if inspect.returncode:
@@ -370,15 +399,16 @@ class Cleanup:
             return
         if not isinstance(config, dict):
             return
-        source = str(config.get("source_dir", "")).strip()
-        name = Path(source).name or "default"
+        sources = config.get("source_dirs") or ([config.get("source_dir")] if config.get("source_dir") else [])
+        source = str(sources[0]).strip() if sources else ""
+        name = str(config.get("project_name") or (Path(source).name if source else "default"))
         name = "".join(char if char.isalnum() or char in "._-" else "_" for char in name) or "default"
         workspace = Path(str(config.get("workspace_root", ROOT / "rag-workspace"))).expanduser()
         project = workspace / "projects" / name
         if project.is_symlink() or not project.is_dir():
             return
         resolved_project = project.resolve()
-        for folder in ("index", "reports", "config"):
+        for folder in ("index", "reports", "config", "model-cache"):
             target = project / folder
             if target.is_symlink() or not target.exists():
                 continue
@@ -465,8 +495,7 @@ class Cleanup:
         ask: Callable[[str], str] = input,
     ) -> int:
         self.emit("LLAMA.CPP DOCKER FULL CLEANUP")
-        self.emit("This removes project containers, images, all models downloaded by the tool, generated indexes and search data, settings, and app-managed OpenCode connections.")
-        self.emit("A RAG-installed Python 3.12 package is removed only when its saved ownership marker confirms the app installed it.")
+        self.emit("This removes project containers and images, all models downloaded by the tool, generated indexes and search data, settings, and app-managed OpenCode connections.")
         self.emit("Project source files and Git history are kept. Manually added model files are kept unless you choose to remove them.")
         self.emit("OpenCode files are removed only when they match this tool's saved ownership data or managed command signatures.")
         self.emit()

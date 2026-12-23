@@ -559,6 +559,58 @@ def add_entry(directory: Path, server_name: str, entry: object, schema: int = 2)
     return path
 
 
+def replace_managed_entry(directory: Path, server_name: str, owner_marker: str, entry: object) -> Path:
+    """Add or refresh a simple app-owned local MCP entry without touching user entries."""
+    if not isinstance(entry, dict):
+        raise ValueError("An OpenCode MCP server entry must be a JSON object")
+    locations_found: list[tuple[Path, str, tuple[str, ...], dict]] = []
+    for path in config_files(directory):
+        raw = path.read_text(encoding="utf-8-sig")
+        parsed = json.loads(strip_jsonc_comments(raw))
+        locations = server_locations(parsed, server_name)
+        if len(locations) > 1:
+            raise ValueError(f"OpenCode MCP server '{server_name}' is defined twice in {path}")
+        if locations:
+            location = locations[0]
+            parent = parsed["mcp"] if len(location) == 2 else parsed["mcp"]["servers"]
+            locations_found.append((path, raw, location, parent[server_name]))
+    if not locations_found:
+        return add_entry(directory, server_name, entry)
+    if len(locations_found) > 1:
+        raise ValueError(f"OpenCode MCP server '{server_name}' is defined in multiple config files")
+
+    path, raw, location, current = locations_found[0]
+    markers = [marker.strip().lower() for marker in owner_marker.split("|") if marker.strip()]
+    current_command = current.get("command") if isinstance(current, dict) else None
+    command_text = " ".join(str(part) for part in current_command).lower() if isinstance(current_command, list) else ""
+    managed_command = any(marker in command_text for marker in markers)
+    if isinstance(current_command, list) and "rag_pipeline.py" in command_text and "mcp" in current_command:
+        managed_command = True
+    if (
+        not isinstance(current, dict)
+        or not managed_command
+        or not set(current).issubset({"type", "command", "environment", "codemode", "protocol"})
+        or current.get("type") != "local"
+        or not isinstance(current_command, list)
+        or current.get("environment", {}) != {}
+    ):
+        raise ValueError(f"OpenCode MCP server '{server_name}' is not a recognized app-managed RAG entry; it was left unchanged")
+
+    spans = object_spans(raw)
+    span = spans.get(location)
+    if span is None:
+        raise ValueError(f"Could not locate managed MCP server '{server_name}' in {path}")
+    open_start, _open_end, close_start, _children, _first_key = span
+    line_start = raw.rfind("\n", 0, open_start) + 1
+    indent_match = re.match(r"[ \t]*", raw[line_start:open_start])
+    indent = indent_match.group(0) if indent_match else ""
+    replacement = json.dumps(entry, ensure_ascii=False, indent=2).replace("\n", "\n" + indent)
+    updated = raw[:open_start] + replacement + raw[close_start + 1:]
+    json.loads(strip_jsonc_comments(updated))
+    write_config(path, updated)
+    return path
+
+
 def insert_server_entry(source: str, server_name: str, entry: dict, schema: int) -> str:
     value = json.loads(strip_jsonc_comments(source))
     if not isinstance(value, dict):
@@ -648,12 +700,12 @@ def main() -> int:
     args = sys.argv[1:]
     if args and args[0] in (
         "--add", "--add-entry", "--check", "--remove", "--replace-managed",
-        "--install-search-instructions", "--remove-search-instructions",
+        "--install-search-instructions", "--remove-search-instructions", "--replace-managed-entry",
         "--search-instructions-status",
     ):
         mode = args.pop(0)[2:]
-    if (mode == "protocol" and len(args) != 2) or (mode == "check" and len(args) != 2) or (mode == "remove" and len(args) not in (2, 3)) or (mode in ("add", "replace-managed") and len(args) not in (5, 6)) or (mode == "add-entry" and len(args) != 3) or (mode in ("install-search-instructions", "search-instructions-status") and len(args) != 1) or (mode == "remove-search-instructions" and len(args) not in (1, 2)):
-        print("Usage: set-opencode-mcp-protocol.py CONFIG_DIRECTORY SERVER_NAME | --check CONFIG_DIRECTORY SERVER_NAME | --remove CONFIG_DIRECTORY SERVER_NAME [OWNER_MARKER] | --add CONFIG_DIRECTORY SERVER_NAME DOCKER_PATH NETWORK IMAGE [OPENCODE_VERSION] | --replace-managed CONFIG_DIRECTORY SERVER_NAME DOCKER_PATH NETWORK IMAGE [OPENCODE_VERSION] | --add-entry CONFIG_DIRECTORY SERVER_NAME JSON|- | --install-search-instructions CONFIG_DIRECTORY | --remove-search-instructions CONFIG_DIRECTORY [REMOVE_EMPTY_FILE] | --search-instructions-status CONFIG_DIRECTORY", file=sys.stderr)
+    if (mode == "protocol" and len(args) != 2) or (mode == "check" and len(args) != 2) or (mode == "remove" and len(args) not in (2, 3)) or (mode in ("add", "replace-managed") and len(args) not in (5, 6)) or (mode == "add-entry" and len(args) != 3) or (mode == "replace-managed-entry" and len(args) != 4) or (mode in ("install-search-instructions", "search-instructions-status") and len(args) != 1) or (mode == "remove-search-instructions" and len(args) not in (1, 2)):
+        print("Usage: set-opencode-mcp-protocol.py CONFIG_DIRECTORY SERVER_NAME | --check CONFIG_DIRECTORY SERVER_NAME | --remove CONFIG_DIRECTORY SERVER_NAME [OWNER_MARKER] | --add CONFIG_DIRECTORY SERVER_NAME DOCKER_PATH NETWORK IMAGE [OPENCODE_VERSION] | --replace-managed CONFIG_DIRECTORY SERVER_NAME DOCKER_PATH NETWORK IMAGE [OPENCODE_VERSION] | --add-entry CONFIG_DIRECTORY SERVER_NAME JSON|- | --replace-managed-entry CONFIG_DIRECTORY SERVER_NAME OWNER_MARKER JSON|- | --install-search-instructions CONFIG_DIRECTORY | --remove-search-instructions CONFIG_DIRECTORY [REMOVE_EMPTY_FILE] | --search-instructions-status CONFIG_DIRECTORY", file=sys.stderr)
         return 2
     directory = Path(args[0])
     if mode in ("install-search-instructions", "remove-search-instructions", "search-instructions-status"):
@@ -706,6 +758,16 @@ def main() -> int:
             return 0
         except (OSError, ValueError, json.JSONDecodeError) as error:
             print(f"Could not safely configure OpenCode MCP server: {error}", file=sys.stderr)
+            return 1
+    if mode == "replace-managed-entry":
+        try:
+            raw_entry = sys.stdin.read() if args[3] == "-" else args[3]
+            entry = json.loads(raw_entry)
+            path = replace_managed_entry(directory, server_name, args[2], entry)
+            print(f"Added or refreshed app-managed MCP server '{server_name}' in {path}.")
+            return 0
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            print(f"Could not safely update OpenCode MCP server: {error}", file=sys.stderr)
             return 1
     if mode == "remove":
         try:
