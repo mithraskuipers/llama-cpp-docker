@@ -54,10 +54,9 @@ PAGE = r'''<!doctype html>
     <a href="#web-search-panel" data-view="search"><span aria-hidden="true">◎</span>Web Search</a>
     <a href="#rag-panel" data-view="rag"><span aria-hidden="true">▦</span>Local RAG</a>
     <a href="#settings-panel" data-view="settings"><span aria-hidden="true">⚙</span>Settings</a>
-    <a href="#activity-panel" data-view="activity"><span aria-hidden="true">≋</span>Activity</a>
   </nav>
 </aside>
-<div class="studio-content"><header><div class="header-inner"><div class="brand-copy"><p>Workspace</p><h1 id="workspace-title">Overview</h1></div><div class="global-readiness attention" id="global-readiness"><span class="status-dot"></span><span id="global-readiness-label">Checking setup</span></div></div><div class="activity-ribbon"><div class="activity-live"><span id="activity-led" class="activity-led" aria-hidden="true"></span><div id="operation" class="op" aria-live="polite">Manager open. Reviewing system readiness.</div></div><div id="activity-preview" class="activity-latest" aria-live="polite">Waiting for activity.</div><a href="#activity-panel">View log</a></div></header>
+<div class="studio-content"><header><div class="header-inner"><div class="brand-copy"><p>Workspace</p><h1 id="workspace-title">Overview</h1></div><div class="global-readiness attention" id="global-readiness"><span class="status-dot"></span><span id="global-readiness-label">Checking setup</span></div></div><div class="activity-ribbon"><div class="activity-live"><span id="activity-led" class="activity-led" aria-hidden="true"></span><div id="operation" class="op" aria-live="polite">Manager open. Reviewing system readiness.</div></div><div id="activity-preview" class="activity-latest">Waiting for activity.</div><button type="button" class="activity-toggle" id="activity-toggle" aria-controls="activity-panel" aria-expanded="false"><span id="activity-toggle-label">Show logs</span><span id="activity-unread" class="activity-unread" hidden>New</span></button></div></header>
 <main id="workspace-main" tabindex="-1">
 <section class="studio-hero page-target" id="overview" data-workspace="overview">
   <div class="hero-copy"><p class="eyebrow">On this machine</p><h2>Your inference workspace</h2><p id="overview-detail">Checking the service and installed models…</p>
@@ -146,11 +145,27 @@ PAGE = r'''<!doctype html>
 </div>
 </section>
 
-<section class="card" id="activity-panel" data-workspace="activity"><div class="split"><h2>Live activity</h2><div class="actions"><button id="copy-log">Copy log</button><button id="clear-log">Clear log</button></div></div><pre id="log">Waiting for activity…</pre></section>
 <section class="card page-target" id="model-files-panel" data-workspace="models"><div class="split"><h2>Model files</h2><button id="clear-cache">Remove downloaded cache</button></div><div id="model-files" class="muted small">Loading model files…</div><p class="muted small">Manual files are kept. The cache action only removes tool-downloaded files and requires the service to be stopped.</p></section>
 <section class="card page-target" id="settings-panel" data-workspace="settings"><h2>Settings</h2><form id="settings-form"><label for="context-preset">Context window</label><div class="row"><select id="context-preset"><option value="4096">4,096 tokens</option><option value="8192">8,192 tokens</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option><option value="65536">65,536 tokens</option><option value="custom">Custom value</option></select><input id="context" class="hidden" type="number" min="512" max="1048576" step="512" placeholder="512–1,048,576"><button type="submit">Save context</button><button type="submit" id="context-apply" value="restart" class="hidden">Save and restart</button></div></form><p id="context-next-step" class="muted small" role="status"></p><button id="context-go-to-service" type="button" class="hidden">Go to next step</button><p class="muted small">OpenCode sends agent instructions, tool definitions and chat together. At 8,192 tokens, even a new session can compact early. Choose a larger window if your model and memory support it. Applying it recreates the container with the installed image and keeps your downloaded models.</p><div class="actions" style="margin-top:14px"><button data-action="uninstall">Remove server image</button></div></section>
 <section class="card page-target maintenance-card" id="uninstall-panel" data-workspace="settings"><div class="split"><div><h2 style="margin-bottom:3px">Uninstall everything</h2><div class="muted small">Remove project containers and images, tool-downloaded models, generated data, settings, and app-managed OpenCode connections. Modified or unrelated config entries are preserved; project source files stay.</div></div><button class="danger" id="reset">Review full uninstall</button></div><label class="small"><input id="remove-models" type="checkbox" style="width:auto;margin-right:6px"> Also delete manually added model files</label></section>
-</main></div></div><script>
+</main></div>
+<aside id="activity-panel" class="activity-panel" aria-labelledby="activity-title" hidden>
+  <div class="activity-panel-head">
+    <div><h2 id="activity-title" tabindex="-1">Activity log</h2><p id="activity-connection">Connecting to the manager…</p></div>
+    <button type="button" id="activity-close">Hide<span class="sr-only"> activity log</span></button>
+  </div>
+  <div class="activity-controls">
+    <input type="search" id="activity-filter" autocomplete="off" aria-label="Filter activity lines" placeholder="Filter log lines">
+    <div class="activity-actions">
+      <button type="button" id="activity-follow">Pause</button>
+      <button type="button" id="copy-log" disabled>Copy all</button>
+      <button type="button" id="clear-log" disabled>Clear</button>
+    </div>
+  </div>
+  <pre id="log" tabindex="0" aria-label="Manager activity output">Waiting for activity…</pre>
+  <footer class="activity-footer"><span id="activity-count"></span><span id="activity-feedback" role="status"></span></footer>
+</aside>
+</div><script>
 /* DASHBOARD_SCRIPT */
 </script></body></html>'''
 _ASSETS = Path(__file__).with_name("web_assets")
@@ -233,7 +248,9 @@ class Dashboard:
     def __init__(self, network: bool, readiness_source: Manager | None = None) -> None:
         self.network = network
         self.log_lines: list[str] = []
-        self.log_lock = threading.RLock()
+        self.log_changed = threading.Condition()
+        self.log_epoch = secrets.token_hex(8)
+        self.log_revision = 0
         self.download_checkpoints_path = ROOT / "models" / ".web-downloads.json"
         self.operation_lock = threading.Lock()
         self.websearch_lock = threading.Lock()
@@ -258,15 +275,34 @@ class Dashboard:
         text = str(value).rstrip()
         if not text:
             return
-        with self.log_lock:
+        with self.log_changed:
             for line in text.splitlines():
                 self.log_lines.append(line)
             self.log_lines = self.log_lines[-600:]
+            self.log_revision += 1
+            self.log_changed.notify_all()
         if update_operation:
             with self.operation_lock:
                 if self.operation.get("running"):
                     self.operation["latest"] = text.splitlines()[-1]
                     self.operation["updated"] = time.time()
+
+    def activity_snapshot(self, after: str = "") -> dict[str, Any]:
+        with self.log_changed:
+            cursor = f"{self.log_epoch}:{self.log_revision}"
+            if after == cursor:
+                revision = self.log_revision
+                if not self.log_changed.wait_for(lambda: self.log_revision != revision, timeout=12):
+                    return {"cursor": cursor}
+                cursor = f"{self.log_epoch}:{self.log_revision}"
+            return {"cursor": cursor, "lines": "\n".join(self.log_lines)}
+
+    def clear_activity(self) -> None:
+        with self.log_changed:
+            self.log_lines.clear()
+            self.log_epoch = secrets.token_hex(8)
+            self.log_revision += 1
+            self.log_changed.notify_all()
 
     def websearch_status(self, *, force: bool = False) -> dict[str, Any]:
         with self.websearch_lock:
@@ -825,8 +861,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/models": self.send_json({"items": self.dashboard.models()}); return
         if path == "/api/suggestions": self.send_json({"items": self.dashboard.suggestions()}); return
         if path == "/api/logs":
-            with self.dashboard.log_lock: lines = "\n".join(self.dashboard.log_lines)
-            self.send_json({"lines": lines}); return
+            after = parse_qs(parsed.query).get("after", [""])[0]
+            self.send_json(self.dashboard.activity_snapshot(after)); return
         self.send_json({"error": "Not found"}, 404)
 
     def _diagnostics_local(self) -> bool:
@@ -840,7 +876,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": "Cross-origin requests are not allowed."}, 403); return
         path = urlparse(self.path).path
         if path == "/api/logs/clear":
-            with self.dashboard.log_lock: self.dashboard.log_lines.clear()
+            self.dashboard.clear_activity()
             self.send_json({"ok": True}); return
         if path in ("/api/integration-diagnostics", "/api/integration-config-location"):
             if not self._diagnostics_local():

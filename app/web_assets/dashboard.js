@@ -6,8 +6,115 @@ function setReadiness(id,state,label){const node=document.getElementById(id);if(
 function statusCard(href,title,index,state,label,headline,detail,action){return '<a class="card status-card is-'+state+'" href="'+href+'" aria-label="'+esc(title+': '+label+'. '+action)+'"><div class="status-card-top"><span class="status-index">'+index+'</span><span class="status-chip '+state+'"><span class="status-dot"></span>'+esc(label)+'</span></div><h2>'+esc(title)+'</h2><div class="value">'+esc(headline)+'</div><p class="status-detail">'+esc(detail)+'</p><div class="status-foot">'+esc(action)+' &rarr;</div></a>'}
 function renderCudaDiagnostics(d){d=d||{};let category=d.category||'unknown';if(category!==lastCudaCategory){$('#cuda-diagnostics-panel').open=d.state==='blocked';lastCudaCategory=category}$('#cuda-diagnostic-summary').textContent=d.summary||'No detailed CUDA diagnostic is available yet.';$('#cuda-diagnostic-facts').textContent=[d.host_gpus?.length?'Windows NVIDIA GPU: '+d.host_gpus.join(', '):'',d.driver?'Windows NVIDIA driver: '+d.driver:'',d.windows_build?'Windows build: '+d.windows_build:'',d.docker_os?'Docker engine OS type: '+d.docker_os:'',d.docker_server_version?'Docker Engine version: '+d.docker_server_version:'',d.compose_version?'Docker Compose version: '+d.compose_version:'',d.docker_wsl_engine?'Docker Desktop WSL 2 engine setting: '+d.docker_wsl_engine:'',d.wsl_status?'WSL version/status:\n'+d.wsl_status:''].filter(Boolean).join('\n')||'No host GPU details were reported.';$('#cuda-docker-output').textContent=d.docker_output||'No Docker error output is available.';$('#cuda-test-command').textContent=d.test_command||'The GPU test command is unavailable until an NVIDIA GPU is detected.';let steps=$('#cuda-next-steps');steps.replaceChildren();for(const step of d.next_steps||[]){let li=document.createElement('li');li.textContent=step;steps.appendChild(li)}}
 const workspaceTitles = {overview:'Overview', setup:'System setup', models:'Models', opencode:'OpenCode',
-  search:'Web Search', rag:'Local RAG', settings:'Settings', activity:'Activity'};
+  search:'Web Search', rag:'Local RAG', settings:'Settings'};
 let activeWorkspace = '';
+const activityPanel = $('#activity-panel');
+const activityToggle = $('#activity-toggle');
+const activityLog = $('#log');
+const activityWide = matchMedia('(min-width: 1280px)');
+const activityPreference = 'llama.dashboard.activityOpen';
+let activityChoice = null;
+try { activityChoice = localStorage.getItem(activityPreference); } catch {}
+let activityCursor = '', activityLines = [], visibleActivityLines = [], activityFollowing = true;
+let activityUnread = false, activityPending = false;
+
+function setActivityOpen(open, {remember = false, focus = false} = {}) {
+  const restoreFocus = !open && activityPanel.contains(document.activeElement);
+  activityPanel.hidden = !open;
+  document.querySelector('.studio').classList.toggle('with-activity', open);
+  activityToggle.setAttribute('aria-expanded', String(open));
+  $('#activity-toggle-label').textContent = open ? 'Hide logs' : 'Show logs';
+  if (open) activityUnread = false;
+  $('#activity-unread').hidden = !activityUnread;
+  if (remember) {
+    activityChoice = String(open);
+    try { localStorage.setItem(activityPreference, activityChoice); } catch {}
+  }
+  if (open && activityFollowing) activityLog.scrollTop = activityLog.scrollHeight;
+  if (open && focus) $('#activity-title').focus({preventScroll:true});
+  if (restoreFocus) activityToggle.focus({preventScroll:true});
+}
+
+function renderActivity() {
+  const filter = $('#activity-filter').value.trim().toLowerCase();
+  const matches = filter ? visibleActivityLines.filter(line => line.toLowerCase().includes(filter)) : visibleActivityLines;
+  const text = matches.join('\n') || (filter ? 'No matching log lines.' : 'Waiting for activity…');
+  if (activityLog.textContent !== text) activityLog.textContent = text;
+  if (activityFollowing && !activityPanel.hidden) activityLog.scrollTop = activityLog.scrollHeight;
+  $('#activity-count').textContent = filter ? `${matches.length} of ${visibleActivityLines.length} lines` : `${visibleActivityLines.length} / 600 recent lines`;
+  $('#activity-follow').textContent = activityFollowing ? 'Pause' : activityPending ? 'Jump to latest' : 'Resume';
+  $('#copy-log').disabled = visibleActivityLines.length === 0;
+  $('#clear-log').disabled = activityLines.length === 0;
+}
+
+function followActivity(follow) {
+  activityFollowing = follow;
+  if (follow) {
+    visibleActivityLines = activityLines;
+    activityPending = false;
+  }
+  renderActivity();
+}
+
+function receiveActivity(payload) {
+  const reset = activityCursor.split(':')[0] !== payload.cursor.split(':')[0];
+  activityCursor = payload.cursor;
+  if (typeof payload.lines !== 'string') return;
+  const hadActivity = activityLines.length > 0;
+  activityLines = payload.lines ? payload.lines.split('\n') : [];
+  if (activityPanel.hidden && activityLines.length) activityUnread = true;
+  if (!activityLines.length) activityUnread = false;
+  $('#activity-unread').hidden = !activityUnread;
+  if (reset || activityFollowing || !activityLines.length || !hadActivity) {
+    visibleActivityLines = activityLines;
+    activityPending = false;
+  } else {
+    activityPending = true;
+  }
+  const latest = activityLines.at(-1) || 'Waiting for activity.';
+  $('#activity-preview').textContent = latest;
+  $('#activity-preview').title = latest;
+  renderActivity();
+}
+
+async function watchActivity() {
+  // The server holds this request until a line arrives or the wait expires.
+  // This feed stays independent of slow image, model, and profile probes.
+  for (;;) {
+    let delay = 160;
+    try {
+      const reply = await fetch('/api/logs?after=' + encodeURIComponent(activityCursor), {cache:'no-store'});
+      if (!reply.ok) throw new Error('Activity feed unavailable');
+      const payload = await reply.json();
+      receiveActivity(payload);
+      $('#activity-connection').textContent = 'Live · Manager output';
+      activityPanel.classList.remove('activity-reconnecting');
+    } catch {
+      $('#activity-connection').textContent = 'Reconnecting…';
+      activityPanel.classList.add('activity-reconnecting');
+      delay = 2500;
+    }
+    await new Promise(resolve => setTimeout(resolve, delay));
+  }
+}
+
+activityToggle.onclick = () => setActivityOpen(activityPanel.hidden, {remember:true, focus:true});
+$('#activity-close').onclick = () => setActivityOpen(false, {remember:true});
+$('#activity-filter').oninput = renderActivity;
+$('#activity-follow').onclick = () => followActivity(!activityFollowing);
+activityLog.addEventListener('scroll', () => {
+  if (activityFollowing && !activityPanel.hidden &&
+      activityLog.scrollHeight - activityLog.clientHeight - activityLog.scrollTop > 12) followActivity(false);
+}, {passive:true});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !activityPanel.hidden && (activityPanel.contains(document.activeElement) ||
+      document.activeElement === activityToggle)) setActivityOpen(false, {remember:true});
+});
+activityWide.addEventListener('change', () => {
+  if (activityChoice === null) setActivityOpen(activityWide.matches);
+});
+setActivityOpen(activityChoice === null ? activityWide.matches : activityChoice === 'true');
+
 function showWorkspace(name) {
   if (!workspaceTitles[name] || activeWorkspace === name) return;
   activeWorkspace = name;
@@ -21,6 +128,11 @@ function showWorkspace(name) {
 function panelFromHash() { return document.getElementById(location.hash.slice(1)); }
 function openWorkspaceFromLocation() {
   const panel = panelFromHash();
+  if (panel === activityPanel) {
+    if (!activeWorkspace) showWorkspace('overview');
+    setActivityOpen(true);
+    return;
+  }
   showWorkspace(panel?.dataset.workspace || 'overview');
   if (panel?.dataset.workspace && panel.id !== 'overview') focusPanel('#' + panel.id, false);
   else window.scrollTo({top:0, behavior:'instant'});
@@ -28,6 +140,10 @@ function openWorkspaceFromLocation() {
 function focusPanel(selector, changeLocation = true) {
   const target = document.getElementById(selector.slice(1));
   if (!target) return;
+  if (target === activityPanel) {
+    setActivityOpen(true, {remember:true, focus:true});
+    return;
+  }
   if (target.dataset.workspace) showWorkspace(target.dataset.workspace);
   if (changeLocation && location.hash !== selector) history.pushState(null, '', selector);
   target.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth',block:'start'});
@@ -42,7 +158,7 @@ document.addEventListener('click', event => {
   const link = event.target.closest('a[href^="#"]');
   if (!link || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
   const href = link.getAttribute('href');
-  if (!document.getElementById(href.slice(1))?.dataset.workspace) return;
+  if (href !== '#activity-panel' && !document.getElementById(href.slice(1))?.dataset.workspace) return;
   event.preventDefault();
   focusPanel(href);
 });
@@ -626,7 +742,30 @@ function operation(result) {
 }
 function models(items){const list=$('#model-files'),key=JSON.stringify(items);if(list.dataset.models===key)return;list.dataset.models=key;list.innerHTML=items.length?items.map(m=>`<div class="file-row ${m.downloaded?'downloaded':'manual'}"><span class="file-meta"><b>${m.downloaded?'DOWNLOADED':'MANUAL'}</b> · ${esc(m.name)} <span class="muted">(${esc(m.category)} · ${esc(m.size)})</span></span>${m.downloaded?`<button class="file-delete" data-delete-model="${esc(m.name)}" data-delete-category="${esc(m.category)}">Delete file</button>`:''}</div>`).join(''):'No model files found yet.';$$('[data-delete-model]').forEach(b=>b.onclick=()=>{if(confirm('Delete this downloaded model file?'))action('delete-model',{name:b.dataset.deleteModel,category:b.dataset.deleteCategory})})}
 function suggestions(items){$('#model-examples').innerHTML=items.length?items.map(m=>`<button type="button" data-example-model="${esc(m.model)}">Use ${esc(m.title)} <span class="muted">(${esc(m.size)})</span></button>`).join(''):'No examples available.';$$('[data-example-model]').forEach(b=>b.onclick=()=>{$('#model').value=b.dataset.exampleModel;const action=window.currentStatus?.router_mode?'Download to library':window.currentStatus?.service_running?'Download & switch model':'Download & start';$('#model-feedback').textContent='Selected example filled the field. Review it, then click '+action+' to continue.';$('#model').focus()})}
-async function refresh(forceModels=false){if(refreshing)return;refreshing=true;try{let shouldLoadModels=forceModels||Date.now()-lastModelRefresh>15000,shouldLoadRag=forceModels||Date.now()-lastRagRefresh>10000;let [s,o,l,m,x,r]=await Promise.all([get('/api/status'),get('/api/operation'),get('/api/logs'),shouldLoadModels?get('/api/models'):Promise.resolve(null),suggestionsLoaded?Promise.resolve(null):get('/api/suggestions'),shouldLoadRag?get('/api/rag/state'):Promise.resolve(null)]);status(s);if(m){models(m.items||[]);lastModelRefresh=Date.now()}if(r){renderRagState(r);lastRagRefresh=Date.now()}if(x){suggestions(x.items||[]);suggestionsLoaded=true}operation(o);const logText=String(l.lines||'Waiting for activity.');if($('#log').textContent!==logText){$('#log').textContent=logText;$('#log').scrollTop=$('#log').scrollHeight}const latest=logText.trim().split(/\r?\n/).filter(Boolean).slice(-1)[0]||'Waiting for activity.';const activityLine=o.running?(o.latest&&o.latest!=='Starting'?o.latest:'Working: '+(o.name||'the current operation')):latest;$('#activity-preview').textContent=activityLine;$('#activity-preview').title=activityLine}catch(e){$('#operation').textContent='Dashboard connection lost. Refresh the page.';$('#activity-preview').textContent='The manager connection was lost; refresh this page to reconnect.';$('#activity-led').className='activity-led failed'}finally{refreshing=false}}
+async function refresh(forceModels = false) {
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    const shouldLoadModels = forceModels || Date.now() - lastModelRefresh > 15000;
+    const shouldLoadRag = forceModels || Date.now() - lastRagRefresh > 10000;
+    const [state, currentOperation, modelList, examples, rag] = await Promise.all([
+      get('/api/status'), get('/api/operation'),
+      shouldLoadModels ? get('/api/models') : null,
+      suggestionsLoaded ? null : get('/api/suggestions'),
+      shouldLoadRag ? get('/api/rag/state') : null
+    ]);
+    status(state);
+    if (modelList) { models(modelList.items || []); lastModelRefresh = Date.now(); }
+    if (rag) { renderRagState(rag); lastRagRefresh = Date.now(); }
+    if (examples) { suggestions(examples.items || []); suggestionsLoaded = true; }
+    operation(currentOperation);
+  } catch {
+    $('#operation').textContent = 'Dashboard status unavailable. Retrying…';
+    $('#activity-led').className = 'activity-led failed';
+  } finally {
+    refreshing = false;
+  }
+}
 function announceActionError(message){actionNotice=message;actionNoticeUntil=Date.now()+15000;let e=$('#operation');e.className='op failed';e.textContent=message;$('#activity-led').className='activity-led failed'}
 async function action(name, data = {}) {
   if (busy || actionPending) return;
@@ -703,7 +842,26 @@ $('#copy-cuda-test').onclick=async()=>{let command=window.currentStatus?.cuda_di
 $('#context-preset').onchange=()=>{$('#context').classList.toggle('hidden',$('#context-preset').value!=='custom')};
 $('#settings-form').onsubmit=e=>{e.preventDefault();let value=$('#context-preset').value==='custom'?$('#context').value:$('#context-preset').value;if(!value){announceActionError('Enter a custom context window between 512 and 1,048,576 tokens.');$('#context').focus();return}action(e.submitter?.value==='restart'?'context-apply':'context',{context:value})};
 $('#clear-cache').onclick=()=>{if(confirm('Remove downloaded model files? Manual models are kept.'))action('clear-cache')};
-$('#copy-log').onclick=async()=>{let text=$('#log').textContent||'';try{await navigator.clipboard.writeText(text);alert('The complete activity log was copied.')}catch(e){let area=document.createElement('textarea');area.value=text;document.body.appendChild(area);area.select();document.execCommand('copy');area.remove();alert('The complete activity log was copied.')}};
+$('#copy-log').onclick = async () => {
+  const text = visibleActivityLines.join('\n');
+  try {
+    await navigator.clipboard.writeText(text);
+    $('#activity-feedback').textContent = 'Copied.';
+  } catch {
+    window.prompt('Copy the activity log', text);
+  }
+};
+$('#clear-log').onclick = async () => {
+  if (!confirm('Clear the manager activity history for all open dashboard tabs?')) return;
+  try {
+    const reply = await post('/api/logs/clear');
+    if (!reply.ok) throw new Error('Clear failed');
+    followActivity(true);
+    $('#activity-feedback').textContent = 'Activity history cleared.';
+  } catch {
+    $('#activity-feedback').textContent = 'Could not clear activity history.';
+  }
+};
 $$('[data-integration]').forEach(b=>b.onclick=()=>{
   const integration=b.dataset.integration;
   const target=integration.startsWith('web-search-')?$('#search-target').value.trim():integration.startsWith('rag')?$('#rag-target').value.trim():$('#target').value.trim();
@@ -861,4 +1019,6 @@ async function scanDiagnostics(force = false) {
 }
 $('#refresh-diagnostics').onclick = () => scanDiagnostics(true);
 if (activeWorkspace === 'opencode') setTimeout(() => scanDiagnostics(), 0);
-$('#reset').onclick=()=>{let removeModels=$('#remove-models').checked;let message='Full uninstall removes the project containers and images, all models downloaded by the tool, settings, generated RAG and search data, and app-managed OpenCode connections in Windows, the current macOS/Linux profile, and every registered WSL profile. A RAG-installed Python 3.12 package is removed only when its ownership record confirms the app installed it. ';message+=removeModels?'It will also permanently delete manually added model files.':'Manually added model files will be kept.';message+=' Modified or unrecognized OpenCode entries are left untouched. The project source and Git history remain.';if(confirm(message+' Continue?'))action('reset',{remove_models:removeModels})};$('#clear-log').onclick=()=>post('/api/logs/clear').then(()=>refresh());refresh(true);loadSearchProfiles();loadOpenCodeProfiles();loadRagProfiles();setInterval(()=>refresh(false),4000);
+$('#reset').onclick=()=>{let removeModels=$('#remove-models').checked;let message='Full uninstall removes the project containers and images, all models downloaded by the tool, settings, generated RAG and search data, and app-managed OpenCode connections in Windows, the current macOS/Linux profile, and every registered WSL profile. A RAG-installed Python 3.12 package is removed only when its ownership record confirms the app installed it. ';message+=removeModels?'It will also permanently delete manually added model files.':'Manually added model files will be kept.';message+=' Modified or unrecognized OpenCode entries are left untouched. The project source and Git history remain.';if(confirm(message+' Continue?'))action('reset',{remove_models:removeModels})};
+watchActivity();
+refresh(true);loadSearchProfiles();loadOpenCodeProfiles();loadRagProfiles();setInterval(()=>refresh(false),4000);
