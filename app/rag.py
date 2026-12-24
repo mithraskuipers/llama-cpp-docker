@@ -69,6 +69,34 @@ def _wsl_path(win_path: str) -> str:
     return p
 
 
+def _wsl_opencode_config_root_command() -> str:
+    """Resolve the same WSL OpenCode config directory used by Web Search."""
+    bootstrap = (
+        'for dir in "$HOME/.opencode/bin" "$HOME/.local/bin" "$HOME/bin" "$HOME/.bun/bin" '
+        '"$HOME/.npm-global/bin" "$HOME/.volta/bin" "$HOME/.asdf/shims" "$HOME/.cargo/bin" '
+        '"$HOME/go/bin" "$HOME/.nix-profile/bin" "/nix/var/nix/profiles/default/bin" '
+        '"$HOME/.local/share/pnpm" "$HOME/.local/share/mise/shims" '
+        '"$HOME/.config/yarn/global/node_modules/.bin" "$HOME/.nvm/versions/node/"*/bin '
+        '"$HOME/.local/share/fnm/node-versions/"*/installation/bin '
+        '"$HOME/.fnm/node-versions/"*/installation/bin "$HOME/.local/share/mise/installs/node/"*/bin; '
+        'do [ -d "$dir" ] && PATH="$dir:$PATH"; done; export PATH; '
+    )
+    return (
+        bootstrap
+        + 'config_root="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"; '
+        + 'opencode_bin="$(command -v opencode 2>/dev/null || true)"; '
+        + 'if [ -n "$opencode_bin" ]; then '
+        + 'resolved="$(readlink -f "$opencode_bin" 2>/dev/null || printf "%s" "$opencode_bin")"; '
+        + 'case "$resolved" in /mnt/*|*.exe) opencode_bin="" ;; esac; fi; '
+        + 'if [ -n "$opencode_bin" ]; then '
+        + 'cli_config="$(opencode debug paths config 2>/dev/null | tail -n 1 | tr -d "\\r" || true)"; '
+        + 'if [ -z "$cli_config" ]; then cli_config="$(opencode path config 2>/dev/null | tail -n 1 | tr -d "\\r" || true)"; fi; '
+        + 'case "$cli_config" in /*) if [ -d "$cli_config" ]; then config_root="$cli_config"; '
+        + 'elif [ -f "$cli_config" ]; then config_root="$(dirname -- "$cli_config")"; fi ;; esac; fi; '
+        + 'printf "%s\\n" "$config_root"'
+    )
+
+
 class RagManager:
     def __init__(self, parent: Any) -> None:
         self.parent = parent  # the Manager instance (say/ask/run/docker)
@@ -327,7 +355,9 @@ class RagManager:
         helper = Path(__file__).resolve().parent.parent / "docker" / "set-opencode-mcp-protocol.py"
         helper_b64 = base64.b64encode(helper.read_bytes()).decode("ascii")
         script = (
-            "config=\"${XDG_CONFIG_HOME:-$HOME/.config}/opencode\"\n"
+            "set -eu\n"
+            "config=\"$(" + _wsl_opencode_config_root_command() + ")\"\n"
+            "case \"$config\" in /*) ;; *) echo 'OpenCode returned a non-absolute WSL config path; no files were changed.' >&2; exit 2 ;; esac\n"
             "mkdir -p \"$config\"\n"
             "command -v python3 >/dev/null 2>&1 || { echo 'Python 3 is required to safely update the WSL OpenCode config.' >&2; exit 1; }\n"
             "helper=\"$(mktemp)\"; trap 'rm -f \"$helper\"' EXIT\n"
@@ -337,8 +367,9 @@ class RagManager:
         result = self._run_wsl(script, distro, user)
         if result.returncode != 0:
             self.parent.say(f"Could not register localrag in WSL distro '{distro}' for user '{user or 'default'}'.", "red")
-            if result.stdout.strip():
-                self.parent.say(result.stdout.strip(), "red")
+            details = "\n".join(dict.fromkeys(value.strip() for value in (result.stdout or "", result.stderr or "") if value.strip()))
+            if details:
+                self.parent.say(details, "red")
             return False
         if result.stdout.strip():
             self.parent.say(result.stdout.strip(), "gray")
@@ -373,14 +404,29 @@ class RagManager:
         return None
 
     def _run_wsl(self, script: str, distro: str, user: str | None = None) -> subprocess.CompletedProcess[str]:
-        args = ["wsl.exe", "--distribution", distro]
-        if user:
-            args.extend(["--user", user])
-        args.extend(["--exec", "sh", "-s"])
+        # Match the proven WSL transport used by the OpenCode and Web Search
+        # setup helpers. Sending a script on stdin through `sh -s` behaves
+        # differently across WSL shell setups and hid stderr from the manager.
+        encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
+        wrapper = f"printf %s {encoded} | base64 -d | sh"
+
+        def run(shell: str, login: bool) -> subprocess.CompletedProcess[str]:
+            args = ["wsl.exe", "--distribution", distro]
+            if user:
+                args.extend(["--user", user])
+            args.extend(["--exec", shell, "-lc" if login else "-c", wrapper])
+            return subprocess.run(args, cwd=ROOT, text=True, capture_output=True, check=False)
+
         try:
-            return subprocess.run(args, cwd=ROOT, input=script, text=True, capture_output=True, check=False)
+            result = run("bash", True)
+            if result.returncode != 0 and re.search(
+                r"(?i)execvpe\(bash\).*failed|bash:.*(not found|no such file)",
+                (result.stdout or "") + "\n" + (result.stderr or ""),
+            ):
+                result = run("sh", False)
+            return result
         except OSError as exc:
-            return subprocess.CompletedProcess(args, 127, "", str(exc))
+            return subprocess.CompletedProcess(["wsl.exe", "--distribution", distro], 127, "", str(exc))
 
     def disconnect_opencode(self, *, target: str = "wsl", distro: str | None = None, user: str | None = None) -> bool:
         if target in ("windows", "linux"):
@@ -415,7 +461,9 @@ class RagManager:
         helper = Path(__file__).resolve().parent.parent / "docker" / "set-opencode-mcp-protocol.py"
         helper_b64 = base64.b64encode(helper.read_bytes()).decode("ascii")
         script = (
-            "config=\"${XDG_CONFIG_HOME:-$HOME/.config}/opencode\"\n"
+            "set -eu\n"
+            "config=\"$(" + _wsl_opencode_config_root_command() + ")\"\n"
+            "case \"$config\" in /*) ;; *) echo 'OpenCode returned a non-absolute WSL config path; no files were changed.' >&2; exit 2 ;; esac\n"
             "if ! command -v python3 >/dev/null 2>&1; then echo 'Python 3 unavailable; WSL OpenCode config was left untouched.' >&2; exit 1; fi\n"
             "helper=\"$(mktemp)\"; trap 'rm -f \"$helper\"' EXIT\n"
             "printf %s " + helper_b64 + " | base64 -d > \"$helper\"\n"
@@ -425,6 +473,8 @@ class RagManager:
         result = self._run_wsl(script, distro, user)
         if result.stdout.strip():
             self.parent.say(result.stdout.strip(), "gray" if result.returncode == 0 else "red")
+        if result.stderr.strip():
+            self.parent.say(result.stderr.strip(), "red")
         if result.returncode == 0 and "Removed 'localrag'" in result.stdout:
             self.parent.say(f"Removed the app-managed 'localrag' entry from WSL: {distro}", "green")
             return True
