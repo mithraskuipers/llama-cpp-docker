@@ -114,11 +114,66 @@ PAGE = r'''<!doctype html>
 <div id="model-resume-list" class="actions"></div>
 </div></article>
 
-<section class="card page-target" id="opencode-panel" data-workspace="opencode"><div class="section-head"><div><p class="eyebrow">Connections</p><h2>OpenCode integrations</h2></div><span id="opencode-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><div id="integration-status" class="muted small">No integration operation has run in this session.</div><label for="target">OpenCode profile for model library</label><div class="row"><select id="target" disabled><option>Checking available profiles.</option></select><button id="refresh-opencode-profiles" type="button">Refresh profiles</button></div><div id="opencode-profile-readiness" class="muted small" role="status">Checking Windows, macOS, Linux, and WSL OpenCode profiles.</div><p class="muted small">This profile selector only controls the model library. Local RAG and Web Search have separate profile selectors in their sections. Connect only the integrations you want. Downloaded models and local GGUFs appear in OpenCode's /models menu.</p><div class="actions" style="margin-top:12px"><button data-integration="opencode" data-ready="false" disabled>Connect model library</button><button data-integration="opencode-undo" data-ready="false" disabled>Undo model library</button></div></section>
+<section class="card page-target" id="opencode-panel" data-workspace="opencode">
+<div class="section-head"><h2>OpenCode integrations</h2><a href="#integration-diagnostics">Profile diagnostics</a></div>
+<label for="target">OpenCode profile</label>
+<div class="row"><select id="target" disabled><option value="">Checking available profiles…</option></select><button id="refresh-opencode-profiles" type="button">Refresh profiles</button></div>
+<p id="opencode-profile-readiness" class="muted small" role="status">Checking Windows, macOS, Linux, and WSL OpenCode profiles.</p>
+<p class="muted small">All controls below apply to this profile. Choose the model library, Web Search, and Local RAG independently. Restart OpenCode after changing an integration.</p>
+<div class="opencode-integrations">
+<article class="search-step page-target" id="opencode-model-library" data-workspace="opencode" aria-labelledby="opencode-model-library-heading">
+<div class="section-head"><h3 id="opencode-model-library-heading">Model library</h3><span id="opencode-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
+<p class="muted small opencode-card-profile"><a href="#opencode-panel" data-profile-link>Choose profile</a></p>
+<p class="muted small">Adds downloaded models and local GGUFs to OpenCode’s <code>/models</code> menu.</p>
+<div class="actions"><button type="button" class="primary" data-integration="opencode" data-ready="false" disabled>Connect model library</button><button type="button" data-integration="opencode-undo" data-ready="false" disabled>Undo model library</button></div>
+<p class="muted small" data-integration-feedback role="status" hidden></p>
+</article>
+<article class="search-step page-target" id="opencode-web-search" data-workspace="opencode" aria-labelledby="opencode-web-search-heading">
+<div class="section-head"><h3 id="opencode-web-search-heading">Web Search</h3><span id="opencode-search-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
+<p class="muted small opencode-card-profile"><a href="#opencode-panel" data-profile-link>Choose profile</a></p>
+<div id="search-profile-readiness" class="muted small" role="status">Checking the selected profile.</div>
+<div class="actions"><button class="primary" data-integration="web-search-install" data-ready="false" disabled>Install</button><button data-integration="web-search-repair" data-ready="false" disabled>Repair</button><button data-integration="web-search-undo" data-ready="false" disabled>Undo</button></div>
+<div class="search-connect-note">After installing, restart OpenCode and open <code>/mcps</code>. Confirm <code>llama-cpp-web-search</code> is connected; its tools will be available without changing the default search behavior.</div>
+<div class="search-preference" style="margin-top:18px;padding-top:16px;border-top:1px solid #e5e6eb">
+<div class="search-step-head"><span class="step-number" aria-hidden="true">↗</span><h3>Default search preference</h3></div>
+<p class="muted small">Optional. This adds a managed instruction to the selected profile’s global <code>AGENTS.md</code> asking OpenCode to use SearXNG for web research. It affects new sessions. It does not change whether the MCP is installed.</p>
+<div id="search-default-readiness" class="muted small" role="status">Checking default-search preference.</div>
+<div class="actions"><button data-integration="web-search-default-on" data-ready="false" disabled>Prefer SearXNG by default</button><button data-integration="web-search-default-off" data-ready="false" disabled>Clear default preference</button></div>
+</div>
+<p class="muted small"><a href="#web-search-panel">Set up SearXNG</a></p>
+<p class="muted small" data-integration-feedback role="status" hidden></p>
+</article>
+<article class="search-step page-target" id="opencode-local-rag" data-workspace="opencode" aria-labelledby="opencode-local-rag-heading">
+<div class="section-head"><h3 id="opencode-local-rag-heading">Local RAG</h3><span id="rag-connection-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
+<p class="muted small opencode-card-profile"><a href="#opencode-panel" data-profile-link>Choose profile</a></p>
+<p id="rag-profile-readiness" class="muted small" role="status">Checking the selected OpenCode profile.</p>
+<p class="muted small">Build an up-to-date index before connecting. After connecting, restart OpenCode and check <code>/mcps</code> for <code>localrag</code>.</p>
+<div class="actions"><button type="button" class="primary" data-integration="rag" data-ready="false" disabled>Connect Local RAG</button><button type="button" data-integration="rag-undo" data-ready="false" disabled>Disconnect Local RAG</button></div>
+<p class="muted small"><a href="#rag-panel">Set up Local RAG and build its index</a></p>
+<p class="muted small" data-integration-feedback role="status" hidden></p>
+</article>
+<article class="search-step page-target" id="opencode-context" data-workspace="opencode" aria-labelledby="opencode-context-heading">
+<div class="section-head"><h3 id="opencode-context-heading">Context window</h3><span id="context-profile-status" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
+<p class="muted small opencode-card-profile"><a href="#opencode-panel" data-profile-link>Choose profile</a></p>
+<p id="opencode-context-saved" class="muted small">Reading the context setting in Settings.</p>
+<p id="context-profile-note" class="muted small" role="status">Checking the selected OpenCode profile.</p>
+<div class="actions"><button type="button" class="primary" data-integration="opencode-context-sync" data-ready="false" disabled>Sync saved context</button><button type="button" id="context-profile-check" disabled>Check model library files</button></div>
+<p class="muted small"><a href="#context-window-panel">Change the llama.cpp context in Settings</a></p>
+        <details id="context-profile-details" hidden>
+          <summary>Profile check details</summary>
+          <p id="context-profile-check-message" class="small" role="status"></p>
+          <p id="context-profile-check-facts" class="muted small context-profile-facts"></p>
+          <a href="#integration-diagnostics">Open OpenCode diagnostics</a>
+        </details>
+
+<p class="muted small" data-integration-feedback role="status" hidden></p>
+</article>
+</div>
+</section>
 <section class="card page-target" id="integration-diagnostics" data-workspace="opencode">
-<div class="section-head"><div><p class="eyebrow">Troubleshooting</p><h2>OpenCode profile diagnostics</h2></div><button id="refresh-diagnostics">Scan profile configs</button></div>
-<p class="muted small">Run live checks for a profile to test its model API and MCP connections. Enter the folder where you use OpenCode to include that project's MCP settings.</p>
-<p id="diagnostic-status" role="status" class="muted small">Select Scan profile configs to begin.</p>
+<div class="section-head"><div><p class="eyebrow">Troubleshooting</p><h2>OpenCode profile diagnostics</h2></div><button id="refresh-diagnostics">Scan selected profile</button></div>
+<p class="muted small">Run live checks for the selected profile to test its model API and MCP connections. Enter the folder where you use OpenCode to include that project's MCP settings.</p>
+<p id="diagnostic-status" role="status" class="muted small">Scan the selected profile to see its config files and run live checks.</p>
 <div id="diagnostic-profiles"></div>
 </section>
 <section class="card page-target" id="web-search-panel" data-workspace="search">
@@ -148,20 +203,7 @@ PAGE = r'''<!doctype html>
 </div>
 <p data-chat-verify-result class="muted small" role="status"></p>
 </article>
-<article class="search-step" aria-labelledby="search-connect-title">
-<div class="search-step-head"><h3 id="search-connect-title">Install search tools in OpenCode</h3></div>
-<p class="muted small">Choose Windows or a specific WSL user. Only that profile's global OpenCode configuration is updated.</p>
-<label for="search-target">OpenCode profile</label><div class="row"><select id="search-target" disabled><option>Checking available profiles...</option></select><button id="refresh-search-profiles" type="button">Refresh profiles</button></div>
-<div id="search-profile-readiness" class="muted small" role="status">Checking the selected profile.</div>
-<div class="actions"><button class="primary" data-integration="web-search-install" data-ready="false" disabled>Install</button><button data-integration="web-search-repair" data-ready="false" disabled>Repair</button><button data-integration="web-search-undo" data-ready="false" disabled>Undo</button></div>
-<div class="search-connect-note"><a href="#integration-diagnostics">Check OpenCode profiles and open config files</a><br>After installing, restart OpenCode and open <code>/mcps</code>. Confirm <code>llama-cpp-web-search</code> is connected; its tools will be available without changing the default search behavior.</div>
-<div class="search-preference" style="margin-top:18px;padding-top:16px;border-top:1px solid #e5e6eb">
-<div class="search-step-head"><span class="step-number" aria-hidden="true">↗</span><h3>Default search preference</h3></div>
-<p class="muted small">Optional. This adds a managed instruction to the selected profile’s global <code>AGENTS.md</code> asking OpenCode to use SearXNG for web research. It affects new sessions. It does not change whether the MCP is installed.</p>
-<div id="search-default-readiness" class="muted small" role="status">Checking default-search preference.</div>
-<div class="actions"><button data-integration="web-search-default-on" data-ready="false" disabled>Prefer SearXNG by default</button><button data-integration="web-search-default-off" data-ready="false" disabled>Clear default preference</button></div>
-</div>
-</article>
+<p class="muted small"><a class="button" href="#opencode-web-search">Manage Web Search in OpenCode</a></p>
 </div>
 </div>
 </section>
@@ -169,13 +211,13 @@ PAGE = r'''<!doctype html>
 <section class="card page-target" id="rag-panel" data-workspace="rag">
 <div class="section-head"><div><p class="eyebrow">Local knowledge</p><h2>RAG documents and search</h2></div><span id="rag-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
 <p class="muted small">Install the RAG runtime in Docker, choose one or more folders, build the local index, then connect it to OpenCode. Folder contents are mounted read-only and are not uploaded.</p>
-<p class="muted small">After building the index, <a href="#llama-chat-tools">enable Local RAG in Llama Chat</a> or connect an OpenCode profile below. Both use the same index.</p>
+<p class="muted small">After building the index, <a href="#llama-chat-tools">enable Local RAG in Llama Chat</a> or <a href="#opencode-local-rag">connect it in OpenCode</a>. Both use the same index.</p>
 <div class="search-steps rag-steps">
 <article class="search-step">
 <div class="search-step-head"><span class="step-number">1</span><h3>Install RAG in Docker</h3></div>
 <p id="rag-image-status" class="muted small">Checking the RAG image…</p>
 <label for="rag-compute">Embedding device</label><select id="rag-compute"><option value="cpu">CPU · recommended</option><option value="cuda">CUDA 12.8 · NVIDIA</option></select>
-<p class="muted small">Build downloads Python dependencies into a Docker image. The embedding model downloads the first time you build the index and stays cached in the RAG data. CUDA requires Docker NVIDIA GPU support. Changing CPU/CUDA does not require rebuilding the index, but you must reconnect OpenCode afterward.</p>
+<p class="muted small">Build downloads Python dependencies into a Docker image. The embedding model downloads the first time you build the index and stays cached in the RAG data. CUDA requires Docker NVIDIA GPU support. After switching CPU/CUDA, update the connection in OpenCode to use the new image.</p>
 <div class="actions"><button type="button" class="primary" data-rag-action="setup">Build / update RAG image</button><button type="button" data-rag-refresh>Refresh status</button></div>
 </article>
 <article class="search-step">
@@ -193,14 +235,7 @@ PAGE = r'''<!doctype html>
 <label for="rag-query">Search the current index</label><div class="row"><input id="rag-query" placeholder="What should I search for?"><input id="rag-top-k" type="number" min="1" max="50" value="8" aria-label="Number of results"><button type="button" data-rag-action="search">Search</button></div>
 <p id="rag-search-feedback" class="muted small" role="status"></p>
 </article>
-<article class="search-step">
-<div class="search-step-head"><span class="step-number">4</span><h3>Connect to OpenCode</h3></div>
-<label for="rag-target">OpenCode profile for Local RAG</label><div class="row"><select id="rag-target" disabled><option>Checking OpenCode profiles...</option></select><button id="refresh-rag-profiles" type="button">Refresh profiles</button></div>
-<div class="section-head rag-connection-head"><span id="rag-connection-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
-<p id="rag-profile-readiness" class="muted small" role="status">Checking the selected OpenCode profile.</p>
-<p class="muted small">These buttons change Local RAG only for the selected profile. Web Search is controlled separately and will not be connected or disconnected here. The index must be built and up to date before connecting. After connecting, restart OpenCode and check <code>/mcps</code> for <code>localrag</code>.</p>
-<div class="actions"><button type="button" class="primary" data-integration="rag" data-ready="false" disabled>Connect Local RAG</button><button type="button" data-integration="rag-undo" data-ready="false" disabled>Disconnect Local RAG</button></div><p id="rag-action-feedback" class="muted small" role="status"></p>
-</article>
+<p class="muted small"><a class="button" href="#opencode-local-rag">Manage Local RAG in OpenCode</a></p>
 </div>
 </section>
 
@@ -218,30 +253,12 @@ PAGE = r'''<!doctype html>
       </select>
       <input id="context" class="hidden" type="number" min="512" max="1048576" step="1" disabled aria-label="Custom context size in tokens" placeholder="512–1,048,576">
     </div>
-    <div class="context-profile-choice">
-      <label for="context-profile">Also update an OpenCode profile</label>
-      <select id="context-profile" aria-describedby="context-profile-note"><option value="">llama.cpp only</option></select>
-      <div class="context-profile-status">
-        <span id="context-profile-status" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking profiles</span></span>
-        <p class="muted small" id="context-profile-note">You can save the llama.cpp setting now.</p>
-        <div class="actions">
-          <a class="button" id="context-profile-setup" href="#opencode-panel">Open model library setup</a>
-          <button type="button" id="context-profile-check" disabled>Check selected profile</button>
-          <button type="button" id="context-profile-refresh">Refresh profiles</button>
-        </div>
-        <details id="context-profile-details" hidden>
-          <summary>Profile check details</summary>
-          <p id="context-profile-check-message" class="small" role="status"></p>
-          <p id="context-profile-check-facts" class="muted small context-profile-facts"></p>
-          <a href="#integration-diagnostics">Open OpenCode diagnostics</a>
-        </details>
-      </div>
-    </div>
     <div class="actions context-save-actions"><button type="submit" class="primary" id="context-save">Save context</button></div>
   </form>
   <p id="context-next-step" class="muted small" role="status"></p>
   <div class="actions"><button id="context-go-to-service" type="button" class="hidden">Go to next step</button><button type="button" id="context-check">Check live model context</button></div>
   <p id="context-check-result" class="muted small" role="status"></p>
+  <p class="muted small"><a href="#opencode-context">Sync the saved context to an OpenCode profile</a></p>
   <p class="muted small">If llama.cpp is running, applying a changed context restarts it and interrupts active requests. Each chat uses the live limit of its loaded model.</p>
 </section>
 <section class="card page-target maintenance-card" id="uninstall-panel" data-workspace="settings" aria-labelledby="cleanup-heading">
@@ -1112,8 +1129,15 @@ class Handler(BaseHTTPRequestHandler):
             if not self._diagnostics_local():
                 self.send_json({"error": "Open the manager in a browser on the host computer to inspect local profiles."}, 403)
                 return
-            force = parse_qs(parsed.query).get("refresh", [""])[0] == "1"
+            query = parse_qs(parsed.query)
+            force = query.get("refresh", [""])[0] == "1"
+            selected = query.get("profile", [""])[0]
             profiles, warning = self.dashboard.diagnostic_profiles(force=force)
+            if selected:
+                if selected not in profiles:
+                    self.send_json({"error": "The OpenCode profile is unavailable. Refresh profiles and retry."}, 404)
+                    return
+                profiles = {selected: profiles[selected]}
             reports = []
             for key, profile in profiles.items():
                 try:
@@ -1178,7 +1202,7 @@ class Handler(BaseHTTPRequestHandler):
             profiles, _ = self.dashboard.diagnostic_profiles()
             profile = profiles.get(str(data.get("profile", "")))
             if profile is None:
-                self.send_json({"error": "Profile unavailable. Scan profile configs again."}, 404)
+                self.send_json({"error": "Profile unavailable. Scan selected profile again."}, 404)
                 return
             try:
                 if path == "/api/integration-config-location":
@@ -1331,6 +1355,31 @@ class Handler(BaseHTTPRequestHandler):
             name = f"Adding {model} to the model library" if manager.router_enabled(manager.env()) else (
                 f"Downloading and {'switching to' if was_running else 'starting'} {model}")
             start(name, lambda: self.dashboard.download_model(model)); return
+        if action == "opencode-context-sync":
+            target = str(data.get("target", "")).strip()
+            profile = next((item for item in self.dashboard.opencode_profiles(force=True)["profiles"]
+                            if item.get("Id") == target), None) if target else None
+            if profile is None:
+                self.send_json({"error": "Select an available OpenCode profile and retry."}, 404)
+                return
+            label = profile.get("Label") or target
+
+            def sync_context() -> bool:
+                value = manager.env().get("LLAMA_CTX", "8192")
+                if not re.fullmatch(r"[0-9]{3,7}", value) or not 512 <= int(value) <= 1048576:
+                    raise ValueError("Save a context between 512 and 1,048,576 tokens in Settings, then retry.")
+                tokens = int(value)
+                self.dashboard.log(f"Target: {target}")
+                try:
+                    self.dashboard.update_context_profile(profile, tokens)
+                except (OSError, ValueError) as exc:
+                    self.dashboard.log(f"Could not sync context to {label}. {exc}")
+                    return False
+                self.dashboard.log(f"Synced the {tokens:,}-token setting to {label}. Open a new OpenCode chat to check the limit.")
+                return True
+
+            start("Syncing context to OpenCode", sync_context)
+            return
         if action in ("context", "context-apply"):
             value = str(data.get("context", ""))
             if not re.fullmatch(r"[0-9]{3,7}", value) or not 512 <= int(value) <= 1048576: self.send_json({"error": "Context must be between 512 and 1,048,576."}, 400); return
@@ -1462,7 +1511,7 @@ class Handler(BaseHTTPRequestHandler):
             labels = {"scan": "Scanning RAG folders", "preview": "Previewing RAG chunks", "ingest": "Building or updating RAG index", "rebuild": "Rebuilding RAG index", "search": "Searching RAG index", "stats": "Reading RAG index statistics"}
             start(labels[rag_actions[action]], lambda: rag.pipeline(command, *args, source=sources, paths=paths)); return
         integration_actions = {
-            "opencode": ("opencode", False, "Configuring opencode"),
+            "opencode": ("opencode", False, "Configuring OpenCode model library"),
             "opencode-undo": ("opencode", True, "Undoing the OpenCode model library"),
             "rag": ("rag", False, "Connecting Local RAG to OpenCode"),
             "rag-undo": ("rag", True, "Disconnecting Local RAG from OpenCode"),
@@ -1517,7 +1566,7 @@ class Handler(BaseHTTPRequestHandler):
                 if undo and profile.get("RagStatus") not in ("connected", "outdated"):
                     self.send_json({"error": "Local RAG is not connected in the selected profile, so there is nothing for this app to disconnect."}, 409)
                     return
-            elif undo:
+            elif kind == "opencode":
                 source = self.dashboard.opencode_profiles()
                 if not any(target in (profile.get("Id"), profile.get("Label")) for profile in source["profiles"]):
                     self.send_json({"error": "The OpenCode profile is unavailable. Refresh profiles and retry."}, 404)

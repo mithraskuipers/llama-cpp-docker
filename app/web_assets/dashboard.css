@@ -58,13 +58,11 @@ main>.card,main>.status-grid{margin:0 0 18px}.card{border-color:var(--line);bord
 .web-search-setup>.search-step-head{margin:4px 0 0}
 .search-destinations{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));align-items:start;gap:14px}
 .search-destinations .actions>a:not(.button){align-self:center;color:var(--blue);font-size:13px;font-weight:650}
-.context-profile-choice{margin-block:16px}
-.context-profile-choice p{margin:6px 0 2px}
-.context-profile-choice a{color:var(--blue);font-size:13px;font-weight:650}
-.context-profile-status{margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:11px;background:#f8fafe}
-.context-profile-status .actions,.context-profile-status details{margin-top:9px}
-.context-profile-status .actions button,.context-profile-status .actions a{min-height:33px;padding:6px 10px;font-size:12px}
 .context-profile-facts{white-space:pre-line;overflow-wrap:anywhere}
+.opencode-integrations{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:16px;align-items:start}
+.opencode-integrations .section-head{flex-wrap:wrap}
+.opencode-integrations .section-head h3{margin:0}
+.opencode-integrations [data-integration-feedback]{overflow-wrap:anywhere}
 .context-save-actions{margin-top:16px}
 .status-grid{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}.status-card{min-height:132px;padding:15px 16px}
 .status-card .status-index{display:none}.status-card-top{justify-content:flex-start}.status-card h2{margin-top:8px}.status-card:hover{transform:translateY(-1px)}

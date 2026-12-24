@@ -1,5 +1,6 @@
-const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)]; let busy=false, actionPending=false, refreshing=false, ragSettingsSaving=false, imageChoiceInitialized=false, contextChoiceInitialized=false, backendChoicePending=false, modelChoicePending=false, lastModelRefresh=0, lastRagRefresh=0, ragState=null, ragProfiles=[], ragProfilesLoading=false, ragProfilesError='', suggestionsLoaded=false, actionNotice='', actionNoticeUntil=0, lastCudaCategory=null, searchProfiles=[], searchProfilesError='', openCodeProfiles=[], openCodeProfilesError='';
-let searchProfilesRequest = 0, searchProfilesLoading = false;
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)]; let busy=false, actionPending=false, refreshing=false, ragSettingsSaving=false, imageChoiceInitialized=false, contextChoiceInitialized=false, backendChoicePending=false, modelChoicePending=false, lastModelRefresh=0, lastRagRefresh=0, ragState=null, suggestionsLoaded=false, actionNotice='', actionNoticeUntil=0, lastCudaCategory=null, searchProfiles=[], searchProfilesError='', openCodeProfiles=[], openCodeProfilesError='';
+let profileRequest = 0, openCodeProfilesLoading = false, searchProfilesLoading = false;
+let searchProfilePlatform = '', integrationOperation = null;
 let contextSave = null, savedContextThisSession = null, expectedOperation = null;
 let contextProfileReport = null, contextProfileCheckPending = false;
 let cleanupRequest = null, modelFiles = [];
@@ -191,48 +192,26 @@ async function post(path,data){let r=await fetch(path,{method:'POST',headers:{'c
 function updateRagIntegrationButtons(){
   const connect=$('[data-integration="rag"]'), disconnect=$('[data-integration="rag-undo"]');
   if(!connect||!disconnect)return;
-  const selected=$('#rag-target')?.value;
-  const profile=ragProfiles.find(item=>item.Id===selected);
+  const profile = selectedOpenCodeProfile();
   const available=Boolean(profile?.OpenCode&&profile.OpenCode!=='Not detected');
   const outdated=profile?.RagStatus==='outdated';
   const registered=profile?.RagStatus==='connected'||outdated;
   const conflict=profile?.RagStatus==='conflict';
-  const canConnect=Boolean(available&&!conflict&&ragState?.image_ready&&ragState?.index_ready&&!ragState?.rebuild_required&&!ragState?.missing_sources?.length);
+  const canConnect=Boolean(available&&profile.RagStatus&&!conflict&&ragState?.image_ready&&ragState?.index_ready&&!ragState?.rebuild_required&&!ragState?.missing_sources?.length);
   connect.dataset.ready=String(canConnect);
   disconnect.dataset.ready=String(available&&registered);
   connect.textContent=registered?'Update Local RAG connection':'Connect Local RAG';
-  if(ragProfilesLoading){setReadiness('rag-connection-readiness','neutral','Checking profile');$('#rag-profile-readiness').textContent='Checking Local RAG connection for this profile...'}
-  else if(!profile){setReadiness('rag-connection-readiness','neutral','Choose profile');$('#rag-profile-readiness').textContent=ragProfilesError||'No OpenCode profile found. Refresh profiles or install OpenCode.'}
+  if(openCodeProfilesLoading){setReadiness('rag-connection-readiness','neutral','Checking profile');$('#rag-profile-readiness').textContent='Checking Local RAG connection for this profile...'}
+  else if(!profile){setReadiness('rag-connection-readiness','neutral','Choose profile');$('#rag-profile-readiness').textContent=openCodeProfilesError||'No OpenCode profile found. Refresh profiles or install OpenCode.'}
   else if(!available){setReadiness('rag-connection-readiness','error','OpenCode unavailable');$('#rag-profile-readiness').textContent=profile.Label+' does not have a detected OpenCode installation or config.'}
   else if(conflict){setReadiness('rag-connection-readiness','error','Name conflict');$('#rag-profile-readiness').textContent='This profile already uses the name “localrag” for an entry this app does not manage. Rename or remove that entry in OpenCode config before connecting; it will be left untouched.'}
-  else if(profile.RagStatus==='unknown'){setReadiness('rag-connection-readiness','neutral','Status unavailable');$('#rag-profile-readiness').textContent='Could not inspect the Local RAG entry in this profile. Refresh profiles; connection changes will still be checked before applying.'}
+  else if(!profile.RagStatus||profile.RagStatus==='unknown'){setReadiness('rag-connection-readiness','neutral','Status unavailable');$('#rag-profile-readiness').textContent='Could not inspect the Local RAG entry in this profile. Refresh profiles; connection changes will still be checked before applying.'}
   else if(outdated){setReadiness('rag-connection-readiness','error','Update required');$('#rag-profile-readiness').textContent='This Local RAG entry uses an older launcher. Update it to use Windows Docker Desktop.'}
   else if(registered){setReadiness('rag-connection-readiness','ok','Local RAG registered');$('#rag-profile-readiness').textContent=ragState?.rebuild_required?'Folder settings changed. Rebuild the index before updating the registered entry.':'Local RAG is registered for '+profile.Label+'. Check /mcps in OpenCode to confirm it is connected.'}
   else if(!ragState?.image_ready){setReadiness('rag-connection-readiness','neutral','Setup required');$('#rag-profile-readiness').textContent='Local RAG is not connected to '+profile.Label+'. Build the RAG Docker image before connecting.'}
   else if(!ragState?.index_ready||ragState?.rebuild_required||ragState?.missing_sources?.length){setReadiness('rag-connection-readiness','neutral','Index required');$('#rag-profile-readiness').textContent='Local RAG is not connected to '+profile.Label+'. Build or update the index, and resolve any folder warnings, before connecting.'}
   else{setReadiness('rag-connection-readiness','neutral','Not connected');$('#rag-profile-readiness').textContent='Local RAG is not connected to '+profile.Label+'. Connect affects this profile only; Web Search stays independent.'}
   syncActionButtons();
-}
-function renderRagProfiles(data){
-  const select=$('#rag-target'), previous=select.value;
-  ragProfiles=Array.isArray(data.profiles)?data.profiles:[];
-  ragProfilesError=data.error||'';
-  select.replaceChildren();
-  for(const profile of ragProfiles){
-    const option=document.createElement('option');option.value=profile.Id;
-    const suffix=profile.RagStatus==='connected'?'Local RAG registered':profile.RagStatus==='outdated'?'Local RAG update required':profile.RagStatus==='conflict'?'localrag name conflict':profile.RagStatus==='unknown'?'status unavailable':'Local RAG not registered';
-    option.textContent=profile.Label+' — '+suffix;
-    select.appendChild(option);
-  }
-  if(ragProfiles.some(item=>item.Id===previous))select.value=previous;
-  select.disabled=!ragProfiles.length;
-  updateRagIntegrationButtons();
-}
-async function loadRagProfiles(force=false){
-  ragProfilesLoading=true;$('#rag-target').disabled=true;updateRagIntegrationButtons();
-  try{const data=await get('/api/rag/profiles'+(force?'?refresh=1':''));renderRagProfiles(data)}
-  catch(error){ragProfiles=[];ragProfilesError='Could not check profiles. Use Refresh profiles to try again.';renderRagProfiles({profiles:[],error:ragProfilesError})}
-  finally{ragProfilesLoading=false;$('#rag-target').disabled=!ragProfiles.length;updateRagIntegrationButtons()}
 }
 function renderRagState(state){
   ragState=state||{};
@@ -334,12 +313,11 @@ function status(s) {
   const systemHeadline = dockerReady ? (selectedProfile === 'cuda' ? (s.gpu || 'CUDA GPU') : 'Docker is ready') : (s.docker || 'Docker unavailable');
   const systemDetail = selectedProfile === 'cuda' ? (s.cuda_detail || s.gpu || 'CUDA readiness is unavailable.') : (s.compose_issue || 'Docker and Compose are ready; GPU access is optional in CPU mode.');
   const searchService = s.searxng || {};
-  const selectedSearchProfile = searchProfiles.find(item => String(item.Label || '') === $('#search-target').value) || searchProfiles[0];
-  const searchConfigured = Boolean(selectedSearchProfile?.Configured);
-  const searchCardState = searchProfilesLoading ? 'neutral' : searchService.running ? (searchConfigured ? 'ok' : 'pending') : searchService.state === 'unavailable' ? 'error' : 'neutral';
-  const searchCardLabel = searchProfilesLoading ? 'Checking profile' : searchConfigured ? (searchService.running ? 'Configured' : 'Service stopped') : searchService.running ? 'Ready to install' : searchService.state === 'unavailable' ? 'Docker needed' : 'Optional';
-  const searchCardHeadline = searchConfigured ? 'OpenCode profile configured' : searchService.running ? 'SearXNG is running' : 'Set up local web search';
-  const searchCardDetail = searchService.running ? 'Choose Llama Chat or an OpenCode profile.' : 'Start SearXNG, then choose where to use Web Search.';
+  const searchCardState = searchService.running ? 'ok' : searchService.state === 'unavailable' ? 'error' : 'neutral';
+  const searchCardLabel = searchService.running ? 'Running' : searchService.state === 'unavailable' ? 'Docker needed' : 'Optional';
+  const searchCardHeadline = searchService.running ? 'SearXNG is running' : 'Set up local web search';
+  const searchCardDetail = searchService.running ? 'Manage SearXNG and Llama Chat search.' : 'Start SearXNG to use Web Search.';
+  setReadiness('web-search-readiness', searchCardState, searchCardLabel);
   const statusMarkup =
     statusCard('#requirements-panel','Docker / GPU','00',systemState,systemLabel,systemHeadline,systemDetail,systemReady?'System ready':'Review system checks') +
     statusCard('#backend-panel','Backend','01',backendState,backendLabel,backendHeadline,imageDetail || 'No image selected',needsImage?'Review server image':'View installed image') +
@@ -458,13 +436,10 @@ function status(s) {
   searchStart.disabled = busy || actionPending || searchRunning || searchState === 'unavailable';
   $('[data-action="searxng-stop"]').disabled = busy || actionPending || !searchRunning;
   $('[data-action="searxng-restart"]').disabled = busy || actionPending || !searchRunning;
-  const states = Object.entries(s.integrations || {});
-  $('#integration-status').innerHTML = states.length
-    ? states.map(([key, value]) => '<div class="' + (value.ok ? 'good' : 'bad') + '"><b>' + esc(key) + '</b>: ' + esc(value.message) + '</div>').join('')
-    : 'No integration operation has run in this session.';
   renderDownloadCheckpoints(s.download_checkpoints || []);
   updatePrimaryStep();
-  if (searchProfiles.length) updateSearchProfileReadiness();
+  updateSearchProfileReadiness();
+  updateSavedOpenCodeContext(s);
 }
 function renderDownloadCheckpoints(models) {
   const panel = $('#model-resume');
@@ -505,13 +480,9 @@ function renderContextStatus(s) {
   const next = contextNextStep(s);
   const settingsMessage = hasDraft ? 'Unsaved selection: ' + selected.toLocaleString() + ' tokens. Saved: ' + tokens + ' tokens.'
     : next ? 'Saved context: ' + tokens + ' tokens. ' + next.detail
-    : 'The running service is configured for ' + tokens + ' tokens. The model and request slots determine the context available to each OpenCode chat.';
+    : 'The running service is configured for ' + tokens + ' tokens. The model and request slots determine the context available to each request.';
   const restart = s.service_running && selected !== Number(s.running_context);
-  const profile = selectedContextProfile();
-  const serverOnly = profile && !contextProfileCanUpdate(profile);
-  $('#context-save').textContent = restart
-    ? (serverOnly ? 'Save and restart llama.cpp only' : 'Save and restart')
-    : (serverOnly ? 'Save for llama.cpp only' : 'Save context');
+  $('#context-save').textContent = restart ? 'Save and restart' : 'Save context';
   const feedback = $('#context-next-step');
   if (feedback.textContent !== settingsMessage) feedback.textContent = settingsMessage;
   const jump = $('#context-go-to-service');
@@ -527,7 +498,7 @@ function renderContextStatus(s) {
   serviceMessage.textContent = s.service_running && s.running_context !== s.context
     ? 'Context in current service: ' + Number(s.running_context).toLocaleString() + ' tokens. Saved: ' + tokens + ' tokens.'
     : s.service_running ? 'Service context setting: ' + tokens + ' tokens.' +
-      (contextSavedHere && s.service_state === 'RUNNING' ? ' After the model list refreshes, start a new OpenCode chat to check the updated limit.' : '')
+      (contextSavedHere && s.service_state === 'RUNNING' ? ' Check the live model context to verify the updated limit.' : '')
     : 'Context on next start: ' + tokens + ' tokens.';
 }
 function finishContextSave(o) {
@@ -541,12 +512,10 @@ function finishContextSave(o) {
   if (!s || Number(s.context) !== contextSave.tokens) return;
   savedContextThisSession = contextSave.tokens;
   const applied = contextSave.applied;
-  const skipped = contextSave.skipped;
   contextSave = null;
   renderContextStatus(s);
   if (o.status === 'warning') $('#context-check-result').textContent = o.latest;
-  else if (applied) checkLiveContext(skipped);
-  else if (skipped) $('#context-check-result').textContent = `Saved for llama.cpp only. ${skipped} was not changed. See the profile status above for the next step.`;
+  else if (applied) checkLiveContext();
   else $('#context-check-result').textContent = o.latest || 'Context saved.';
 }
 function renderChatTools(state, serviceURL) {
@@ -619,7 +588,7 @@ function updateContextInput() {
   $('#context').disabled = !custom;
   $('#context').classList.toggle('hidden', !custom);
 }
-async function checkLiveContext(skipped = '') {
+async function checkLiveContext() {
   const feedback = $('#context-check-result');
   feedback.textContent = 'Reading the running llama.cpp context…';
   try {
@@ -628,8 +597,7 @@ async function checkLiveContext(skipped = '') {
     const tokens = value => Number(value).toLocaleString();
     const saved = 'Saved: ' + tokens(report.saved) + ' tokens.';
     const running = report.running ? ' Running allocation: ' + tokens(report.running) + ' tokens.' : '';
-    const profileNotice = skipped ? ` ${skipped} was not changed. See the profile status above.` : '';
-    feedback.textContent = saved + running + ' ' + report.details + profileNotice;
+    feedback.textContent = saved + running + ' ' + report.details;
   } catch {
     feedback.textContent = 'Could not read the context from the manager.';
   }
@@ -669,11 +637,15 @@ function syncActionButtons() {
       continue;
     }
     if (button.id === 'context-profile-check') {
-      button.disabled = locked || contextProfileCheckPending || !selectedContextProfile();
+      button.disabled = locked || contextProfileCheckPending || openCodeProfilesLoading || !selectedOpenCodeProfile();
+      continue;
+    }
+    if (button.id === 'refresh-opencode-profiles' || button.id === 'refresh-diagnostics') {
+      button.disabled = locked || openCodeProfilesLoading || (button.id === 'refresh-diagnostics' && (!selectedOpenCodeProfile() || button.dataset.scanning === 'yes'));
       continue;
     }
     if (button.dataset.integration) {
-      button.disabled = locked || button.dataset.ready === 'false';
+      button.disabled = locked || openCodeProfilesLoading || button.dataset.ready === 'false';
       continue;
     }
     if (button.dataset.ragAction) {
@@ -703,11 +675,24 @@ function syncActionButtons() {
   $('#rag-sources').disabled=locked;
   $('#rag-include-subdirs').disabled=locked;
   $('#rag-browse-folder').disabled=locked;
-  $('#context-profile').disabled = locked;
+  $('#target').disabled = locked || openCodeProfilesLoading || !openCodeProfiles.length;
+}
+function selectedOpenCodeProfile() {
+  return openCodeProfiles.find(profile => profile.Id === $('#target').value);
+}
+function selectedSearchProfile() {
+  const profile = selectedOpenCodeProfile();
+  if (!profile) return undefined;
+  const exact = searchProfiles.find(item => item.Id === profile.Id);
+  if (exact) return exact;
+  // The native shell inventory predates profile IDs and exposes only its local user.
+  if (searchProfilePlatform && searchProfilePlatform !== 'windows' &&
+      openCodeProfiles.length === 1 && !profile.Distro && !profile.Id.startsWith('wsl:') && profile.Id !== 'windows' &&
+      searchProfiles.length === 1 && !searchProfiles[0].Id && !searchProfiles[0].Distro) return searchProfiles[0];
+  return undefined;
 }
 function updateSearchProfileReadiness() {
-  const select = $('#search-target');
-  const profile = searchProfiles.find(item => String(item.Label || item.Id || item.Distro) === select.value) || searchProfiles[0];
+  const profile = selectedSearchProfile();
   const install = $('[data-integration="web-search-install"]');
   const repair = $('[data-integration="web-search-repair"]');
   const undo = $('[data-integration="web-search-undo"]');
@@ -715,7 +700,9 @@ function updateSearchProfileReadiness() {
   const defaultOff = $('[data-integration="web-search-default-off"]');
   if (searchProfilesLoading) {
     for (const button of [install, repair, undo, defaultOn, defaultOff]) button.dataset.ready = 'false';
-    setReadiness('web-search-readiness', 'neutral', 'Checking profile');
+    $('#search-profile-readiness').textContent = 'Checking OpenCode, Docker, and Python for Web Search.';
+    $('#search-default-readiness').textContent = '';
+    setReadiness('opencode-search-readiness', 'neutral', 'Checking profile');
     syncActionButtons();
     return;
   }
@@ -725,8 +712,8 @@ function updateSearchProfileReadiness() {
   const service = window.currentStatus?.searxng || {};
   const serviceRunning = Boolean(service.running);
   if (!profile) {
-    $('#search-profile-readiness').textContent = searchProfilesError || 'No OpenCode profiles were found. Install or open OpenCode, then refresh profiles.';
-    setReadiness('web-search-readiness', service.state === 'unavailable' ? 'error' : 'neutral', service.state === 'unavailable' ? 'Docker needed' : 'Choose profile');
+    $('#search-profile-readiness').textContent = searchProfilesError || (selectedOpenCodeProfile() ? 'Web Search could not inspect the selected profile. Refresh profiles and check Profile diagnostics.' : 'Select an OpenCode profile first.');
+    setReadiness('opencode-search-readiness', 'neutral', 'Profile unavailable');
     install.dataset.ready = 'false';
     repair.dataset.ready = 'false';
     defaultOn.dataset.ready = 'false';
@@ -735,17 +722,17 @@ function updateSearchProfileReadiness() {
     syncActionButtons();
     return;
   }
-  const host = searchProfiles.find(item => item.Label === 'Windows') || searchProfiles[0];
-  const hostReady = window.searchProfilePlatform === 'windows' ? host?.Docker === 'Available' : profile.Docker === 'Available';
+  const host = searchProfiles.find(item => item.Id === 'windows' || item.Label === 'Windows');
+  const hostReady = searchProfilePlatform === 'windows' ? host?.Docker === 'Available' : profile.Docker === 'Available';
   const openCodeReady = ['CLI available', 'Desktop available', 'Config found', 'desktop profile found'].includes(profile.OpenCode);
   const requirementsReady = hostReady && openCodeReady && profile.Docker === 'Available' && profile.Python === 'Available' && !profile.Conflict;
   const canConnect = serviceRunning && requirementsReady;
   const blockers = [];
-  if (service.state === 'unavailable' || !hostReady) blockers.push('Docker Desktop is unavailable on Windows. Start it, verify docker info in Windows PowerShell, then refresh profiles.');
+  if (searchProfilePlatform === 'windows' && (service.state === 'unavailable' || !hostReady)) blockers.push('Docker Desktop is unavailable on Windows. Start it, verify docker info in Windows PowerShell, then refresh profiles.');
   else if (profile.Docker !== 'Available') blockers.push(String(profile.Label).startsWith('WSL:') ? 'Windows Docker Desktop could not be reached from this WSL user. Check WSL Windows app interop; Linux Docker and Docker Desktop WSL Integration are not required.' : 'Docker is unavailable in this profile. Start Docker and verify docker info.');
-  if (!serviceRunning) blockers.push(installed ? 'Start SearXNG before repairing the connection.' : 'Start SearXNG in Step 1, then choose Install.');
-  if (!openCodeReady) blockers.push(profile.Label === 'Windows' ? 'Open or install OpenCode Desktop, or install the CLI, then refresh profiles.' : 'OpenCode was not found for this WSL user. Switch to the user that has OpenCode, then refresh profiles.');
-  if (profile.Python !== 'Available') blockers.push(profile.Label === 'Windows' ? 'The manager Python environment is missing. Restart it from start.bat, then refresh profiles.' : 'Python 3 is required for safe config updates in this WSL profile. Install it, then refresh profiles.');
+  if (!serviceRunning) blockers.push(installed ? 'Start SearXNG before repairing the connection.' : 'Start SearXNG on the Web Search page, then choose Install here.');
+  if (!openCodeReady) blockers.push(profile.Label === 'Windows' ? 'Open or install OpenCode Desktop, or install the CLI, then refresh profiles.' : 'Open or install OpenCode for this user, then refresh profiles.');
+  if (profile.Python !== 'Available') blockers.push(profile.Label === 'Windows' ? 'The manager Python environment is missing. Restart it from start.bat, then refresh profiles.' : 'Python 3 is required for safe config updates in the selected profile. Install it, then refresh profiles.');
   if (profile.Conflict) blockers.push('Another OpenCode MCP entry already uses llama-cpp-web-search. Rename or remove that entry before connecting.');
   let note = blockers.join(' ');
   if (installed) note += (note ? ' ' : '') + 'Web Search MCP is installed. Repair checks the connection. Undo removes the MCP and this app’s default preference.';
@@ -758,124 +745,69 @@ function updateSearchProfileReadiness() {
       : 'No default preference is set. OpenCode can still use the connected MCP when requested.';
   const readinessState = installed ? 'ok' : canConnect ? 'pending' : serviceRunning && !requirementsReady ? 'error' : 'pending';
   const readinessLabel = installed ? (defaultSearch ? 'Connected · default' : 'Connected · optional') : canConnect ? 'Ready to install' : serviceRunning ? 'Needs attention' : 'Start SearXNG first';
-  setReadiness('web-search-readiness', readinessState, readinessLabel);
+  setReadiness('opencode-search-readiness', readinessState, readinessLabel);
   install.dataset.ready = String(canConnect && !installed);
   repair.dataset.ready = String(canConnect && installed);
   defaultOn.dataset.ready = String(installed && profile.Python === 'Available' && !defaultSearch);
   defaultOff.dataset.ready = String(installed && profile.Python === 'Available' && defaultSearch);
   syncActionButtons();
 }
-async function loadSearchProfiles(force = false) {
-  const request = ++searchProfilesRequest;
-  searchProfilesLoading = true;
-  const readiness = $('#search-profile-readiness');
-  const select = $('#search-target');
-  readiness.textContent = 'Checking OpenCode, Docker, and Python for each profile...';
-  select.disabled = true;
-  updateSearchProfileReadiness();
-  try {
-    const data = await get('/api/web-search/profiles' + (force ? '?refresh=1' : ''));
-    if (request !== searchProfilesRequest) return;
-    window.searchProfilePlatform = data.platform || 'linux';
-    searchProfilesError = data.error || '';
-    searchProfiles = Array.isArray(data.profiles) ? data.profiles : [];
-    const previous = select.value;
-    select.replaceChildren();
-    for (const profile of searchProfiles) {
-      const option = document.createElement('option');
-      option.value = String(profile.Label || '');
-      const configState = profile.Configured ? 'MCP connected' + (profile.DefaultSearch ? ' · default' : '') : (profile.OpenCode || 'OpenCode missing');
-      option.textContent = profile.Label + ' - ' + configState + ' - Docker ' + (profile.Docker || 'unknown') + ' - Python ' + (profile.Python || 'unknown') + (profile.Conflict ? ' - name conflict' : '');
-      select.appendChild(option);
-    }
-    if (searchProfiles.some(item => item.Label === previous)) select.value = previous;
-  } catch (error) {
-    if (request !== searchProfilesRequest) return;
-    searchProfilesError = 'Could not check profiles. Use Refresh profiles to try again.';
-    searchProfiles = [];
-  } finally {
-    if (request === searchProfilesRequest) {
-      searchProfilesLoading = false;
-      select.disabled = !searchProfiles.length;
-      updateSearchProfileReadiness();
-      if (window.currentStatus) status(window.currentStatus);
-    }
-  }
-}
 function updateOpenCodeProfileReadiness() {
-  const select = $('#target');
-  const profile = openCodeProfiles.find(item => item.Id === select.value) || openCodeProfiles[0];
+  const profile = selectedOpenCodeProfile();
   const detected = Boolean(profile?.OpenCode && profile.OpenCode !== 'Not detected');
-  if (profile) select.value = profile.Id;
-  $('#opencode-profile-readiness').textContent = profile
-    ? profile.Label + ' selected · ' + (profile.OpenCode || 'OpenCode not detected') +
-      (profile.Configured ? ' · llama.cpp integration configured' : '') +
-      '. Restart OpenCode after connecting or undoing an integration.'
-    : openCodeProfilesError || 'No OpenCode profile was detected. Install or open OpenCode, then refresh profiles.';
-  setReadiness('opencode-readiness',profile?.Configured?'ok':'neutral',profile?.Configured?'Connected':detected?'Available':'Optional');
-  $('[data-integration="opencode"]').dataset.ready = String(detected);
+  $('#opencode-profile-readiness').textContent = openCodeProfilesLoading
+    ? 'Checking Windows, macOS, Linux, and WSL OpenCode profiles.'
+    : profile ? profile.Label + ' · ' + (profile.OpenCode || 'OpenCode not detected')
+      : openCodeProfilesError || 'No OpenCode profile was detected. Install or open OpenCode, then refresh profiles.';
+  setReadiness('opencode-readiness', profile?.Configured ? 'ok' : 'neutral',
+    profile?.Configured ? 'Connected' : detected ? 'Ready to connect' : 'Unavailable');
+  for (const link of $$('[data-profile-link]')) {
+    link.textContent = profile ? 'Profile: ' + profile.Label : 'Choose profile';
+  }
+  const connect = $('[data-integration="opencode"]');
+  connect.dataset.ready = String(detected);
+  connect.textContent = profile?.Configured ? 'Update model library' : 'Connect model library';
   $('[data-integration="opencode-undo"]').dataset.ready = String(Boolean(profile?.Configured));
   updateRagIntegrationButtons();
-  syncActionButtons();
-}
-function selectedContextProfile() {
-  return openCodeProfiles.find(profile => profile.Id === $('#context-profile').value);
+  updateSearchProfileReadiness();
+  updateContextProfileNote();
 }
 function contextProfileCanUpdate(profile) {
   return contextProfileReport?.id === profile.Id ? contextProfileReport.status === 'ready' : Boolean(profile.Configured);
 }
+function updateSavedOpenCodeContext(status) {
+  const tokens = Number(status.context);
+  $('#opencode-context-saved').textContent = Number.isInteger(tokens) && tokens >= 512
+    ? tokens.toLocaleString() + ' tokens saved for llama.cpp. Sync this value to the selected profile’s model library.'
+    : 'Open Settings to save a llama.cpp context before syncing.';
+}
 function updateContextProfileNote() {
-  const profile = selectedContextProfile();
+  const profile = selectedOpenCodeProfile();
   const report = profile && contextProfileReport?.id === profile.Id ? contextProfileReport : null;
-  let tone = 'neutral', label = 'llama.cpp only';
-  let note = 'Saving changes the llama.cpp setting and leaves OpenCode profiles as they are.';
+  const ready = Boolean(profile && contextProfileCanUpdate(profile));
+  let label = 'Choose a profile';
+  let note = 'Select an OpenCode profile above.';
   if (profile) {
-    const ready = contextProfileCanUpdate(profile);
-    tone = ready ? 'ok' : 'error';
-    label = ready ? 'Model library connected' : report && report.status !== 'not-connected' ? 'Profile needs attention' : 'Model library not connected';
+    label = ready ? 'Ready to sync' : report && report.status !== 'not-connected' ? 'Profile needs attention' : 'Model library required';
     note = report?.message || (ready
-      ? 'Saving also updates model discovery for this profile.'
-      : profile.OpenCode === 'Not detected'
-        ? 'OpenCode was not detected for this profile. Open or install it in that environment, then refresh profiles.'
-        : 'Open model library setup, select this profile, and click Connect model library. You can save for llama.cpp only in the meantime.');
+      ? 'Sync updates model discovery for this profile. Open a new OpenCode chat to check the new limit.'
+      : 'Connect the model library for ' + profile.Label + ' above, then sync the context.');
   } else if (openCodeProfilesError) {
     label = 'Profile check unavailable';
-    note = 'Could not load OpenCode profiles. Refresh profiles, or save the llama.cpp setting by itself.';
-  } else if (!openCodeProfiles.length) {
-    label = 'No profiles detected';
-    note = 'Open OpenCode on the machine or in WSL, then refresh profiles. You can still save the llama.cpp setting.';
+    note = openCodeProfilesError;
   }
-  setReadiness('context-profile-status', tone, label);
+  setReadiness('context-profile-status', ready ? 'ok' : profile ? 'pending' : 'neutral', label);
   $('#context-profile-note').textContent = note;
-  if (window.currentStatus) renderContextStatus(window.currentStatus);
+  $('[data-integration="opencode-context-sync"]').dataset.ready = String(ready);
   syncActionButtons();
-}
-function renderContextProfiles() {
-  const select = $('#context-profile');
-  const previous = select.value;
-  select.replaceChildren(new Option('llama.cpp only', ''));
-  for (const profile of openCodeProfiles) {
-    select.add(new Option(profile.Label + (profile.Configured ? '' : ' · model library not connected'), profile.Id));
-  }
-  if (openCodeProfiles.some(profile => profile.Id === previous)) select.value = previous;
-  resetContextProfileCheck();
 }
 function resetContextProfileCheck() {
   contextProfileReport = null;
   $('#context-profile-details').hidden = true;
   updateContextProfileNote();
 }
-$('#context-profile').onchange = resetContextProfileCheck;
-$('#context-profile-refresh').onclick = () => loadOpenCodeProfiles(true);
-$('#context-profile-setup').onclick = () => {
-  const profile = selectedContextProfile();
-  if (profile) {
-    $('#target').value = profile.Id;
-    updateOpenCodeProfileReadiness();
-  }
-};
 $('#context-profile-check').onclick = async () => {
-  const profile = selectedContextProfile();
+  const profile = selectedOpenCodeProfile();
   if (!profile || contextProfileCheckPending) return;
   const details = $('#context-profile-details');
   details.hidden = false;
@@ -886,7 +818,7 @@ $('#context-profile-check').onclick = async () => {
   syncActionButtons();
   try {
     const data = await get('/api/context-profile?profile=' + encodeURIComponent(profile.Id));
-    if (selectedContextProfile()?.Id !== profile.Id) return;
+    if (selectedOpenCodeProfile()?.Id !== profile.Id) return;
     if (data.error) throw new Error(data.error);
     contextProfileReport = {...data, id:profile.Id};
     $('#context-profile-check-message').textContent = data.message;
@@ -895,35 +827,72 @@ $('#context-profile-check').onclick = async () => {
     if (Number.isInteger(data.fallback)) facts.push('Saved fallback: ' + data.fallback.toLocaleString() + ' tokens per request');
     $('#context-profile-check-facts').textContent = facts.join('\n');
   } catch (error) {
-    if (selectedContextProfile()?.Id === profile.Id) $('#context-profile-check-message').textContent = error.message || 'Could not check the profile.';
+    if (selectedOpenCodeProfile()?.Id === profile.Id) $('#context-profile-check-message').textContent = error.message || 'Could not check the profile.';
   } finally {
     contextProfileCheckPending = false;
     updateContextProfileNote();
   }
 };
 async function loadOpenCodeProfiles(force = false) {
+  const request = ++profileRequest;
+  const query = force ? '?refresh=1' : '';
   const select = $('#target');
-  $('#opencode-profile-readiness').textContent = 'Checking Windows, macOS, Linux, and WSL OpenCode profiles…';
-  select.disabled = true;
+  const previous = select.value;
+  openCodeProfilesLoading = true;
+  searchProfilesLoading = true;
+  resetContextProfileCheck();
+  updateOpenCodeProfileReadiness();
+  const search = (async () => {
+    try {
+      const data = await get('/api/web-search/profiles' + query);
+      if (request !== profileRequest) return;
+      searchProfilePlatform = data.platform || '';
+      searchProfilesError = data.error || '';
+      searchProfiles = Array.isArray(data.profiles) ? data.profiles : [];
+    } catch {
+      if (request !== profileRequest) return;
+      searchProfilesError = 'Could not check Web Search profiles. Refresh profiles to retry.';
+      searchProfiles = [];
+    } finally {
+      if (request === profileRequest) {
+        searchProfilesLoading = false;
+        updateSearchProfileReadiness();
+      }
+    }
+  })();
   try {
-    const data = await get('/api/opencode/profiles' + (force ? '?refresh=1' : ''));
+    let data;
+    try {
+      data = await get('/api/rag/profiles' + query);
+      if (!data.profiles?.length) throw new Error('RAG profile inventory unavailable');
+    } catch {
+      data = await get('/api/opencode/profiles' + query);
+    }
+    if (request !== profileRequest) return;
     openCodeProfilesError = data.error || '';
     openCodeProfiles = Array.isArray(data.profiles) ? data.profiles : [];
-    const previous = select.value;
-    select.replaceChildren();
-    for (const profile of openCodeProfiles) {
-      select.add(new Option(profile.Label + ' · ' + (profile.OpenCode || 'OpenCode profile') +
-        (profile.Configured ? ' · llama.cpp connected' : ''), profile.Id));
-    }
-    if (openCodeProfiles.some(profile => profile.Id === previous)) select.value = previous;
-    select.disabled = !openCodeProfiles.length;
   } catch {
-    openCodeProfilesError = 'Could not check OpenCode profiles. Use Refresh profiles to try again.';
+    if (request !== profileRequest) return;
+    openCodeProfilesError = 'Could not check OpenCode profiles. Refresh profiles to retry.';
     openCodeProfiles = [];
   } finally {
-    updateOpenCodeProfileReadiness();
-    renderContextProfiles();
+    if (request === profileRequest) {
+      const options = openCodeProfiles.map(profile => new Option(profile.Label + ' · ' + (profile.OpenCode || 'OpenCode profile'), profile.Id));
+      select.replaceChildren(...(options.length ? options : [new Option('No OpenCode profiles available', '')]));
+      if (openCodeProfiles.some(profile => profile.Id === previous)) select.value = previous;
+      else if (options.length && (previous || options.length > 1)) {
+        select.prepend(new Option('Choose an OpenCode profile', ''));
+        select.value = '';
+      }
+      if (select.value !== previous) {
+        for (const feedback of $$('[data-integration-feedback]')) feedback.hidden = true;
+      }
+      openCodeProfilesLoading = false;
+      resetDiagnostics();
+      updateOpenCodeProfileReadiness();
+    }
   }
+  await search;
 }
 function backendSelectionChanged() {
   const s = window.currentStatus || {};
@@ -971,21 +940,23 @@ function operation(result) {
     banner.textContent = noticeIsCurrent ? actionNotice : message;
     led.className = 'activity-led ' + (noticeIsCurrent ? 'failed' : tone);
   }
-  if (!result.running && result.success !== null && diagnosticOperation !== result.started &&
-      /Installing Web Search|Repairing Web Search|Connecting Web Search|Configuring opencode|Connecting Local RAG|Disconnecting Local RAG|Removing Web Search|Removing Local RAG|Undoing /.test(result.name || '')) {
+  if (!result.running && typeof result.success === 'boolean' && diagnosticOperation !== result.started &&
+      /Installing Web Search|Repairing Web Search|Connecting Web Search|Configuring OpenCode|Connecting Local RAG|Disconnecting Local RAG|Removing Web Search|Removing Local RAG|Undoing |Making SearXNG the default|Clearing the default search/.test(result.name || '')) {
     diagnosticOperation = result.started;
-    if (/Web Search|default search preference/i.test(result.name || '')) loadSearchProfiles(true);
-    else if (result.name === 'Removing Local RAG') {
-      loadRagState(true);
-      loadRagProfiles(true);
-    } else if (/Local RAG/.test(result.name || '')) {
-      const selected=ragProfiles.find(item=>item.Id===$('#rag-target').value);
-      $('#rag-action-feedback').textContent=result.success===true
-        ? (result.name.includes('Disconnecting')?'Local RAG entry removed from ':'Local RAG entry saved for ')+(selected?.Label||'the selected profile')+'. Restart OpenCode to apply the change.'
-        : 'Local RAG connection did not complete. Review Live activity for details.';
-      loadRagProfiles(true);
-    } else loadOpenCodeProfiles();
-    if (activeWorkspace === 'opencode') scanDiagnostics();
+    if (result.name === 'Removing Local RAG') loadRagState(true);
+    loadOpenCodeProfiles(true);
+  }
+  if (integrationOperation && result.started === integrationOperation.started && !result.running) {
+    const {name, profile} = integrationOperation;
+    if (selectedOpenCodeProfile()?.Id === profile.Id) {
+      const completed = result.success === true;
+      showIntegrationFeedback(name, profile, completed
+        ? (name === 'opencode-context-sync' && result.latest ? result.latest : 'Change saved. Restart OpenCode to apply it.')
+        : (result.latest || 'The operation failed. Open Activity for details.'), !completed);
+    }
+    integrationOperation = null;
+    resetDiagnostics();
+    if (name === 'opencode-context-sync') resetContextProfileCheck();
   }
   finishContextSave(result);
   syncActionButtons();
@@ -1062,16 +1033,33 @@ async function refresh(forceModels = false) {
   }
 }
 function announceActionError(message){actionNotice=message;actionNoticeUntil=Date.now()+15000;let e=$('#operation');e.className='op failed';e.textContent=message;$('#activity-led').className='activity-led failed'}
-async function action(name, data = {}, contextSkipped = '') {
+function integrationPanel(name) {
+  if (name.startsWith('web-search-')) return '#opencode-web-search';
+  if (name === 'rag' || name === 'rag-undo') return '#opencode-local-rag';
+  if (name === 'opencode-context-sync') return '#opencode-context';
+  if (name === 'opencode' || name === 'opencode-undo') return '#opencode-model-library';
+  return '';
+}
+function showIntegrationFeedback(name, profile, message, failed = false) {
+  const panel = integrationPanel(name);
+  if (!panel) return;
+  const feedback = $(panel + ' [data-integration-feedback]');
+  feedback.textContent = profile.Label + ' · ' + message;
+  feedback.classList.toggle('bad', failed);
+  feedback.hidden = false;
+}
+async function action(name, data = {}) {
   if (busy || actionPending) return;
   actionPending = true;
   expectedOperation = null;
   actionNotice = '';
   syncActionButtons();
+  const integrationProfile = integrationPanel(name) && selectedOpenCodeProfile();
   const labels = {
     'chat-tool':'Saving Llama Chat tool settings',
     'check-cuda':'Checking CUDA and Docker', install:'Installing server image', model:'Preparing model',
     start:'Starting llama.cpp', stop:'Stopping llama.cpp', restart:'Restarting llama.cpp',
+    'opencode-context-sync':'Syncing context to OpenCode',
     context:'Saving context window', 'context-apply':'Saving context and restarting llama.cpp',
     'web-search-install':'Installing Web Search', 'web-search-repair':'Repairing Web Search',
     'web-search-undo':'Undoing Web Search', 'web-search-default-on':'Setting SearXNG as default search',
@@ -1088,26 +1076,20 @@ async function action(name, data = {}, contextSkipped = '') {
   $('#operation').className = 'op running';
   $('#operation').textContent = 'Sending request: ' + (labels[name] || name);
   $('#activity-led').className = 'activity-led running';
+  if (integrationProfile) showIntegrationFeedback(name, integrationProfile, (labels[name] || name) + '…');
   try {
     const result = await post('/api/action', {...data, action:name});
     if (result.error) {
       actionPending = false;
       await refresh(true);
       announceActionError(result.error);
-      if (name.startsWith('web-search-')) {
-        focusPanel('#web-search-panel');
-        loadSearchProfiles(true);
-      } else if (name === 'rag-undo') {
-        focusPanel('#rag-panel');
-        $('#rag-action-feedback').textContent=result.error;
-        loadRagProfiles(true);
+      if (integrationProfile) {
+        focusPanel(integrationPanel(name));
+        showIntegrationFeedback(name, integrationProfile, result.error, true);
+        loadOpenCodeProfiles(true);
       } else if (name.startsWith('rag-')) {
         focusPanel('#rag-panel');
         loadRagState(true);
-      } else if (name === 'rag') {
-        focusPanel('#rag-panel');
-        $('#rag-action-feedback').textContent=result.error;
-        loadRagProfiles(true);
       } else if (name === 'model') {
         $('#model-feedback').textContent = result.error;
         focusPanel(result.error.includes('Step 1') ? '#backend-panel' : '#model-panel');
@@ -1119,15 +1101,18 @@ async function action(name, data = {}, contextSkipped = '') {
     }
     if (!Number.isFinite(result.started)) throw new Error('Missing operation acknowledgement');
     expectedOperation = result.started;
+    if (integrationProfile) integrationOperation = {name, profile:integrationProfile, started:result.started};
     if (name === 'model' && window.currentStatus?.router_mode) modelChoicePending = false;
     if (name === 'context' || name === 'context-apply') {
-      contextSave = {started:result.started, tokens:Number(data.context), applied:name === 'context-apply', skipped:contextSkipped};
+      contextSave = {started:result.started, tokens:Number(data.context), applied:name === 'context-apply'};
     }
     await refresh(true);
   } catch {
     actionPending = false;
     expectedOperation = null;
-    announceActionError('Could not confirm the action with the manager. Check Activity before trying again.');
+    const message = 'Could not confirm the action with the manager. Check Activity before trying again.';
+    announceActionError(message);
+    if (integrationProfile) showIntegrationFeedback(name, integrationProfile, message, true);
   } finally {
     syncActionButtons();
   }
@@ -1152,11 +1137,7 @@ $('#settings-form').onsubmit = event => {
     $('#context').focus();
     return;
   }
-  const profile = selectedContextProfile();
-  const canUpdate = profile && contextProfileCanUpdate(profile);
-  action(window.currentStatus?.service_running ? 'context-apply' : 'context', {
-    context, context_profile:canUpdate ? profile.Id : ''
-  }, profile && !canUpdate ? profile.Label : '');
+  action(window.currentStatus?.service_running ? 'context-apply' : 'context', {context});
 };
 const cleanupReviews = {
   'delete-model': {title:'Delete this model file?', phrase:'DELETE MODEL', button:'Delete model file'},
@@ -1234,13 +1215,12 @@ $('#clear-log').onclick = async () => {
     $('#activity-feedback').textContent = 'Could not clear activity history.';
   }
 };
-$$('[data-integration]').forEach(b=>b.onclick=()=>{
-  const integration=b.dataset.integration;
-  const target=integration.startsWith('web-search-')?$('#search-target').value.trim():integration.startsWith('rag')?$('#rag-target').value.trim():$('#target').value.trim();
-  const profile=ragProfiles.find(item=>item.Id===target);
-  if(integration==='rag')$('#rag-action-feedback').textContent='Connecting Local RAG to '+(profile?.Label||'the selected OpenCode profile')+'...';
-  if(integration==='rag-undo')$('#rag-action-feedback').textContent='Disconnecting Local RAG from '+(profile?.Label||'the selected OpenCode profile')+'...';
-  action(integration,{target});
+$$('[data-integration]').forEach(button => button.onclick = () => {
+  const name = button.dataset.integration;
+  const profile = selectedOpenCodeProfile();
+  const search = name.startsWith('web-search-') ? selectedSearchProfile() : null;
+  const target = name.startsWith('web-search-') ? search?.Id || search?.Label : profile?.Id;
+  if (target) action(name, {target});
 });
 async function saveRagSources(){
   if(ragSettingsSaving)return;
@@ -1295,7 +1275,13 @@ $('#rag-browse-folder').onclick=async()=>{
   }catch(error){$('#rag-source-feedback').textContent='Could not open the system folder picker. You can enter an absolute path instead.'}
   finally{ragSettingsSaving=false;syncActionButtons()}
 };
-$('#search-target').onchange=()=>{updateSearchProfileReadiness();if(window.currentStatus)status(window.currentStatus)};$('#refresh-search-profiles').onclick=()=>loadSearchProfiles(true);$('#target').onchange=updateOpenCodeProfileReadiness;$('#refresh-opencode-profiles').onclick=()=>loadOpenCodeProfiles(true);$('#rag-target').onchange=()=>{$('#rag-action-feedback').textContent='';updateRagIntegrationButtons()};$('#refresh-rag-profiles').onclick=()=>loadRagProfiles(true);
+$('#target').onchange = () => {
+  for (const feedback of $$('[data-integration-feedback]')) feedback.hidden = true;
+  resetContextProfileCheck();
+  resetDiagnostics();
+  updateOpenCodeProfileReadiness();
+};
+$('#refresh-opencode-profiles').onclick = () => loadOpenCodeProfiles(true);
 function renderDiagnosticReport(container, report) {
   container.innerHTML = '';
   for (const root of report.roots) {
@@ -1323,18 +1309,30 @@ function renderDiagnosticReport(container, report) {
     container.append(row);
   }
 }
-async function scanDiagnostics(force = false) {
+let diagnosticsGeneration = 0;
+function resetDiagnostics() {
+  diagnosticsGeneration++;
+  $('#diagnostic-profiles').replaceChildren();
+  $('#diagnostic-status').textContent = selectedOpenCodeProfile()
+    ? 'Scan the selected profile to see its config files and run live checks.'
+    : 'Choose an OpenCode profile above to run diagnostics.';
+}
+async function scanDiagnostics() {
   const button = $('#refresh-diagnostics');
   const statusLine = $('#diagnostic-status');
   const list = $('#diagnostic-profiles');
-  if (button.dataset.scanning === 'yes') return;
+  const selected = selectedOpenCodeProfile();
+  if (!selected || button.dataset.scanning === 'yes') return;
+  const generation = diagnosticsGeneration;
   button.dataset.scanning = 'yes';
-  statusLine.textContent = 'Scanning Windows and Linux user profiles. WSL may take a moment to respond.';
+  syncActionButtons();
+  statusLine.textContent = 'Scanning ' + selected.Label + '. WSL may take a moment to respond.';
   try {
-    const data = await get('/api/integration-diagnostics' + (force ? '?refresh=1' : ''));
+    const data = await get('/api/integration-diagnostics?refresh=1&profile=' + encodeURIComponent(selected.Id));
+    if (generation !== diagnosticsGeneration) return;
     if (data.error) throw new Error(data.error);
     list.replaceChildren();
-    for (const profile of data.profiles) {
+    for (const profile of data.profiles.filter(profile => profile.id === selected.Id)) {
       const card = document.createElement('article');
       card.className = 'search-step';
       card.style.marginBottom = '12px';
@@ -1383,13 +1381,15 @@ async function scanDiagnostics(force = false) {
       card.append(title, report, location, actions, feedback);
       list.append(card);
     }
-    statusLine.textContent = data.profiles.length ? 'Profile files scanned. Run live checks to verify connectivity.' : 'No OpenCode profiles were found.';
+    statusLine.textContent = list.childElementCount ? 'Profile files scanned. Run live checks to verify connectivity.' : 'The selected profile could not be inspected. Refresh profiles and retry.';
     if (data.warning) statusLine.textContent += ' ' + data.warning;
   } catch (error) {
-    statusLine.textContent = error.message;
-  } finally { button.dataset.scanning = 'no'; }
+    if (generation === diagnosticsGeneration) statusLine.textContent = error.message;
+  } finally {
+    button.dataset.scanning = 'no';
+    syncActionButtons();
+  }
 }
-$('#refresh-diagnostics').onclick = () => scanDiagnostics(true);
-if (activeWorkspace === 'opencode') setTimeout(() => scanDiagnostics(), 0);
+$('#refresh-diagnostics').onclick = scanDiagnostics;
 watchActivity();
-refresh(true);loadSearchProfiles();loadOpenCodeProfiles();loadRagProfiles();setInterval(()=>refresh(false),4000);
+refresh(true);loadOpenCodeProfiles();setInterval(()=>refresh(false),4000);
