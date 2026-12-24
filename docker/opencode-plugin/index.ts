@@ -152,16 +152,18 @@ async function requestModels(settings: Settings) {
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 4000)
   try {
-    const rootPropsRequest = requestProps(baseURL, controller.signal)
+    const rootProps = await requestProps(baseURL, controller.signal)
+    const router = rootProps?.role === "router" ||
+      (!validContext(rootProps?.default_generation_settings?.n_ctx) && settings.routerMode)
     let response: Response
     let payload: any
     let rows: LlamaModel[]
-    if (settings.routerMode) {
+    if (router) {
       response = await fetch(`${baseURL}/models`, { signal: controller.signal })
       payload = response.ok ? await response.json() : null
       rows = Array.isArray(payload?.data) ? payload.data : []
     } else rows = []
-    if (!settings.routerMode || rows.length === 0) {
+    if (!router || rows.length === 0) {
       response = await fetch(`${baseURL}/v1/models`, { signal: controller.signal })
       if (!response.ok) return null
       payload = await response.json()
@@ -169,9 +171,6 @@ async function requestModels(settings: Settings) {
     }
     const providerID = Provider.ID.make("llama-cpp")
     const models = new Map<string, ReturnType<typeof Model.Info.default>>()
-    const rootProps = await rootPropsRequest
-    const router = rootProps?.role === "router" ||
-      (!validContext(rootProps?.default_generation_settings?.n_ctx) && settings.routerMode)
     await Promise.all(rows.map(async (row) => {
       if (typeof row?.id !== "string" || row.id.length === 0) return
       const id = row.id
@@ -217,7 +216,7 @@ async function requestModels(settings: Settings) {
 export default Plugin.define({
   id: "llama-cpp.model-discovery",
   async setup(ctx) {
-    const settings = await readSettings()
+    let settings = await readSettings()
     if (settings.wslHost) settings.baseURL = await currentWslHost(settings)
     const providerID = Provider.ID.make("llama-cpp")
     let models = await requestModels(settings) ?? []
@@ -233,6 +232,16 @@ export default Plugin.define({
         models,
       })
     })
+    // Apply the server-derived budget to discovered llama.cpp models in the
+    // final model registry, too. Old static limits can outlive a provider update.
+    const modelRegistration = await ctx.model.transform((editor) => {
+      for (const model of models) {
+        if (!editor.get(providerID, model.id)) continue
+        editor.update(providerID, model.id, (draft) => {
+          draft.limit = { ...draft.limit, ...model.limit }
+        })
+      }
+    })
 
     let refreshing = false
     const refresh = async () => {
@@ -241,20 +250,27 @@ export default Plugin.define({
       try {
         // WSL NAT can assign a different Windows-host gateway after networking
         // restarts. Resolve it for every inventory refresh, not just at startup.
-        const activeSettings = settings.wslHost
-          ? { ...settings, baseURL: await currentWslHost(settings) }
-          : settings
+        const activeSettings = await readSettings()
+        if (activeSettings.wslHost) activeSettings.baseURL = await currentWslHost(activeSettings)
         const updated = await requestModels(activeSettings)
         if (updated === null) return
         const endpointChanged = settings.baseURL !== activeSettings.baseURL
         const inventoryChanged = JSON.stringify(updated) !== JSON.stringify(models)
         if (endpointChanged) console.info(`[llama.cpp model discovery] WSL route changed; using ${activeSettings.baseURL}.`)
-        settings.baseURL = activeSettings.baseURL
-        if (inventoryChanged) {
-          console.info(`[llama.cpp model discovery] Model list updated (${updated.length} model(s)).`)
+        if (inventoryChanged || endpointChanged) {
+          const previousSettings = settings
+          const previousModels = models
+          settings = activeSettings
+          models = updated
+          try {
+            await ctx.provider.reload()
+          } catch (error) {
+            settings = previousSettings
+            models = previousModels
+            throw error
+          }
+          if (inventoryChanged) console.info(`[llama.cpp model discovery] Model list or context limits updated (${models.length} model(s)).`)
         }
-        models = updated
-        if (inventoryChanged || endpointChanged) await ctx.provider.reload()
       } finally {
         refreshing = false
       }
@@ -266,6 +282,7 @@ export default Plugin.define({
     }), 5_000)
     return async () => {
       clearInterval(timer)
+      await modelRegistration.dispose()
       await providerRegistration.dispose()
     }
   },

@@ -112,8 +112,8 @@ def get_json(url):
         return json.loads(response.read(2_000_000))
 
 
-def describe_model_context(base, rows):
-    """Report the configured router window and a measured active-model window."""
+def describe_model_context(base, rows=None):
+    """Report the server allocation and the live window of a loaded model."""
     try:
         props = get_json(base + "/props")
         if not isinstance(props, dict):
@@ -122,7 +122,11 @@ def describe_model_context(base, rows):
         context = configured.get("context")
         slots = configured.get("parallel")
         measured = (props.get("default_generation_settings") or {}).get("n_ctx")
+        model_name = props.get("model_alias")
         if props.get("role") == "router":
+            if rows is None:
+                inventory = get_json(base + "/models")
+                rows = inventory.get("data") or []
             active = next((row.get("id") for row in rows if isinstance(row, dict)
                            and isinstance(row.get("status"), dict) and row["status"].get("value") == "loaded"), None)
             if active:
@@ -130,17 +134,19 @@ def describe_model_context(base, rows):
                     query = urlencode({"model": active, "autoload": "false"})
                     model_props = get_json(base + "/props?" + query)
                     measured = (model_props.get("default_generation_settings") or {}).get("n_ctx")
+                    model_name = active
                 except (OSError, ValueError, AttributeError):
                     pass
         summary = []
         if isinstance(context, int) and context > 0:
             summary.append(f"Server configured for {context:,} tokens across {slots} request slot(s)")
         if isinstance(measured, int) and measured > 0:
-            summary.append(f"loaded model reports {measured:,} tokens per request")
+            model_label = model_name if isinstance(model_name, str) and model_name else "Loaded model"
+            summary.append(f"{model_label} reports {measured:,} tokens per request")
         else:
             summary.append("per-request limit unavailable until a model is loaded")
         return ". ".join(summary) + "."
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, TypeError):
         return ""
 
 

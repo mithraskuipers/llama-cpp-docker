@@ -1,9 +1,10 @@
 param(
     [switch]$UndoAll,
     [switch]$ListTargetsJson,
-    [ValidateSet('configure','undo','reset-profile')][string]$Action,
+    [ValidateSet('configure','undo','reset-profile','sync-context')][string]$Action,
     [string]$Target,
     [switch]$ConfirmReset,
+    [switch]$RequireWindowsProfile,
     [ValidateSet('current','router')][string]$DiscoveryMode
 )
 
@@ -276,10 +277,24 @@ $port = Get-PublishedLlamaPort $configuredPort
 if ($port -ne $configuredPort -and -not $ListTargetsJson) { Write-Host "Docker reports the live llama.cpp port as $port (manager setting was $configuredPort)." -ForegroundColor Cyan }
 $context = 8192
 [void][int]::TryParse((Get-EnvValue 'LLAMA_CTX' '8192'), [ref]$context)
+$parallel = 1
+[void][int]::TryParse((Get-EnvValue 'LLAMA_PARALLEL' '1'), [ref]$parallel)
+$contextPerRequest = [int][Math]::Max(512, [Math]::Floor($context / [Math]::Max(1, $parallel)))
 $routerMode = (Get-EnvValue 'LLAMA_ROUTER_MODE' 'false') -match '^(?i:true|yes|1|on)$'
 $windowsCommand = Get-Command opencode -ErrorAction SilentlyContinue
 $windowsConfigBase = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $env:USERPROFILE '.config' }
 $windowsConfig = Join-Path $windowsConfigBase 'opencode'
+if ($windowsCommand) {
+    foreach ($arguments in @(@('debug','paths','config'), @('path','config'))) {
+        try {
+            $reported = & $windowsCommand.Source @arguments 2>$null | Select-Object -Last 1
+            if ($LASTEXITCODE -eq 0 -and $reported -and [System.IO.Path]::IsPathRooted($reported)) {
+                if (Test-Path -LiteralPath $reported -PathType Container) { $windowsConfig = $reported; break }
+                if (Test-Path -LiteralPath $reported -PathType Leaf) { $windowsConfig = Split-Path -Parent $reported; break }
+            }
+        } catch { }
+    }
+}
 $desktopCandidates = @(
     (Join-Path $env:LOCALAPPDATA 'Programs/opencode-desktop/opencode-desktop.exe'),
     (Join-Path $env:LOCALAPPDATA 'Programs/opencode-desktop/OpenCode.exe'),
@@ -287,6 +302,31 @@ $desktopCandidates = @(
 )
 $windowsDesktop = $desktopCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 $windowsPluginDirectory = Join-Path $windowsConfig 'plugins'
+if ($Action -eq 'sync-context') {
+    $settingsPath = Join-Path $windowsPluginDirectory 'llama-cpp-discovery.settings.json'
+    $pluginPath = Join-Path $windowsPluginDirectory 'llama-cpp-discovery.ts'
+    $manifestPath = Join-Path $windowsPluginDirectory 'llama-cpp-docker.manifest'
+    if (-not (Test-Path -LiteralPath $settingsPath) -or -not (Test-Path -LiteralPath $manifestPath)) {
+        if ($RequireWindowsProfile) {
+            Write-Host "Connect the Windows model library under OpenCode to install the managed discovery settings in $windowsConfig."
+            exit 1
+        }
+        exit 0
+    }
+    if (-not (Test-ManagedFiles $windowsPluginDirectory)) {
+        Write-Host 'Windows OpenCode discovery files were customized. Review the Windows profile before updating its context settings.'
+        exit 1
+    }
+    $settings = Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
+    $baseURL = "http://127.0.0.1:$port"
+    $bundledPlugin = Join-Path $root 'docker/opencode-plugin/index.ts'
+    if ($settings.context -eq $contextPerRequest -and $settings.baseURL -eq $baseURL -and
+        $settings.routerMode -eq $routerMode -and (Test-Path -LiteralPath $pluginPath) -and
+        (Get-FileHashHex $pluginPath) -eq (Get-FileHashHex $bundledPlugin)) { exit 0 }
+    Install-WindowsPlugin $baseURL $contextPerRequest $routerMode
+    Write-Host "Saved $contextPerRequest tokens per request for Windows OpenCode model discovery. OpenCode uses the loaded model's live limit when available."
+    exit 0
+}
 $windowsPluginPresent = (Test-Path (Join-Path $windowsPluginDirectory 'llama-cpp-docker.manifest')) -or (Test-Path (Join-Path $windowsPluginDirectory 'llama-cpp-discovery.ts'))
 $windowsAvailable = [bool]$windowsCommand -or [bool]$windowsDesktop -or (Test-Path -LiteralPath $windowsConfig)
 $script:wslCommand = Get-Command wsl.exe -ErrorAction SilentlyContinue
@@ -566,7 +606,7 @@ foreach ($profile in $installWslProfiles) {
     $profile | Add-Member -NotePropertyName BaseURL -NotePropertyValue $wslURL
 }
 if ($installWindows) {
-    Install-WindowsPlugin $windowsURL $context $enableRouter
+    Install-WindowsPlugin $windowsURL $contextPerRequest $enableRouter
     Add-SetupTarget $state 'windows'
     Write-SetupState $state
     if ($enableRouter -ne $routerMode) { Set-EnvValue 'LLAMA_ROUTER_MODE' $(if ($enableRouter) { 'true' } else { 'false' }); Write-Host 'Saved the llama.cpp model discovery mode in .env.' -ForegroundColor Green }

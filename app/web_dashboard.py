@@ -146,7 +146,7 @@ PAGE = r'''<!doctype html>
 </section>
 
 <section class="card page-target" id="model-files-panel" data-workspace="models"><div class="split"><h2>Model files</h2><button type="button" class="danger" id="clear-cache" data-cleanup="clear-cache">Remove downloaded cache</button></div><input type="search" id="model-file-filter" class="model-file-filter" placeholder="Filter by model name or source" aria-label="Filter model files"><div id="model-files" class="muted small">Loading model files.</div><p class="muted small">Stop llama.cpp before deleting model files. You can delete one file at a time or clear the downloaded cache.</p></section>
-<section class="card page-target" id="settings-panel" data-workspace="settings"><h2>Settings</h2><form id="settings-form"><label for="context-preset">Context window</label><div class="row"><select id="context-preset"><option value="4096">4,096 tokens</option><option value="8192">8,192 tokens</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option><option value="65536">65,536 tokens</option><option value="custom">Custom value</option></select><input id="context" class="hidden" type="number" min="512" max="1048576" step="512" placeholder="512–1,048,576"><button type="submit">Save context</button><button type="submit" id="context-apply" value="restart" class="hidden">Save and restart</button></div></form><p id="context-next-step" class="muted small" role="status"></p><button id="context-go-to-service" type="button" class="hidden">Go to next step</button><p class="muted small">OpenCode sends agent instructions, tool definitions and chat together. At 8,192 tokens, even a new session can compact early. Choose a larger window if your model and memory support it. Applying it recreates the container with the installed image and keeps your downloaded models.</p></section>
+<section class="card page-target" id="settings-panel" data-workspace="settings"><h2>Settings</h2><form id="settings-form"><label for="context-preset">Context window</label><div class="row"><select id="context-preset"><option value="4096">4,096 tokens</option><option value="8192">8,192 tokens</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option><option value="65536">65,536 tokens</option><option value="custom">Custom value</option></select><input id="context" class="hidden" type="number" min="512" max="1048576" step="1" disabled placeholder="512–1,048,576"><button type="submit" class="primary" id="context-save">Save context</button></div></form><p id="context-next-step" class="muted small" role="status"></p><div class="actions"><button id="context-go-to-service" type="button" class="hidden">Go to next step</button><button type="button" id="context-check">Check live model context</button></div><p id="context-check-result" class="muted small" role="status"></p><p class="muted small">Saving updates the managed Windows OpenCode profile. If llama.cpp is running, applying a changed context restarts it and interrupts active requests. Each chat uses the live limit of its loaded model.</p></section>
 <section class="card page-target maintenance-card" id="uninstall-panel" data-workspace="settings" aria-labelledby="cleanup-heading">
   <div class="section-head"><div><h2 id="cleanup-heading">Cleanup</h2><p class="muted small">Choose what to remove. Deletions require confirmation.</p></div></div>
   <div class="cleanup-grid">
@@ -483,6 +483,20 @@ class Dashboard:
             profiles.append(profile)
         return {"profiles": profiles, "error": source.get("error", ""),
                 "platform": source.get("platform", "linux")}
+
+    def context_report(self) -> dict[str, str]:
+        container = self.manager.inspect()
+        saved = self.manager.env().get("LLAMA_CTX", "8192")
+        runtime = self.manager.container_env(container)
+        if not (container or {}).get("State", {}).get("Running"):
+            return {"saved": saved, "running": "", "details": "No running llama.cpp container was found."}
+        port = self.manager.container_port(container)
+        details = opencode_diagnostics.describe_model_context(f"http://127.0.0.1:{port}") if str(port).isdigit() else ""
+        return {
+            "saved": saved,
+            "running": runtime.get("LLAMA_CTX", ""),
+            "details": details or "The running model's context could not be read from llama.cpp.",
+        }
 
     def snapshot(self) -> dict[str, Any]:
         container = self.manager.inspect()
@@ -928,6 +942,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"profiles": reports, "warning": warning})
             return
         if path == "/api/status": self.send_json(self.dashboard.snapshot()); return
+        if path == "/api/context-window": self.send_json(self.dashboard.context_report()); return
         if path == "/api/rag/state": self.send_json(self.dashboard.rag_state()); return
         if path == "/api/web-search/profiles":
             force = parse_qs(parsed.query).get("refresh", [""])[0] == "1"
@@ -1111,14 +1126,28 @@ class Handler(BaseHTTPRequestHandler):
             start(name, lambda: self.dashboard.download_model(model)); return
         if action in ("context", "context-apply"):
             value = str(data.get("context", ""))
-            if not value.isdigit() or not 512 <= int(value) <= 1048576: self.send_json({"error": "Context must be between 512 and 1,048,576."}, 400); return
+            if not re.fullmatch(r"[0-9]{3,7}", value) or not 512 <= int(value) <= 1048576: self.send_json({"error": "Context must be between 512 and 1,048,576."}, 400); return
             def save_context() -> bool:
                 manager.set_env({"LLAMA_CTX": str(int(value))})
-                if action == "context-apply":
-                    self.dashboard.log(f"Saved {int(value):,} tokens. Restarting with the installed image. Model files will be kept.")
-                    return manager.start_service(restart=True)
-                self.dashboard.log(f"Saved a context window of {int(value):,} tokens. Start or restart llama.cpp to apply a changed value.")
-                return True
+                container = manager.inspect()
+                running = bool(((container or {}).get("State") or {}).get("Running"))
+                if action == "context-apply" and running:
+                    needs_restart = manager.container_env(container).get("LLAMA_CTX") != str(int(value))
+                    ready = True
+                    if needs_restart:
+                        self.dashboard.log(f"Saved {int(value):,} tokens. Restarting llama.cpp to apply the new context.")
+                        ready = manager.start_service(restart=True, force=True, sync_opencode=False)
+                    synced = manager.sync_windows_opencode_context(require_profile=True)
+                    if not ready:
+                        return False
+                    report = self.dashboard.context_report()
+                    if report["running"] != str(int(value)):
+                        self.dashboard.log("The new setting was saved, but the running container did not report it. Check the service settings and retry.")
+                        return False
+                    self.dashboard.log(report["details"])
+                    return synced
+                self.dashboard.log(f"Saved {int(value):,} tokens. llama.cpp will use the setting on its next start.")
+                return manager.sync_windows_opencode_context(require_profile=True)
             start("Applying context window" if action == "context-apply" else "Saving context window", save_context)
             return
         if action == "clear-cache":

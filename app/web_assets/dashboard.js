@@ -270,10 +270,8 @@ function status(s) {
     const current = String(s.context || '8192');
     const hasPreset = [...$('#context-preset').options].some(option => option.value === current);
     $('#context-preset').value = hasPreset ? current : 'custom';
-    if (!hasPreset) {
-      $('#context').value = current;
-      $('#context').classList.remove('hidden');
-    }
+    if (!hasPreset) $('#context').value = current;
+    updateContextInput();
     contextChoiceInitialized = true;
   }
 
@@ -498,11 +496,13 @@ function contextNextStep(s) {
 }
 function renderContextStatus(s) {
   const tokens = Number(s.context).toLocaleString();
+  const selected = Number(selectedContext());
+  const hasDraft = Number.isInteger(selected) && selected >= 512 && selected <= 1048576 && selected !== Number(s.context);
   const next = contextNextStep(s);
-  const settingsMessage = next ? 'Saved context: ' + tokens + ' tokens. ' + next.detail
-    : 'The running service is configured for ' + tokens + ' tokens.';
-  const apply = $('#context-apply');
-  apply.classList.toggle('hidden', !s.service_running || !s.image_installed || backendChoicePending || (!s.model && !s.router_mode));
+  const settingsMessage = hasDraft ? 'Unsaved selection: ' + selected.toLocaleString() + ' tokens. Saved: ' + tokens + ' tokens.'
+    : next ? 'Saved context: ' + tokens + ' tokens. ' + next.detail
+    : 'The running service is configured for ' + tokens + ' tokens. The model and request slots determine the context available to each OpenCode chat.';
+  $('#context-save').textContent = s.service_running && selected !== Number(s.running_context) ? 'Save and restart' : 'Save context';
   const feedback = $('#context-next-step');
   if (feedback.textContent !== settingsMessage) feedback.textContent = settingsMessage;
   const jump = $('#context-go-to-service');
@@ -518,20 +518,49 @@ function renderContextStatus(s) {
   serviceMessage.textContent = s.service_running && s.running_context !== s.context
     ? 'Context in current service: ' + Number(s.running_context).toLocaleString() + ' tokens. Saved: ' + tokens + ' tokens.'
     : s.service_running ? 'Service context setting: ' + tokens + ' tokens.' +
-      (contextSavedHere && s.service_state === 'RUNNING' ? ' If an existing OpenCode chat still shows the old limit, open a fresh chat.' : '')
+      (contextSavedHere && s.service_state === 'RUNNING' ? ' After the model list refreshes, start a new OpenCode chat to check the updated limit.' : '')
     : 'Context on next start: ' + tokens + ' tokens.';
 }
 function finishContextSave(o) {
   if (!contextSave || o.started !== contextSave.started || o.running) return;
-  if (o.success !== true) { contextSave = null; return; }
+  if (o.success !== true) {
+    $('#context-check-result').textContent = o.latest || 'The context change did not complete. See the activity log.';
+    contextSave = null;
+    return;
+  }
   const s = window.currentStatus;
   if (!s || Number(s.context) !== contextSave.tokens) return;
   savedContextThisSession = contextSave.tokens;
+  const applied = contextSave.applied;
   contextSave = null;
-  const next = contextNextStep(s);
   renderContextStatus(s);
-  if (next) focusPanel(next.panel);
+  if (applied) checkLiveContext();
+  else $('#context-check-result').textContent = o.latest || 'Context saved.';
 }
+function selectedContext() {
+  const preset = $('#context-preset').value;
+  return preset === 'custom' ? $('#context').value : preset;
+}
+function updateContextInput() {
+  const custom = $('#context-preset').value === 'custom';
+  $('#context').disabled = !custom;
+  $('#context').classList.toggle('hidden', !custom);
+}
+async function checkLiveContext() {
+  const feedback = $('#context-check-result');
+  feedback.textContent = 'Reading the running llama.cpp context…';
+  try {
+    const report = await get('/api/context-window');
+    if (typeof report.saved !== 'string') throw new Error('Missing context report');
+    const tokens = value => Number(value).toLocaleString();
+    const saved = 'Saved: ' + tokens(report.saved) + ' tokens.';
+    const running = report.running ? ' Running allocation: ' + tokens(report.running) + ' tokens.' : '';
+    feedback.textContent = saved + running + ' ' + report.details;
+  } catch {
+    feedback.textContent = 'Could not read the context from the manager.';
+  }
+}
+$('#context-check').onclick = checkLiveContext;
 $('#context-go-to-service').onclick = () => {
   const next = contextNextStep(window.currentStatus || {});
   if (next) focusPanel(next.panel);
@@ -895,8 +924,9 @@ async function action(name, data = {}) {
     if (!Number.isFinite(result.started)) throw new Error('Missing operation acknowledgement');
     expectedOperation = result.started;
     if (name === 'model' && window.currentStatus?.router_mode) modelChoicePending = false;
-    if (name === 'context' || name === 'context-apply') contextSave = {started:result.started, tokens:Number(data.context)};
-    if (name === 'context-apply') focusPanel('#service-panel');
+    if (name === 'context' || name === 'context-apply') {
+      contextSave = {started:result.started, tokens:Number(data.context), applied:name === 'context-apply'};
+    }
     await refresh(true);
   } catch {
     actionPending = false;
@@ -912,8 +942,22 @@ $('#image-form').onsubmit=e=>{e.preventDefault();action('install',{profile:$('#p
 $('#profile').onchange=backendSelectionChanged;$('#mode').onchange=backendSelectionChanged;
 $('#recheck-cuda').onclick=()=>action('check-cuda');
 $('#copy-cuda-test').onclick=async()=>{let command=window.currentStatus?.cuda_diagnostics?.test_command||'';if(!command){alert('The CUDA test command is not available until an NVIDIA GPU is detected.');return}try{await navigator.clipboard.writeText(command);alert('GPU test command copied. Run it in Windows PowerShell to verify the Docker GPU handoff.')}catch(e){prompt('Copy this GPU test command into Windows PowerShell:',command)}};
-$('#context-preset').onchange=()=>{$('#context').classList.toggle('hidden',$('#context-preset').value!=='custom')};
-$('#settings-form').onsubmit=e=>{e.preventDefault();let value=$('#context-preset').value==='custom'?$('#context').value:$('#context-preset').value;if(!value){announceActionError('Enter a custom context window between 512 and 1,048,576 tokens.');$('#context').focus();return}action(e.submitter?.value==='restart'?'context-apply':'context',{context:value})};
+function contextSelectionChanged() {
+  updateContextInput();
+  if (window.currentStatus) renderContextStatus(window.currentStatus);
+}
+$('#context-preset').onchange = contextSelectionChanged;
+$('#context').oninput = contextSelectionChanged;
+$('#settings-form').onsubmit = event => {
+  event.preventDefault();
+  const context = selectedContext();
+  if (!context) {
+    announceActionError('Enter a custom context window between 512 and 1,048,576 tokens.');
+    $('#context').focus();
+    return;
+  }
+  action(window.currentStatus?.service_running ? 'context-apply' : 'context', {context});
+};
 const cleanupReviews = {
   'delete-model': {title:'Delete this model file?', phrase:'DELETE MODEL', button:'Delete model file'},
   'delete-download': {title:'Delete this model download?', phrase:'DELETE DOWNLOAD', button:'Delete download'},

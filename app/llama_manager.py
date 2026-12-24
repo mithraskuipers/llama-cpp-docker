@@ -1441,7 +1441,28 @@ class Manager:
                 and "ROUTER_MODE_APPLIED=true" in state.splitlines()
                 and self.router_enabled(self.env()))
 
-    def start_service(self, *, restart: bool = False, force: bool = False) -> bool:
+    def sync_windows_opencode_context(self, *, require_profile: bool = False) -> bool:
+        if not self.windows:
+            return True
+        helper = ROOT / "docker" / "opencode-configure.ps1"
+        command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper), "-Action", "sync-context"]
+        if require_profile:
+            command.append("-RequireWindowsProfile")
+        result = self.run(command, capture=True, timeout=20)
+        if result.stdout and result.stdout.strip():
+            self.say(result.stdout.strip(), "yellow" if result.returncode else "cyan")
+        if result.returncode:
+            self.say("The context is saved in the manager. Windows OpenCode was not updated. Review the Windows profile under OpenCode.", "yellow")
+        return result.returncode == 0
+
+    def finish_service_start(self, *, sync_opencode: bool) -> bool:
+        if not self.wait_ready():
+            return False
+        if sync_opencode:
+            self.sync_windows_opencode_context()
+        return True
+
+    def start_service(self, *, restart: bool = False, force: bool = False, sync_opencode: bool = True) -> bool:
         self.ensure_env()
         container = self.inspect()
         state = (container or {}).get("State", {})
@@ -1489,14 +1510,14 @@ class Manager:
             self.say("Restarting the existing container; model files remain in ./models/downloaded.")
             result = self.docker("restart", "--time", "10", "llama-cpp")
             if result.returncode == 0:
-                return self.wait_ready()
+                return self.finish_service_start(sync_opencode=sync_opencode)
         elif container and state.get("Status") in ("exited", "created") and self.container_port(container) and not force and selected_image_matches:
             result = self.docker("start", "llama-cpp")
             if result.returncode == 0:
-                return self.wait_ready()
+                return self.finish_service_start(sync_opencode=sync_opencode)
         if not self.start_compose(profile, mode, build=False):
             return False
-        return self.wait_ready()
+        return self.finish_service_start(sync_opencode=sync_opencode)
 
     def stop_service(self) -> bool:
         container = self.inspect()
