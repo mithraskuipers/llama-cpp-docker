@@ -17,6 +17,7 @@ import re
 import socket
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import tempfile
@@ -74,7 +75,7 @@ PAGE = r'''<!doctype html>
 <div id="model-resume-list" class="actions"></div>
 </div></article>
 
-<section class="card page-target" id="opencode-panel" data-workspace="opencode"><div class="section-head"><div><p class="eyebrow">Connections</p><h2>OpenCode integrations</h2></div><span id="opencode-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><div id="integration-status" class="muted small">No integration operation has run in this session.</div><label for="target">OpenCode profile</label><div class="row"><select id="target" disabled><option>Checking available profiles.</option></select><button id="refresh-opencode-profiles" type="button">Refresh profiles</button></div><div id="opencode-profile-readiness" class="muted small" role="status">Checking Windows, macOS, Linux, and WSL OpenCode profiles.</div><p class="muted small">Connect each profile once. Downloaded models and local GGUFs appear in OpenCode’s /models menu. If the service is running in single-model mode, restart it once after connecting.</p><div class="actions" style="margin-top:12px"><button data-integration="opencode" data-ready="false" disabled>Connect model library</button><button data-integration="opencode-undo" data-ready="false" disabled>Undo model library</button><button data-integration="rag" data-ready="false" disabled>Connect local RAG</button><button data-integration="rag-undo" data-ready="false" disabled>Undo local RAG</button></div></section>
+<section class="card page-target" id="opencode-panel" data-workspace="opencode"><div class="section-head"><div><p class="eyebrow">Connections</p><h2>OpenCode integrations</h2></div><span id="opencode-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><div id="integration-status" class="muted small">No integration operation has run in this session.</div><label for="target">OpenCode profile for model library</label><div class="row"><select id="target" disabled><option>Checking available profiles.</option></select><button id="refresh-opencode-profiles" type="button">Refresh profiles</button></div><div id="opencode-profile-readiness" class="muted small" role="status">Checking Windows, macOS, Linux, and WSL OpenCode profiles.</div><p class="muted small">This profile selector only controls the model library. Local RAG and Web Search have separate profile selectors in their sections. Connect only the integrations you want. Downloaded models and local GGUFs appear in OpenCode's /models menu.</p><div class="actions" style="margin-top:12px"><button data-integration="opencode" data-ready="false" disabled>Connect model library</button><button data-integration="opencode-undo" data-ready="false" disabled>Undo model library</button></div></section>
 <section class="card page-target" id="integration-diagnostics" data-workspace="opencode">
 <div class="section-head"><div><p class="eyebrow">Troubleshooting</p><h2>OpenCode profile diagnostics</h2></div><button id="refresh-diagnostics">Scan profile configs</button></div>
 <p class="muted small">See which integrations are saved for each user. Run live checks for a profile to test its model API and MCP connections. Open a config location to inspect the files yourself.</p>
@@ -136,8 +137,11 @@ PAGE = r'''<!doctype html>
 </article>
 <article class="search-step">
 <div class="search-step-head"><span class="step-number">4</span><h3>Connect to OpenCode</h3></div>
-<p class="muted small">Use the profile selected in the OpenCode section. The index must be built and up to date before connecting. Restart OpenCode after connecting, then check <code>/mcps</code>.</p>
-<div class="actions"><button type="button" class="primary" data-integration="rag" data-ready="false" disabled>Connect / update local RAG</button><button type="button" data-integration="rag-undo" data-ready="false" disabled>Disconnect</button><a class="button" href="#opencode-panel">Choose OpenCode profile</a></div>
+<label for="rag-target">OpenCode profile for Local RAG</label><div class="row"><select id="rag-target" disabled><option>Checking OpenCode profiles...</option></select><button id="refresh-rag-profiles" type="button">Refresh profiles</button></div>
+<div class="section-head rag-connection-head"><span id="rag-connection-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
+<p id="rag-profile-readiness" class="muted small" role="status">Checking the selected OpenCode profile.</p>
+<p class="muted small">These buttons change Local RAG only for the selected profile. Web Search is controlled separately and will not be connected or disconnected here. The index must be built and up to date before connecting. After connecting, restart OpenCode and check <code>/mcps</code> for <code>localrag</code>.</p>
+<div class="actions"><button type="button" class="primary" data-integration="rag" data-ready="false" disabled>Connect Local RAG</button><button type="button" data-integration="rag-undo" data-ready="false" disabled>Disconnect Local RAG</button></div><p id="rag-action-feedback" class="muted small" role="status"></p>
 </article>
 </div>
 </section>
@@ -367,6 +371,37 @@ class Dashboard:
                 self._opencode_profiles_cache = {"profiles": [], "error": " ".join(str(exc).split())[:500], "platform": "windows" if self.manager.windows else "linux"}
             self._opencode_profiles_checked_at = now
             return dict(self._opencode_profiles_cache)
+
+    def rag_profiles(self, *, force: bool = False) -> dict[str, Any]:
+        source = self.opencode_profiles(force=force)
+        helper = ROOT / "docker" / "set-opencode-mcp-protocol.py"
+        profiles = []
+        for item in source["profiles"]:
+            profile = dict(item)
+            config_root = str(profile.get("ConfigRoot") or "").strip()
+            if not config_root:
+                profile["RagStatus"] = "unknown"
+                profiles.append(profile)
+                continue
+            if str(profile.get("Id", "")).startswith("wsl:") and self.manager.windows:
+                from rag import _wsl_path
+                command = ["wsl.exe", "--distribution", str(profile.get("Distro", ""))]
+                if profile.get("User"):
+                    command.extend(["--user", str(profile["User"])])
+                command.extend(["--exec", "python3", _wsl_path(str(helper)), "--status", config_root,
+                                "localrag", "local/llama-cpp-rag|rag_pipeline.py"])
+            else:
+                command = [sys.executable, str(helper), "--status", config_root,
+                           "localrag", "local/llama-cpp-rag|rag_pipeline.py"]
+            try:
+                result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=20, check=False)
+                status = json.loads(result.stdout).get("status") if result.returncode == 0 else None
+                profile["RagStatus"] = status if status in ("connected", "disconnected", "conflict") else "unknown"
+            except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, AttributeError):
+                profile["RagStatus"] = "unknown"
+            profiles.append(profile)
+        return {"profiles": profiles, "error": source.get("error", ""),
+                "platform": source.get("platform", "linux")}
 
     def snapshot(self) -> dict[str, Any]:
         container = self.manager.inspect()
@@ -782,6 +817,10 @@ class Handler(BaseHTTPRequestHandler):
             force = parse_qs(parsed.query).get("refresh", [""])[0] == "1"
             result = self.dashboard.opencode_profiles(force=force)
             self.send_json(result, 503 if result["error"] else 200); return
+        if path == "/api/rag/profiles":
+            force = parse_qs(parsed.query).get("refresh", [""])[0] == "1"
+            result = self.dashboard.rag_profiles(force=force)
+            self.send_json(result, 503 if result["error"] else 200); return
         if path == "/api/operation": self.send_json(self.dashboard.operation_snapshot()); return
         if path == "/api/models": self.send_json({"items": self.dashboard.models()}); return
         if path == "/api/suggestions": self.send_json({"items": self.dashboard.suggestions()}); return
@@ -1020,8 +1059,8 @@ class Handler(BaseHTTPRequestHandler):
         integration_actions = {
             "opencode": ("opencode", False, "Configuring opencode"),
             "opencode-undo": ("opencode", True, "Undoing the OpenCode model library"),
-            "rag": ("rag", False, "Configuring rag"),
-            "rag-undo": ("rag", True, "Undoing Local RAG in OpenCode"),
+            "rag": ("rag", False, "Connecting Local RAG to OpenCode"),
+            "rag-undo": ("rag", True, "Disconnecting Local RAG from OpenCode"),
             "web-search": ("web-search", False, "Connecting Web Search to OpenCode"),
             "web-search-connect": ("web-search", False, "Connecting Web Search to OpenCode"),
             "web-search-install": ("web-search", False, "Installing Web Search in OpenCode"),
@@ -1052,6 +1091,26 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if action in ("web-search-default-on", "web-search-default-off") and profile.get("Python") != "Available":
                     self.send_json({"error": "Python 3 is required in this OpenCode profile to safely update its global instructions."}, 409)
+                    return
+            elif kind == "rag":
+                source = self.dashboard.rag_profiles(force=True)
+                profile = next((profile for profile in source["profiles"]
+                                if target in (profile.get("Id"), profile.get("Label"))), None)
+                if profile is None:
+                    self.send_json({"error": "The selected OpenCode profile is unavailable. Refresh profiles and retry."}, 404)
+                    return
+                target = str(profile.get("Id"))
+                if profile.get("OpenCode") == "Not detected":
+                    self.send_json({"error": "OpenCode is not available in this profile. Install or open OpenCode, then refresh profiles."}, 409)
+                    return
+                if profile.get("RagStatus") == "conflict":
+                    self.send_json({"error": "This profile already uses the name 'localrag' for an entry this app does not manage. It was left untouched. Rename or remove that entry before connecting."}, 409)
+                    return
+                if undo and profile.get("RagStatus") == "unknown":
+                    self.send_json({"error": "Could not inspect this profile safely. Refresh profiles and retry before disconnecting."}, 409)
+                    return
+                if undo and profile.get("RagStatus") != "connected":
+                    self.send_json({"error": "Local RAG is not connected in the selected profile, so there is nothing for this app to disconnect."}, 409)
                     return
             elif undo:
                 source = self.dashboard.opencode_profiles()

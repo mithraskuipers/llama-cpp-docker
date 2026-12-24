@@ -1,4 +1,4 @@
-const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)]; let busy=false, actionPending=false, refreshing=false, ragSettingsSaving=false, imageChoiceInitialized=false, contextChoiceInitialized=false, backendChoicePending=false, modelChoicePending=false, lastModelRefresh=0, lastRagRefresh=0, ragState=null, suggestionsLoaded=false, actionNotice='', actionNoticeUntil=0, lastCudaCategory=null, searchProfiles=[], searchProfilesError='', openCodeProfiles=[], openCodeProfilesError='';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)]; let busy=false, actionPending=false, refreshing=false, ragSettingsSaving=false, imageChoiceInitialized=false, contextChoiceInitialized=false, backendChoicePending=false, modelChoicePending=false, lastModelRefresh=0, lastRagRefresh=0, ragState=null, ragProfiles=[], ragProfilesLoading=false, ragProfilesError='', suggestionsLoaded=false, actionNotice='', actionNoticeUntil=0, lastCudaCategory=null, searchProfiles=[], searchProfilesError='', openCodeProfiles=[], openCodeProfilesError='';
 let searchProfilesRequest = 0, searchProfilesLoading = false;
 let contextSave = null, savedContextThisSession = null, expectedOperation = null;
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -53,12 +53,48 @@ $('#overview-next').onclick = () => focusPanel($('#overview-next').dataset.targe
 async function get(path){let r=await fetch(path);return r.json()}
 async function post(path,data){let r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data||{})});return r.json()}
 function updateRagIntegrationButtons(){
-  const profile=$('#target')?.value;
-  const available=openCodeProfiles.some(item=>item.Id===profile&&item.OpenCode&&item.OpenCode!=='Not detected');
-  const canConnect=Boolean(available&&ragState?.image_ready&&ragState?.index_ready&&!ragState?.rebuild_required&&!ragState?.missing_sources?.length);
-  $('[data-integration="rag"]').dataset.ready=String(canConnect);
-  $('[data-integration="rag-undo"]').dataset.ready=String(available);
+  const connect=$('[data-integration="rag"]'), disconnect=$('[data-integration="rag-undo"]');
+  if(!connect||!disconnect)return;
+  const selected=$('#rag-target')?.value;
+  const profile=ragProfiles.find(item=>item.Id===selected);
+  const available=Boolean(profile?.OpenCode&&profile.OpenCode!=='Not detected');
+  const connected=profile?.RagStatus==='connected';
+  const conflict=profile?.RagStatus==='conflict';
+  const canConnect=Boolean(available&&!conflict&&ragState?.image_ready&&ragState?.index_ready&&!ragState?.rebuild_required&&!ragState?.missing_sources?.length);
+  connect.dataset.ready=String(canConnect);
+  disconnect.dataset.ready=String(available&&connected);
+  connect.textContent=connected?'Update Local RAG connection':'Connect Local RAG';
+  if(ragProfilesLoading){setReadiness('rag-connection-readiness','neutral','Checking profile');$('#rag-profile-readiness').textContent='Checking Local RAG connection for this profile...'}
+  else if(!profile){setReadiness('rag-connection-readiness','neutral','Choose profile');$('#rag-profile-readiness').textContent=ragProfilesError||'No OpenCode profile found. Refresh profiles or install OpenCode.'}
+  else if(!available){setReadiness('rag-connection-readiness','error','OpenCode unavailable');$('#rag-profile-readiness').textContent=profile.Label+' does not have a detected OpenCode installation or config.'}
+  else if(conflict){setReadiness('rag-connection-readiness','error','Name conflict');$('#rag-profile-readiness').textContent='This profile already uses the name “localrag” for an entry this app does not manage. Rename or remove that entry in OpenCode config before connecting; it will be left untouched.'}
+  else if(profile.RagStatus==='unknown'){setReadiness('rag-connection-readiness','neutral','Status unavailable');$('#rag-profile-readiness').textContent='Could not inspect the Local RAG entry in this profile. Refresh profiles; connection changes will still be checked before applying.'}
+  else if(connected){setReadiness('rag-connection-readiness','ok','Local RAG connected');$('#rag-profile-readiness').textContent=ragState?.rebuild_required?'Local RAG is connected to '+profile.Label+', but folder settings changed. Rebuild the index before updating this connection.':'Local RAG is connected to '+profile.Label+'. Update refreshes its Docker command; Disconnect removes only this app-managed Local RAG entry.'}
+  else if(!ragState?.image_ready){setReadiness('rag-connection-readiness','neutral','Setup required');$('#rag-profile-readiness').textContent='Local RAG is not connected to '+profile.Label+'. Build the RAG Docker image before connecting.'}
+  else if(!ragState?.index_ready||ragState?.rebuild_required||ragState?.missing_sources?.length){setReadiness('rag-connection-readiness','neutral','Index required');$('#rag-profile-readiness').textContent='Local RAG is not connected to '+profile.Label+'. Build or update the index, and resolve any folder warnings, before connecting.'}
+  else{setReadiness('rag-connection-readiness','neutral','Not connected');$('#rag-profile-readiness').textContent='Local RAG is not connected to '+profile.Label+'. Connect affects this profile only; Web Search stays independent.'}
   syncActionButtons();
+}
+function renderRagProfiles(data){
+  const select=$('#rag-target'), previous=select.value;
+  ragProfiles=Array.isArray(data.profiles)?data.profiles:[];
+  ragProfilesError=data.error||'';
+  select.replaceChildren();
+  for(const profile of ragProfiles){
+    const option=document.createElement('option');option.value=profile.Id;
+    const suffix=profile.RagStatus==='connected'?'Local RAG connected':profile.RagStatus==='conflict'?'localrag name conflict':profile.RagStatus==='unknown'?'status unavailable':'Local RAG not connected';
+    option.textContent=profile.Label+' — '+suffix;
+    select.appendChild(option);
+  }
+  if(ragProfiles.some(item=>item.Id===previous))select.value=previous;
+  select.disabled=!ragProfiles.length;
+  updateRagIntegrationButtons();
+}
+async function loadRagProfiles(force=false){
+  ragProfilesLoading=true;$('#rag-target').disabled=true;updateRagIntegrationButtons();
+  try{const data=await get('/api/rag/profiles'+(force?'?refresh=1':''));renderRagProfiles(data)}
+  catch(error){ragProfiles=[];ragProfilesError='Could not check profiles. Use Refresh profiles to try again.';renderRagProfiles({profiles:[],error:ragProfilesError})}
+  finally{ragProfilesLoading=false;$('#rag-target').disabled=!ragProfiles.length;updateRagIntegrationButtons()}
 }
 function renderRagState(state){
   ragState=state||{};
@@ -571,10 +607,16 @@ function operation(result) {
     led.className = 'activity-led ' + (noticeIsCurrent ? 'failed' : tone);
   }
   if (!result.running && result.success !== null && diagnosticOperation !== result.started &&
-      /Installing Web Search|Repairing Web Search|Connecting Web Search|Configuring opencode|Configuring rag|Undoing /.test(result.name || '')) {
+      /Installing Web Search|Repairing Web Search|Connecting Web Search|Configuring opencode|Connecting Local RAG|Disconnecting Local RAG|Undoing /.test(result.name || '')) {
     diagnosticOperation = result.started;
     if (/Web Search|default search preference/i.test(result.name || '')) loadSearchProfiles(true);
-    else loadOpenCodeProfiles();
+    else if (/Local RAG/.test(result.name || '')) {
+      const selected=ragProfiles.find(item=>item.Id===$('#rag-target').value);
+      $('#rag-action-feedback').textContent=result.success===true
+        ? (result.name.includes('Disconnecting')?'Local RAG disconnected from ':'Local RAG connected to ')+(selected?.Label||'the selected profile')+'. Restart OpenCode to apply the change.'
+        : 'Local RAG connection did not complete. Review Live activity for details.';
+      loadRagProfiles(true);
+    } else loadOpenCodeProfiles();
     if (activeWorkspace === 'opencode') scanDiagnostics();
   }
   finishContextSave(result);
@@ -597,7 +639,7 @@ async function action(name, data = {}) {
     'web-search-install':'Installing Web Search', 'web-search-repair':'Repairing Web Search',
     'web-search-undo':'Undoing Web Search', 'web-search-default-on':'Setting SearXNG as default search',
     'web-search-default-off':'Clearing default search preference', 'opencode-undo':'Undoing model library',
-    'rag-undo':'Undoing Local RAG', opencode:'Connecting OpenCode', rag:'Connecting Local RAG',
+    'rag-undo':'Disconnecting Local RAG', opencode:'Connecting OpenCode', rag:'Connecting Local RAG',
     'rag-setup':'Building or updating the Local RAG Docker image', 'rag-scan':'Scanning source folders',
     'rag-preview':'Previewing document chunks', 'rag-ingest':'Building or updating the RAG index',
     'rag-rebuild':'Rebuilding the RAG index', 'rag-search':'Searching the RAG index', 'rag-stats':'Reading index statistics',
@@ -616,9 +658,17 @@ async function action(name, data = {}) {
       if (name.startsWith('web-search-')) {
         focusPanel('#web-search-panel');
         loadSearchProfiles(true);
+      } else if (name === 'rag-undo') {
+        focusPanel('#rag-panel');
+        $('#rag-action-feedback').textContent=result.error;
+        loadRagProfiles(true);
       } else if (name.startsWith('rag-')) {
         focusPanel('#rag-panel');
         loadRagState(true);
+      } else if (name === 'rag') {
+        focusPanel('#rag-panel');
+        $('#rag-action-feedback').textContent=result.error;
+        loadRagProfiles(true);
       } else if (name === 'model') {
         $('#model-feedback').textContent = result.error;
         focusPanel(result.error.includes('Step 1') ? '#backend-panel' : '#model-panel');
@@ -652,7 +702,14 @@ $('#context-preset').onchange=()=>{$('#context').classList.toggle('hidden',$('#c
 $('#settings-form').onsubmit=e=>{e.preventDefault();let value=$('#context-preset').value==='custom'?$('#context').value:$('#context-preset').value;if(!value){announceActionError('Enter a custom context window between 512 and 1,048,576 tokens.');$('#context').focus();return}action(e.submitter?.value==='restart'?'context-apply':'context',{context:value})};
 $('#clear-cache').onclick=()=>{if(confirm('Remove downloaded model files? Manual models are kept.'))action('clear-cache')};
 $('#copy-log').onclick=async()=>{let text=$('#log').textContent||'';try{await navigator.clipboard.writeText(text);alert('The complete activity log was copied.')}catch(e){let area=document.createElement('textarea');area.value=text;document.body.appendChild(area);area.select();document.execCommand('copy');area.remove();alert('The complete activity log was copied.')}};
-$$('[data-integration]').forEach(b=>b.onclick=()=>action(b.dataset.integration,{target:b.dataset.integration.startsWith('web-search-')?$('#search-target').value.trim():$('#target').value.trim()}));
+$$('[data-integration]').forEach(b=>b.onclick=()=>{
+  const integration=b.dataset.integration;
+  const target=integration.startsWith('web-search-')?$('#search-target').value.trim():integration.startsWith('rag')?$('#rag-target').value.trim():$('#target').value.trim();
+  const profile=ragProfiles.find(item=>item.Id===target);
+  if(integration==='rag')$('#rag-action-feedback').textContent='Connecting Local RAG to '+(profile?.Label||'the selected OpenCode profile')+'...';
+  if(integration==='rag-undo')$('#rag-action-feedback').textContent='Disconnecting Local RAG from '+(profile?.Label||'the selected OpenCode profile')+'...';
+  action(integration,{target});
+});
 async function saveRagSources(){
   if(ragSettingsSaving)return;
   ragSettingsSaving=true;syncActionButtons();
@@ -706,7 +763,7 @@ $('#rag-browse-folder').onclick=async()=>{
   }catch(error){$('#rag-source-feedback').textContent='Could not open the system folder picker. You can enter an absolute path instead.'}
   finally{ragSettingsSaving=false;syncActionButtons()}
 };
-$('#search-target').onchange=()=>{updateSearchProfileReadiness();if(window.currentStatus)status(window.currentStatus)};$('#refresh-search-profiles').onclick=()=>loadSearchProfiles(true);$('#target').onchange=updateOpenCodeProfileReadiness;$('#refresh-opencode-profiles').onclick=()=>loadOpenCodeProfiles(true);
+$('#search-target').onchange=()=>{updateSearchProfileReadiness();if(window.currentStatus)status(window.currentStatus)};$('#refresh-search-profiles').onclick=()=>loadSearchProfiles(true);$('#target').onchange=updateOpenCodeProfileReadiness;$('#refresh-opencode-profiles').onclick=()=>loadOpenCodeProfiles(true);$('#rag-target').onchange=()=>{$('#rag-action-feedback').textContent='';updateRagIntegrationButtons()};$('#refresh-rag-profiles').onclick=()=>loadRagProfiles(true);
 function renderDiagnosticReport(container, report) {
   container.innerHTML = '';
   for (const root of report.roots) {
@@ -796,4 +853,4 @@ async function scanDiagnostics(force = false) {
 }
 $('#refresh-diagnostics').onclick = () => scanDiagnostics(true);
 if (activeWorkspace === 'opencode') setTimeout(() => scanDiagnostics(), 0);
-$('#reset').onclick=()=>{let removeModels=$('#remove-models').checked;let message='Full uninstall removes the project containers and images, all models downloaded by the tool, settings, generated RAG and search data, and app-managed OpenCode connections in Windows, the current macOS/Linux profile, and every registered WSL profile. A RAG-installed Python 3.12 package is removed only when its ownership record confirms the app installed it. ';message+=removeModels?'It will also permanently delete manually added model files.':'Manually added model files will be kept.';message+=' Modified or unrecognized OpenCode entries are left untouched. The project source and Git history remain.';if(confirm(message+' Continue?'))action('reset',{remove_models:removeModels})};$('#clear-log').onclick=()=>post('/api/logs/clear').then(()=>refresh());refresh(true);loadSearchProfiles();loadOpenCodeProfiles();setInterval(()=>refresh(false),4000);
+$('#reset').onclick=()=>{let removeModels=$('#remove-models').checked;let message='Full uninstall removes the project containers and images, all models downloaded by the tool, settings, generated RAG and search data, and app-managed OpenCode connections in Windows, the current macOS/Linux profile, and every registered WSL profile. A RAG-installed Python 3.12 package is removed only when its ownership record confirms the app installed it. ';message+=removeModels?'It will also permanently delete manually added model files.':'Manually added model files will be kept.';message+=' Modified or unrecognized OpenCode entries are left untouched. The project source and Git history remain.';if(confirm(message+' Continue?'))action('reset',{remove_models:removeModels})};$('#clear-log').onclick=()=>post('/api/logs/clear').then(()=>refresh());refresh(true);loadSearchProfiles();loadOpenCodeProfiles();loadRagProfiles();setInterval(()=>refresh(false),4000);

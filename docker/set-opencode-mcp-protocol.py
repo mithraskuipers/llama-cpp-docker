@@ -442,6 +442,41 @@ def server_exists(directory: Path, server_name: str) -> bool:
     return False
 
 
+def managed_server_status(directory: Path, server_name: str, owner_marker: str) -> str:
+    """Return connected, disconnected, or conflict without changing config files."""
+    found: list[object] = []
+    for path in config_files(directory):
+        value = json.loads(strip_jsonc_comments(path.read_text(encoding="utf-8-sig")))
+        if not isinstance(value, dict):
+            raise ValueError(f"{path} must contain a JSON object")
+        locations = server_locations(value, server_name)
+        if len(locations) > 1:
+            return "conflict"
+        if locations:
+            parent = value["mcp"] if len(locations[0]) == 2 else value["mcp"]["servers"]
+            found.append(parent[server_name])
+    if not found:
+        return "disconnected"
+    if len(found) != 1:
+        return "conflict"
+    entry = found[0]
+    command = entry.get("command") if isinstance(entry, dict) else None
+    command_text = " ".join(str(part) for part in command).lower() if isinstance(command, list) else ""
+    markers = [marker.strip().lower() for marker in owner_marker.split("|") if marker.strip()]
+    managed_command = any(marker in command_text for marker in markers)
+    if isinstance(command, list) and "rag_pipeline.py" in command_text and "mcp" in command:
+        managed_command = True
+    managed = (
+        isinstance(entry, dict)
+        and managed_command
+        and set(entry).issubset({"type", "command", "environment", "codemode", "protocol"})
+        and entry.get("type") == "local"
+        and isinstance(command, list)
+        and entry.get("environment", {}) == {}
+    )
+    return "connected" if managed else "conflict"
+
+
 def server_locations(config: dict, name: str) -> list[tuple[str, ...]]:
     mcp = config.get("mcp")
     if not isinstance(mcp, dict):
@@ -701,11 +736,11 @@ def main() -> int:
     if args and args[0] in (
         "--add", "--add-entry", "--check", "--remove", "--replace-managed",
         "--install-search-instructions", "--remove-search-instructions", "--replace-managed-entry",
-        "--search-instructions-status",
+        "--search-instructions-status", "--status",
     ):
         mode = args.pop(0)[2:]
-    if (mode == "protocol" and len(args) != 2) or (mode == "check" and len(args) != 2) or (mode == "remove" and len(args) not in (2, 3)) or (mode in ("add", "replace-managed") and len(args) not in (5, 6)) or (mode == "add-entry" and len(args) != 3) or (mode == "replace-managed-entry" and len(args) != 4) or (mode in ("install-search-instructions", "search-instructions-status") and len(args) != 1) or (mode == "remove-search-instructions" and len(args) not in (1, 2)):
-        print("Usage: set-opencode-mcp-protocol.py CONFIG_DIRECTORY SERVER_NAME | --check CONFIG_DIRECTORY SERVER_NAME | --remove CONFIG_DIRECTORY SERVER_NAME [OWNER_MARKER] | --add CONFIG_DIRECTORY SERVER_NAME DOCKER_PATH NETWORK IMAGE [OPENCODE_VERSION] | --replace-managed CONFIG_DIRECTORY SERVER_NAME DOCKER_PATH NETWORK IMAGE [OPENCODE_VERSION] | --add-entry CONFIG_DIRECTORY SERVER_NAME JSON|- | --replace-managed-entry CONFIG_DIRECTORY SERVER_NAME OWNER_MARKER JSON|- | --install-search-instructions CONFIG_DIRECTORY | --remove-search-instructions CONFIG_DIRECTORY [REMOVE_EMPTY_FILE] | --search-instructions-status CONFIG_DIRECTORY", file=sys.stderr)
+    if (mode == "protocol" and len(args) != 2) or (mode == "check" and len(args) != 2) or (mode == "status" and len(args) != 3) or (mode == "remove" and len(args) not in (2, 3)) or (mode in ("add", "replace-managed") and len(args) not in (5, 6)) or (mode == "add-entry" and len(args) != 3) or (mode == "replace-managed-entry" and len(args) != 4) or (mode in ("install-search-instructions", "search-instructions-status") and len(args) != 1) or (mode == "remove-search-instructions" and len(args) not in (1, 2)):
+        print("Usage: set-opencode-mcp-protocol.py CONFIG_DIRECTORY SERVER_NAME | --check CONFIG_DIRECTORY SERVER_NAME | --status CONFIG_DIRECTORY SERVER_NAME OWNER_MARKER | --remove CONFIG_DIRECTORY SERVER_NAME [OWNER_MARKER] | --add CONFIG_DIRECTORY SERVER_NAME DOCKER_PATH NETWORK IMAGE [OPENCODE_VERSION] | --replace-managed CONFIG_DIRECTORY SERVER_NAME DOCKER_PATH NETWORK IMAGE [OPENCODE_VERSION] | --add-entry CONFIG_DIRECTORY SERVER_NAME JSON|- | --replace-managed-entry CONFIG_DIRECTORY SERVER_NAME OWNER_MARKER JSON|- | --install-search-instructions CONFIG_DIRECTORY | --remove-search-instructions CONFIG_DIRECTORY [REMOVE_EMPTY_FILE] | --search-instructions-status CONFIG_DIRECTORY", file=sys.stderr)
         return 2
     directory = Path(args[0])
     if mode in ("install-search-instructions", "remove-search-instructions", "search-instructions-status"):
@@ -723,6 +758,13 @@ def main() -> int:
             print(f"Could not safely update global OpenCode search instructions: {error}", file=sys.stderr)
             return 1
     server_name = args[1]
+    if mode == "status":
+        try:
+            print(json.dumps({"status": managed_server_status(directory, server_name, args[2])}))
+            return 0
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            print(f"Could not safely inspect OpenCode config: {error}", file=sys.stderr)
+            return 1
     if mode == "check":
         try:
             if server_exists(directory, server_name):
