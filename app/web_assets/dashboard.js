@@ -1,6 +1,7 @@
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)]; let busy=false, actionPending=false, refreshing=false, ragSettingsSaving=false, imageChoiceInitialized=false, contextChoiceInitialized=false, backendChoicePending=false, modelChoicePending=false, lastModelRefresh=0, lastRagRefresh=0, ragState=null, ragProfiles=[], ragProfilesLoading=false, ragProfilesError='', suggestionsLoaded=false, actionNotice='', actionNoticeUntil=0, lastCudaCategory=null, searchProfiles=[], searchProfilesError='', openCodeProfiles=[], openCodeProfilesError='';
 let searchProfilesRequest = 0, searchProfilesLoading = false;
 let contextSave = null, savedContextThisSession = null, expectedOperation = null;
+let cleanupRequest = null, modelFiles = [];
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function setReadiness(id,state,label){const node=document.getElementById(id);if(!node)return;node.className='status-chip '+state;const copy=node.querySelector('.status-copy');if(copy)copy.textContent=label}
 function statusCard(href,title,index,state,label,headline,detail,action){return '<a class="card status-card is-'+state+'" href="'+href+'" aria-label="'+esc(title+': '+label+'. '+action)+'"><div class="status-card-top"><span class="status-index">'+index+'</span><span class="status-chip '+state+'"><span class="status-dot"></span>'+esc(label)+'</span></div><h2>'+esc(title)+'</h2><div class="value">'+esc(headline)+'</div><p class="status-detail">'+esc(detail)+'</p><div class="status-foot">'+esc(action)+' &rarr;</div></a>'}
@@ -551,6 +552,10 @@ function syncActionButtons() {
   const locked = busy || actionPending || ragSettingsSaving;
   for (const button of $$('button')) {
     if (['copy-log', 'clear-log'].includes(button.id)) continue;
+    if (button.id === 'cleanup-confirm') {
+      button.disabled = locked || !cleanupRequest || $('#cleanup-phrase').value.trim() !== cleanupPhrase();
+      continue;
+    }
     if (button.dataset.integration) {
       button.disabled = locked || button.dataset.ready === 'false';
       continue;
@@ -567,7 +572,7 @@ function syncActionButtons() {
       continue;
     }
     const action = button.dataset.action;
-    if (button.id === 'clear-cache' || button.dataset.deleteModel) {
+    if (button.id === 'clear-cache' || button.dataset.deleteModel || button.dataset.deleteDownload) {
       button.disabled = locked || running;
     } else if (action === 'searxng-start') {
       button.disabled = locked || search.running || search.state === 'unavailable';
@@ -743,10 +748,13 @@ function operation(result) {
     led.className = 'activity-led ' + (noticeIsCurrent ? 'failed' : tone);
   }
   if (!result.running && result.success !== null && diagnosticOperation !== result.started &&
-      /Installing Web Search|Repairing Web Search|Connecting Web Search|Configuring opencode|Connecting Local RAG|Disconnecting Local RAG|Undoing /.test(result.name || '')) {
+      /Installing Web Search|Repairing Web Search|Connecting Web Search|Configuring opencode|Connecting Local RAG|Disconnecting Local RAG|Removing Web Search|Removing Local RAG|Undoing /.test(result.name || '')) {
     diagnosticOperation = result.started;
     if (/Web Search|default search preference/i.test(result.name || '')) loadSearchProfiles(true);
-    else if (/Local RAG/.test(result.name || '')) {
+    else if (result.name === 'Removing Local RAG') {
+      loadRagState(true);
+      loadRagProfiles(true);
+    } else if (/Local RAG/.test(result.name || '')) {
       const selected=ragProfiles.find(item=>item.Id===$('#rag-target').value);
       $('#rag-action-feedback').textContent=result.success===true
         ? (result.name.includes('Disconnecting')?'Local RAG entry removed from ':'Local RAG entry saved for ')+(selected?.Label||'the selected profile')+'. Restart OpenCode to apply the change.'
@@ -758,7 +766,52 @@ function operation(result) {
   finishContextSave(result);
   syncActionButtons();
 }
-function models(items){const list=$('#model-files'),key=JSON.stringify(items);if(list.dataset.models===key)return;list.dataset.models=key;list.innerHTML=items.length?items.map(m=>`<div class="file-row ${m.downloaded?'downloaded':'manual'}"><span class="file-meta"><b>${m.downloaded?'DOWNLOADED':'MANUAL'}</b> · ${esc(m.name)} <span class="muted">(${esc(m.category)} · ${esc(m.size)})</span></span>${m.downloaded?`<button class="file-delete" data-delete-model="${esc(m.name)}" data-delete-category="${esc(m.category)}">Delete file</button>`:''}</div>`).join(''):'No model files found yet.';$$('[data-delete-model]').forEach(b=>b.onclick=()=>{if(confirm('Delete this downloaded model file?'))action('delete-model',{name:b.dataset.deleteModel,category:b.dataset.deleteCategory})})}
+function models(items) {
+  modelFiles = items;
+  renderModelFiles();
+}
+function renderModelFiles() {
+  const list = $('#model-files');
+  const filter = $('#model-file-filter').value.trim().toLowerCase();
+  const items = modelFiles.filter(item => `${item.name} ${item.category}`.toLowerCase().includes(filter));
+  const key = JSON.stringify([filter, items]);
+  if (list.dataset.models === key) return;
+  list.dataset.models = key;
+  const openGroups = new Set([...list.querySelectorAll('details[open]')].map(group => group.dataset.downloadGroup));
+  const fileRow = item =>
+    `<div class="file-row ${item.downloaded ? 'downloaded' : 'manual'}">
+      <span class="file-meta"><b>${esc(item.category)}</b><span class="model-file-name">${esc(item.name)}</span><small class="muted">${esc(item.size)}</small></span>
+      <button type="button" class="file-delete danger" data-delete-model="${esc(item.name)}" data-delete-category="${esc(item.category)}" aria-label="Review deletion of ${esc(item.name)}">Delete file</button>
+    </div>`;
+  const downloads = new Map(), looseFiles = [];
+  for (const item of items) {
+    if (!item.repository) { looseFiles.push(item); continue; }
+    const group = JSON.stringify([item.category, item.repository]);
+    if (!downloads.has(group)) downloads.set(group, []);
+    downloads.get(group).push(item);
+  }
+  const groups = [...downloads].map(([group, files]) => {
+    const {category, repository} = files[0];
+    const label = repository.split('/').at(-1).replace(/^models--/, '').replace('--', '/');
+    return `<div class="model-download"><div class="model-download-head">
+      <div><strong>${esc(label)}</strong><small class="muted">${esc(category)} · ${files.length} visible file${files.length === 1 ? '' : 's'}</small></div>
+      <button type="button" class="danger" data-delete-download="${esc(repository)}" data-delete-category="${esc(category)}">Delete download</button>
+    </div><details data-download-group="${esc(group)}"${filter || openGroups.has(group) ? ' open' : ''}>
+      <summary>Show model files</summary>${files.map(fileRow).join('')}
+    </details></div>`;
+  });
+  list.innerHTML = items.length ? [...looseFiles.map(fileRow), ...groups].join('') : filter ? 'No model files match this filter.' : 'No model files found yet.';
+  syncActionButtons();
+}
+$('#model-file-filter').oninput = renderModelFiles;
+$('#model-files').onclick = event => {
+  const button = event.target.closest('[data-delete-model], [data-delete-download]');
+  if (!button) return;
+  const repository = button.dataset.deleteDownload;
+  openCleanupReview(repository ? 'delete-download' : 'delete-model', {
+    name:repository || button.dataset.deleteModel, category:button.dataset.deleteCategory
+  });
+};
 function suggestions(items){$('#model-examples').innerHTML=items.length?items.map(m=>`<button type="button" data-example-model="${esc(m.model)}">Use ${esc(m.title)} <span class="muted">(${esc(m.size)})</span></button>`).join(''):'No examples available.';$$('[data-example-model]').forEach(b=>b.onclick=()=>{$('#model').value=b.dataset.exampleModel;const action=window.currentStatus?.router_mode?'Download to library':window.currentStatus?.service_running?'Download & switch model':'Download & start';$('#model-feedback').textContent='Selected example filled the field. Review it, then click '+action+' to continue.';$('#model').focus()})}
 async function refresh(forceModels = false) {
   if (refreshing) return;
@@ -803,7 +856,9 @@ async function action(name, data = {}) {
     'rag-preview':'Previewing document chunks', 'rag-ingest':'Building or updating the RAG index',
     'rag-rebuild':'Rebuilding the RAG index', 'rag-search':'Searching the RAG index', 'rag-stats':'Reading index statistics',
     'searxng-start':'Starting SearXNG', 'searxng-stop':'Stopping SearXNG', 'searxng-restart':'Restarting SearXNG',
-    uninstall:'Removing server image', 'clear-cache':'Removing downloads', 'delete-model':'Deleting model'
+    uninstall:'Removing server image', 'clear-cache':'Removing downloads', 'delete-model':'Deleting model file',
+    'delete-download':'Deleting model download', 'remove-rag':'Removing Local RAG',
+    'remove-search':'Removing Web Search', reset:'Uninstalling project resources'
   };
   $('#operation').className = 'op running';
   $('#operation').textContent = 'Sending request: ' + (labels[name] || name);
@@ -859,7 +914,62 @@ $('#recheck-cuda').onclick=()=>action('check-cuda');
 $('#copy-cuda-test').onclick=async()=>{let command=window.currentStatus?.cuda_diagnostics?.test_command||'';if(!command){alert('The CUDA test command is not available until an NVIDIA GPU is detected.');return}try{await navigator.clipboard.writeText(command);alert('GPU test command copied. Run it in Windows PowerShell to verify the Docker GPU handoff.')}catch(e){prompt('Copy this GPU test command into Windows PowerShell:',command)}};
 $('#context-preset').onchange=()=>{$('#context').classList.toggle('hidden',$('#context-preset').value!=='custom')};
 $('#settings-form').onsubmit=e=>{e.preventDefault();let value=$('#context-preset').value==='custom'?$('#context').value:$('#context-preset').value;if(!value){announceActionError('Enter a custom context window between 512 and 1,048,576 tokens.');$('#context').focus();return}action(e.submitter?.value==='restart'?'context-apply':'context',{context:value})};
-$('#clear-cache').onclick=()=>{if(confirm('Remove downloaded model files? Manual models are kept.'))action('clear-cache')};
+const cleanupReviews = {
+  'delete-model': {title:'Delete this model file?', phrase:'DELETE MODEL', button:'Delete model file'},
+  'delete-download': {title:'Delete this model download?', phrase:'DELETE DOWNLOAD', button:'Delete download'},
+  'clear-cache': {title:'Remove downloaded models?', phrase:'DELETE DOWNLOADS', button:'Remove downloaded models',
+    detail:'Removes tool-managed model downloads and cached files. Your manually added models stay.'},
+  'remove-rag': {title:'Remove Local RAG?', phrase:'REMOVE RAG', button:'Remove Local RAG',
+    detail:'Disconnects managed Local RAG entries from OpenCode and removes RAG containers, images, settings and generated index data. Your source documents, models and Web Search stay.'},
+  'remove-search': {title:'Remove Web Search?', phrase:'REMOVE SEARCH', button:'Remove Web Search',
+    detail:'Disconnects managed Web Search entries from OpenCode and removes SearXNG, its local settings and data. Local RAG and llama.cpp stay.'},
+  uninstall: {title:'Remove the llama.cpp server?', phrase:'REMOVE SERVER', button:'Remove server',
+    detail:'Removes the llama.cpp container and project server images. Your models, settings, Local RAG and Web Search stay.'},
+  reset: {title:'Uninstall everything?', phrase:'UNINSTALL ALL', button:'Uninstall everything',
+    detail:'Removes project services, generated data, downloaded models, settings and managed OpenCode connections. Also removes Python if this project recorded installing it for RAG. Source files and Git history stay. Manually added models stay unless you select the option below.'}
+};
+const cleanupDialog = $('#cleanup-dialog');
+function cleanupPhrase() {
+  return cleanupRequest?.name === 'reset' && $('#remove-models').checked
+    ? 'UNINSTALL ALL MODELS' : cleanupReviews[cleanupRequest?.name]?.phrase;
+}
+function openCleanupReview(name, data = {}) {
+  const review = cleanupReviews[name];
+  if (!review || busy || actionPending) return;
+  cleanupRequest = {name, data};
+  $('#cleanup-dialog-title').textContent = review.title;
+  $('#cleanup-dialog-description').textContent = name === 'delete-model'
+    ? `Permanently deletes ${data.name} from ${data.category}. If this file is part of a split model, its remaining files may no longer load.`
+    : name === 'delete-download'
+      ? `Deletes all cached files and variants in ${data.name} under ${data.category}. Other model downloads stay.`
+      : review.detail;
+  $('#cleanup-confirm').textContent = review.button;
+  $('#cleanup-manual-option').hidden = name !== 'reset';
+  $('#remove-models').checked = false;
+  $('#cleanup-phrase').value = '';
+  $('#cleanup-phrase-label').textContent = cleanupPhrase();
+  syncActionButtons();
+  cleanupDialog.showModal();
+  $('#cleanup-cancel').focus();
+}
+$$('[data-cleanup]').forEach(button => button.onclick = () => openCleanupReview(button.dataset.cleanup));
+$('#cleanup-cancel').onclick = () => cleanupDialog.close();
+cleanupDialog.onclose = () => { cleanupRequest = null; };
+$('#cleanup-phrase').oninput = syncActionButtons;
+$('#remove-models').onchange = () => {
+  $('#cleanup-phrase').value = '';
+  $('#cleanup-phrase-label').textContent = cleanupPhrase();
+  syncActionButtons();
+};
+$('#cleanup-dialog-form').onsubmit = event => {
+  event.preventDefault();
+  const confirm = $('#cleanup-phrase').value.trim();
+  if (!cleanupRequest || busy || actionPending || confirm !== cleanupPhrase()) return;
+  const {name, data} = cleanupRequest;
+  const removeModels = name === 'reset' && $('#remove-models').checked;
+  cleanupDialog.close();
+  action(name, {...data, confirm, ...(name === 'reset' ? {remove_models:removeModels} : {})});
+};
 $('#copy-log').onclick = async () => {
   const text = visibleActivityLines.join('\n');
   try {
@@ -1037,6 +1147,5 @@ async function scanDiagnostics(force = false) {
 }
 $('#refresh-diagnostics').onclick = () => scanDiagnostics(true);
 if (activeWorkspace === 'opencode') setTimeout(() => scanDiagnostics(), 0);
-$('#reset').onclick=()=>{let removeModels=$('#remove-models').checked;let message='Full uninstall removes the project containers and images, all models downloaded by the tool, settings, generated RAG and search data, and app-managed OpenCode connections in Windows, the current macOS/Linux profile, and every registered WSL profile. A RAG-installed Python 3.12 package is removed only when its ownership record confirms the app installed it. ';message+=removeModels?'It will also permanently delete manually added model files.':'Manually added model files will be kept.';message+=' Modified or unrecognized OpenCode entries are left untouched. The project source and Git history remain.';if(confirm(message+' Continue?'))action('reset',{remove_models:removeModels})};
 watchActivity();
 refresh(true);loadSearchProfiles();loadOpenCodeProfiles();loadRagProfiles();setInterval(()=>refresh(false),4000);

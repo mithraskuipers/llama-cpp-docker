@@ -145,9 +145,18 @@ PAGE = r'''<!doctype html>
 </div>
 </section>
 
-<section class="card page-target" id="model-files-panel" data-workspace="models"><div class="split"><h2>Model files</h2><button id="clear-cache">Remove downloaded cache</button></div><div id="model-files" class="muted small">Loading model files…</div><p class="muted small">Manual files are kept. The cache action only removes tool-downloaded files and requires the service to be stopped.</p></section>
-<section class="card page-target" id="settings-panel" data-workspace="settings"><h2>Settings</h2><form id="settings-form"><label for="context-preset">Context window</label><div class="row"><select id="context-preset"><option value="4096">4,096 tokens</option><option value="8192">8,192 tokens</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option><option value="65536">65,536 tokens</option><option value="custom">Custom value</option></select><input id="context" class="hidden" type="number" min="512" max="1048576" step="512" placeholder="512–1,048,576"><button type="submit">Save context</button><button type="submit" id="context-apply" value="restart" class="hidden">Save and restart</button></div></form><p id="context-next-step" class="muted small" role="status"></p><button id="context-go-to-service" type="button" class="hidden">Go to next step</button><p class="muted small">OpenCode sends agent instructions, tool definitions and chat together. At 8,192 tokens, even a new session can compact early. Choose a larger window if your model and memory support it. Applying it recreates the container with the installed image and keeps your downloaded models.</p><div class="actions" style="margin-top:14px"><button data-action="uninstall">Remove server image</button></div></section>
-<section class="card page-target maintenance-card" id="uninstall-panel" data-workspace="settings"><div class="split"><div><h2 style="margin-bottom:3px">Uninstall everything</h2><div class="muted small">Remove project containers and images, tool-downloaded models, generated data, settings, and app-managed OpenCode connections. Modified or unrelated config entries are preserved; project source files stay.</div></div><button class="danger" id="reset">Review full uninstall</button></div><label class="small"><input id="remove-models" type="checkbox" style="width:auto;margin-right:6px"> Also delete manually added model files</label></section>
+<section class="card page-target" id="model-files-panel" data-workspace="models"><div class="split"><h2>Model files</h2><button type="button" class="danger" id="clear-cache" data-cleanup="clear-cache">Remove downloaded cache</button></div><input type="search" id="model-file-filter" class="model-file-filter" placeholder="Filter by model name or source" aria-label="Filter model files"><div id="model-files" class="muted small">Loading model files.</div><p class="muted small">Stop llama.cpp before deleting model files. You can delete one file at a time or clear the downloaded cache.</p></section>
+<section class="card page-target" id="settings-panel" data-workspace="settings"><h2>Settings</h2><form id="settings-form"><label for="context-preset">Context window</label><div class="row"><select id="context-preset"><option value="4096">4,096 tokens</option><option value="8192">8,192 tokens</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option><option value="65536">65,536 tokens</option><option value="custom">Custom value</option></select><input id="context" class="hidden" type="number" min="512" max="1048576" step="512" placeholder="512–1,048,576"><button type="submit">Save context</button><button type="submit" id="context-apply" value="restart" class="hidden">Save and restart</button></div></form><p id="context-next-step" class="muted small" role="status"></p><button id="context-go-to-service" type="button" class="hidden">Go to next step</button><p class="muted small">OpenCode sends agent instructions, tool definitions and chat together. At 8,192 tokens, even a new session can compact early. Choose a larger window if your model and memory support it. Applying it recreates the container with the installed image and keeps your downloaded models.</p></section>
+<section class="card page-target maintenance-card" id="uninstall-panel" data-workspace="settings" aria-labelledby="cleanup-heading">
+  <div class="section-head"><div><h2 id="cleanup-heading">Cleanup</h2><p class="muted small">Choose what to remove. Deletions require confirmation.</p></div></div>
+  <div class="cleanup-grid">
+    <article class="cleanup-option"><div><h3>Model files</h3><p>Delete a specific file or clear downloaded models to free disk space.</p></div><a class="button" href="#model-files-panel">Manage model files</a></article>
+    <article class="cleanup-option"><div><h3>Local RAG</h3><p>Remove the index, RAG settings, Docker images and managed OpenCode connections. Your source documents stay.</p></div><button type="button" class="danger" data-cleanup="remove-rag">Review Local RAG removal</button></article>
+    <article class="cleanup-option"><div><h3>Web Search</h3><p>Remove SearXNG, its local data and the managed Web Search connections.</p></div><button type="button" class="danger" data-cleanup="remove-search">Review Web Search removal</button></article>
+    <article class="cleanup-option"><div><h3>llama.cpp server</h3><p>Remove the server container and images. Keep your models and settings.</p></div><button type="button" class="danger" data-cleanup="uninstall">Review server removal</button></article>
+  </div>
+  <div class="cleanup-reset"><div><h3>Uninstall everything</h3><p>Remove project services, generated data, downloaded models and managed OpenCode connections.</p></div><button type="button" class="danger-filled" data-cleanup="reset">Review full uninstall</button></div>
+</section>
 </main></div>
 <aside id="activity-panel" class="activity-panel" aria-labelledby="activity-title" hidden>
   <div class="activity-panel-head">
@@ -165,12 +174,48 @@ PAGE = r'''<!doctype html>
   <pre id="log" tabindex="0" aria-label="Manager activity output">Waiting for activity…</pre>
   <footer class="activity-footer"><span id="activity-count"></span><span id="activity-feedback" role="status"></span></footer>
 </aside>
-</div><script>
+</div>
+<dialog id="cleanup-dialog" class="cleanup-dialog" aria-labelledby="cleanup-dialog-title" aria-describedby="cleanup-dialog-description">
+  <form id="cleanup-dialog-form" method="dialog">
+    <div class="cleanup-dialog-body">
+      <h2 id="cleanup-dialog-title"></h2>
+      <p class="muted" id="cleanup-dialog-description"></p>
+      <div id="cleanup-manual-option" class="cleanup-manual-option" hidden>
+        <input id="remove-models" type="checkbox">
+        <label for="remove-models"><strong>Also delete manually added models</strong><span>Includes your own model files in the project’s models folder.</span></label>
+      </div>
+      <label for="cleanup-phrase">Type <strong id="cleanup-phrase-label"></strong> to confirm</label>
+      <input id="cleanup-phrase" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+    </div>
+    <div class="cleanup-dialog-actions">
+      <button type="button" id="cleanup-cancel">Cancel</button>
+      <button type="submit" class="danger-filled" id="cleanup-confirm" disabled></button>
+    </div>
+  </form>
+</dialog>
+<script>
 /* DASHBOARD_SCRIPT */
 </script></body></html>'''
 _ASSETS = Path(__file__).with_name("web_assets")
 PAGE = PAGE.replace("/* DASHBOARD_STYLES */", (_ASSETS / "dashboard.css").read_text(encoding="utf-8"))
 PAGE = PAGE.replace("/* DASHBOARD_SCRIPT */", (_ASSETS / "dashboard.js").read_text(encoding="utf-8"))
+
+CLEANUP_PHRASES = {
+    "delete-model": "DELETE MODEL",
+    "delete-download": "DELETE DOWNLOAD",
+    "clear-cache": "DELETE DOWNLOADS",
+    "remove-rag": "REMOVE RAG",
+    "remove-search": "REMOVE SEARCH",
+    "uninstall": "REMOVE SERVER",
+    "reset": "UNINSTALL ALL",
+}
+
+MODEL_FOLDERS = {
+    "Manual": ROOT / "models" / "manual",
+    "Downloaded": ROOT / "models" / "downloaded",
+    "Legacy cache": ROOT / "cache",
+}
+MODEL_REPOSITORY_FOLDER = re.compile(r"(?:llama\.cpp|huggingface/hub)/models--[A-Za-z0-9._-]+--[A-Za-z0-9._-]+")
 
 
 
@@ -578,16 +623,23 @@ class Dashboard:
         return ok
 
     def clear_model_cache(self) -> bool:
-        if not self.manager.clear_downloaded_models():
+        if not self.model_deletion_ready():
+            return False
+        from delete_all import Cleanup
+
+        cleanup = Cleanup(output=self.log)
+        for folder in ("models/downloaded", "cache"):
+            cleanup.remove_project_data(folder)
+        if cleanup.problems:
+            for problem in cleanup.problems:
+                self.log(problem)
             return False
         self.download_checkpoints_path.unlink(missing_ok=True)
         return True
 
-    def models(self) -> list[dict[str, str]]:
-        entries: list[dict[str, str]] = []
-        roots = ((ROOT / "models" / "manual", "Manual"), (ROOT / "models" / "downloaded", "Downloaded"), (ROOT / "cache", "Legacy cache"))
-        seen: set[str] = set()
-        for root, category in roots:
+    def models(self) -> list[dict[str, str | bool]]:
+        entries: list[dict[str, str | bool]] = []
+        for category, root in MODEL_FOLDERS.items():
             if not root.is_dir():
                 continue
             try:
@@ -596,49 +648,81 @@ class Dashboard:
                 candidates = []
             for path in candidates:
                 try:
-                    key = str(path.resolve())
-                    if key in seen:
-                        continue
-                    seen.add(key)
                     size = path.stat().st_size
                 except OSError:
                     continue
-                entries.append({"name": str(path.relative_to(root)), "category": category, "size": self.manager.format_size(size), "downloaded": category != "Manual"})
-        return sorted(entries, key=lambda item: (item["category"], item["name"].lower()))[:200]
+                relative = path.relative_to(root)
+                repository = ""
+                if category != "Manual":
+                    repository = next((parent.as_posix() for parent in relative.parents
+                                       if MODEL_REPOSITORY_FOLDER.fullmatch(parent.as_posix())), "")
+                entries.append({"name": str(relative), "category": category, "size": self.manager.format_size(size),
+                                "downloaded": category != "Manual", "repository": repository})
+        return sorted(entries, key=lambda item: (str(item["category"]), str(item["name"]).lower()))
 
     def suggestions(self) -> list[dict[str, str]]:
         return [{"title": title, "model": model, "size": self.manager.format_size(size)} for title, model, size in self.manager.suggestions]
 
-    def delete_model_file(self, category: str, name: str) -> bool:
+    def model_deletion_ready(self) -> bool:
         if self.manager.docker("info", quiet=True, timeout=5).returncode:
             self.log("Docker is unavailable. Connect Docker so the manager can verify llama.cpp is stopped.")
             return False
         if ((self.manager.inspect() or {}).get("State") or {}).get("Running"):
             self.log("Stop llama.cpp before deleting model files.")
             return False
-        if category == "Downloaded":
-            root = ROOT / "models" / "downloaded"
-        elif category == "Legacy cache":
-            root = ROOT / "cache"
-        else:
-            self.log("Refused to delete a manual model file from the downloaded-cache action.")
+        return True
+
+    def delete_model_file(self, category: str, name: str) -> bool:
+        if not self.model_deletion_ready():
+            return False
+        root = MODEL_FOLDERS.get(category)
+        if root is None:
+            self.log("Select a model file from the model list.")
             return False
         try:
-            target = (root / name).resolve()
-            target.relative_to(root.resolve())
+            relative = Path(name)
+            if relative.anchor or ".." in relative.parts:
+                raise ValueError("invalid model path")
+            target = root / relative
+            if root.resolve() != ROOT.resolve() / root.relative_to(ROOT):
+                raise ValueError("the model folder is redirected")
+            target.parent.resolve().relative_to(root.resolve())
         except (OSError, ValueError):
-            self.log("Refused to delete a model path outside the managed download folder.")
+            self.log("Refused to delete a file outside the selected model folder.")
             return False
         if not target.is_file() or target.suffix.lower() not in (".gguf", ".safetensors"):
-            self.log("Select one downloaded GGUF or safetensors file to delete.")
+            self.log("Select one GGUF or safetensors file to delete.")
             return False
         try:
             target.unlink()
         except OSError as exc:
             self.log(f"Could not delete {target.name}: {exc}")
             return False
-        self.log(f"Deleted downloaded model file: {target}")
+        self.log(f"Deleted model file: {target}")
         return True
+
+    def delete_model_download(self, category: str, name: str) -> bool:
+        if not self.model_deletion_ready():
+            return False
+        root = MODEL_FOLDERS.get(category)
+        if root is None or category == "Manual" or not MODEL_REPOSITORY_FOLDER.fullmatch(name):
+            self.log("Select one downloaded model repository.")
+            return False
+        target = root / name
+        try:
+            relative = target.relative_to(ROOT)
+            if target.resolve() != ROOT.resolve() / relative or not target.is_dir():
+                raise ValueError("the repository does not exist in its original cache location")
+        except (OSError, ValueError) as exc:
+            self.log(f"Could not safely remove the selected download: {exc}")
+            return False
+        from delete_all import Cleanup
+
+        cleanup = Cleanup(output=self.log)
+        cleanup.remove_project_data(str(relative))
+        for problem in cleanup.problems:
+            self.log(problem)
+        return not cleanup.problems
 
     def operation_snapshot(self) -> dict[str, Any]:
         with self.operation_lock:
@@ -981,6 +1065,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path != "/api/action": self.send_json({"error": "Not found"}, 404); return
         data = self.body(); action = str(data.get("action", "")).strip()
+        if action in CLEANUP_PHRASES:
+            phrase = "UNINSTALL ALL MODELS" if action == "reset" and data.get("remove_models") is True else CLEANUP_PHRASES[action]
+            if data.get("confirm") != phrase:
+                self.send_json({"error": f"Type {phrase} in the cleanup review to continue."}, 400)
+                return
         manager = self.dashboard.manager
         def start(name: str, fn: Callable[[], Any]) -> None:
             started = self.dashboard.start_operation(name, fn)
@@ -1036,13 +1125,31 @@ class Handler(BaseHTTPRequestHandler):
             if (manager.inspect() or {}).get("State", {}).get("Running"):
                 self.send_json({"error": "Stop the service before removing downloaded model files."}, 400); return
             start("Removing downloaded model cache", self.dashboard.clear_model_cache); return
-        if action == "delete-model":
+        if action in ("delete-model", "delete-download"):
             if ((manager.inspect() or {}).get("State") or {}).get("Running"):
                 self.send_json({"error": "Stop llama.cpp before removing downloaded model files."}, 409)
                 return
             category = str(data.get("category", ""))
             name = str(data.get("name", ""))
-            start("Deleting downloaded model file", lambda: self.dashboard.delete_model_file(category, name)); return
+            if action == "delete-model":
+                start("Deleting selected model file", lambda: self.dashboard.delete_model_file(category, name))
+            else:
+                start("Deleting selected model download", lambda: self.dashboard.delete_model_download(category, name))
+            return
+        if action in ("remove-rag", "remove-search"):
+            scope = "rag" if action == "remove-rag" else "search"
+            prefix = "Local RAG" if scope == "rag" else "Web Search"
+            def cleanup_component() -> int:
+                from delete_all import Cleanup
+
+                result = Cleanup(output=manager.say).run_component(scope)
+                with self.dashboard.websearch_lock:
+                    self.dashboard._websearch_checked_at = 0.0
+                with self.dashboard.websearch_profiles_lock:
+                    self.dashboard._websearch_profiles_checked_at = 0.0
+                return result
+            start(f"Removing {prefix}", cleanup_component)
+            return
         if action in ("searxng-start", "searxng-stop", "searxng-restart"):
             state = self.dashboard.websearch_status(force=True)
             if state["state"] == "unavailable":
@@ -1168,7 +1275,7 @@ class Handler(BaseHTTPRequestHandler):
             start(name, lambda: self.dashboard.run_integration(kind, target, undo=undo, mode=mode))
             return
         if action == "reset":
-            remove_models = bool(data.get("remove_models"))
+            remove_models = data.get("remove_models") is True
             def reset() -> int:
                 from delete_all import Cleanup
                 return Cleanup(output=manager.say).run(confirmed=True, remove_models=remove_models)

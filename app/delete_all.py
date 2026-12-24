@@ -6,11 +6,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -21,9 +22,8 @@ LLAMA_IMAGES = (
     "local/llama-cpp:cuda-prebuilt",
     "ghcr.io/ggml-org/llama.cpp:server",
     "ghcr.io/ggml-org/llama.cpp:server-cuda",
-    "local/llama-cpp-rag:cpu",
-    "local/llama-cpp-rag:cuda",
 )
+RAG_IMAGES = ("local/llama-cpp-rag:cpu", "local/llama-cpp-rag:cuda")
 SEARXNG_IMAGES = ("docker.io/searxng/searxng:latest", "isokoliuk/mcp-searxng:2.14.0", "isokoliuk/mcp-searxng:2.11.0")
 
 
@@ -38,7 +38,10 @@ class Cleanup:
 
     def command(self, args: list[str], *, cwd: Path = ROOT, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
         try:
-            return subprocess.run(args, cwd=cwd, text=True, input=input_text, capture_output=True, check=False)
+            return subprocess.run(
+                args, cwd=cwd, text=True, input=input_text, capture_output=True, check=False,
+                encoding="utf-8" if input_text is not None else None, errors="replace",
+            )
         except OSError as exc:
             return subprocess.CompletedProcess(args, 127, "", str(exc))
 
@@ -74,8 +77,18 @@ class Cleanup:
         self.emit("\nRemoving app-managed OpenCode settings...")
         if self.windows:
             result = self.powershell("opencode-configure.ps1", "-UndoAll")
-            self.show(result)
-            success = result.returncode == 0
+        else:
+            result = self.command(["bash", str(ROOT / "docker" / "opencode-configure.sh"), "--undo"])
+        self.show(result)
+        if result.returncode:
+            self.problems.append("Could not remove all app-managed model discovery settings.")
+        search_clean = self.remove_websearch_connections()
+        return result.returncode == 0 and search_clean
+
+    def remove_websearch_connections(self) -> bool:
+        self.emit("\nRemoving app-managed Web Search connections...")
+        success = True
+        if self.windows:
             profile_status = self.powershell("web-search.ps1", "-StatusJson")
             try:
                 profiles = json.loads(profile_status.stdout).get("Profiles", [])
@@ -84,14 +97,15 @@ class Cleanup:
                 success = False
                 self.show(profile_status)
             for profile in profiles:
-                if not profile.get("Distro"):
+                if not profile.get("Distro") or not profile.get("Configured"):
                     continue
                 result = self.powershell("web-search.ps1", "-Action", "undo", "-Target", str(profile.get("Label") or profile["Distro"]))
                 self.show(result)
                 success = success and result.returncode == 0
-            result = self.powershell("web-search.ps1", "-Action", "undo", "-Target", "Windows")
-            self.show(result)
-            success = success and result.returncode == 0
+            if any(not profile.get("Distro") and profile.get("Configured") for profile in profiles):
+                result = self.powershell("web-search.ps1", "-Action", "undo", "-Target", "Windows")
+                self.show(result)
+                success = success and result.returncode == 0
             status = self.powershell("web-search.ps1", "-StatusJson")
             try:
                 profiles = json.loads(status.stdout).get("Profiles", [])
@@ -102,12 +116,9 @@ class Cleanup:
                 success = False
                 self.show(status)
         else:
-            result = self.command(["bash", str(ROOT / "docker" / "opencode-configure.sh"), "--undo"])
-            self.show(result)
-            success = result.returncode == 0
             result = self.command(["bash", str(ROOT / "docker" / "web-search.sh"), "--action", "undo"])
             self.show(result)
-            success = success and result.returncode == 0
+            success = result.returncode == 0
             status = self.command(["bash", str(ROOT / "docker" / "web-search.sh"), "--status-json"])
             try:
                 profiles = json.loads(status.stdout).get("Profiles", [])
@@ -118,12 +129,12 @@ class Cleanup:
                 success = False
                 self.show(status)
         if not success:
-            self.problems.append("Some OpenCode changes could not be safely undone; modified or unverified files were kept.")
+            self.problems.append("Some Web Search connections could not be safely removed.")
         return success
 
     def remove_rag_connections(self) -> bool:
         """Remove only localrag entries that point back to this project's RAG pipeline."""
-        from rag import native_opencode_config
+        from rag import RagManager, native_opencode_config
 
         self.emit("\nRemoving app-managed local RAG connections...")
         updater = ROOT / "docker" / "set-opencode-mcp-protocol.py"
@@ -136,7 +147,7 @@ class Cleanup:
         if legacy.stderr:
             result.stderr += legacy.stderr
         self.show(result)
-        success = result.returncode == 0
+        success = result.returncode == 0 and legacy.returncode == 0
         if not success:
             self.problems.append("Could not safely remove the current-profile OpenCode RAG entry.")
 
@@ -153,22 +164,22 @@ class Cleanup:
                 distro, user = profile.get("Distro"), profile.get("User")
                 if not distro or not user:
                     continue
-                path_result = self.command([
-                    "wsl.exe", "--distribution", str(distro), "--user", str(user), "--exec", "sh", "-lc",
-                    'config="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"; for f in "$config/opencode.json" "$config/opencode.jsonc"; do [ ! -f "$f" ] || echo CONFIG_PRESENT; done; command -v python3 >/dev/null 2>&1 && echo PYTHON_AVAILABLE || echo PYTHON_MISSING; printf "CONFIG_PATH=%s\\n" "$config"',
-                ])
+                wsl_config = str(profile.get("ConfigRoot") or "")
+                if not wsl_config.startswith("/"):
+                    success = False
+                    self.problems.append(f"Could not verify the OpenCode config path for WSL '{distro}' user '{user}'.")
+                    continue
+                path_result = RagManager(None)._run_wsl(
+                    'config=' + shlex.quote(wsl_config) + '; for f in "$config/opencode.json" "$config/opencode.jsonc"; do [ ! -f "$f" ] || echo CONFIG_PRESENT; done; command -v python3 >/dev/null 2>&1 && echo PYTHON_AVAILABLE || echo PYTHON_MISSING',
+                    str(distro), str(user),
+                )
                 if path_result.returncode:
                     self.show(path_result)
                     self.problems.append(f"Could not inspect the OpenCode config path in WSL '{distro}' for user '{user}'.")
                     success = False
                     continue
                 lines = path_result.stdout.splitlines()
-                wsl_config = next((line.removeprefix("CONFIG_PATH=") for line in lines if line.startswith("CONFIG_PATH=")), "")
                 if "CONFIG_PRESENT" not in lines:
-                    continue
-                if not wsl_config.startswith("/"):
-                    success = False
-                    self.problems.append(f"The OpenCode config path in WSL '{distro}' for user '{user}' is not an absolute Linux path; it was left untouched.")
                     continue
                 if "PYTHON_AVAILABLE" not in lines:
                     success = False
@@ -245,59 +256,87 @@ class Cleanup:
             return False
         return True
 
-    def remove_docker_resources(self) -> None:
+    def remove_docker_resources(self, scope: str = "all") -> bool:
+        if scope not in {"all", "rag", "search"}:
+            raise ValueError(f"Unknown cleanup scope: {scope}")
+        previous_problems = len(self.problems)
         if not self.docker_ready():
-            return
+            return False
+        rag = scope in {"all", "rag"}
+        search = scope in {"all", "search"}
         self.emit("\nRemoving project containers...")
-        rag_containers = self.command([
-            "docker", "container", "ls", "--all", "--quiet",
-            "--filter", "label=com.llama-cpp-docker.component=rag",
-        ])
-        if rag_containers.returncode:
-            self.show(rag_containers)
-            self.problems.append("Could not list app-managed RAG containers.")
-        elif rag_containers.stdout.strip():
-            result = self.command(["docker", "container", "rm", "--force", *rag_containers.stdout.split()])
-            self.show(result)
+        containers = ["llama-cpp"] if scope == "all" else []
+        if search:
+            containers.append("llama-cpp-searxng")
+        for name in containers:
+            result = self.command(["docker", "container", "ls", "--all", "--quiet", "--filter", f"name=^/{name}$"])
             if result.returncode:
-                self.problems.append("Could not remove one or more app-managed RAG containers.")
-        else:
-            self.emit("  No app-managed RAG containers are running")
-        for name in ("llama-cpp", "llama-cpp-searxng"):
-            inspect = self.command(["docker", "container", "inspect", name])
-            if inspect.returncode:
-                self.emit(f"  {name}: not present")
-                continue
-            result = self.command(["docker", "container", "rm", "--force", name])
-            self.show(result)
+                self.show(result)
+                self.problems.append(f"Could not check for container {name}.")
+            elif result.stdout.strip():
+                result = self.command(["docker", "container", "rm", "--force", *result.stdout.split()])
+                self.show(result)
+                if result.returncode:
+                    self.problems.append(f"Could not remove container {name}.")
+        if search:
+            for image in SEARXNG_IMAGES[1:]:
+                result = self.command([
+                    "docker", "container", "ls", "--quiet",
+                    "--filter", "network=llama-cpp-docker-websearch", "--filter", f"ancestor={image}",
+                ])
+                if result.returncode:
+                    self.show(result)
+                    self.problems.append("Could not list Web Search MCP containers.")
+                elif result.stdout.strip():
+                    result = self.command(["docker", "container", "rm", "--force", *result.stdout.split()])
+                    self.show(result)
+                    if result.returncode:
+                        self.problems.append("Could not stop a Web Search MCP container.")
+        if rag:
+            result = self.command([
+                "docker", "container", "ls", "--all", "--quiet",
+                "--filter", "label=com.llama-cpp-docker.component=rag",
+            ])
             if result.returncode:
-                self.problems.append(f"Could not remove container {name}.")
+                self.show(result)
+                self.problems.append("Could not list app-managed RAG containers.")
+            elif result.stdout.strip():
+                result = self.command(["docker", "container", "rm", "--force", *result.stdout.split()])
+                self.show(result)
+                if result.returncode:
+                    self.problems.append("Could not remove one or more app-managed RAG containers.")
 
+        if scope != "all" and len(self.problems) != previous_problems:
+            return False
         self.emit("\nRemoving project images...")
-        images = list(LLAMA_IMAGES + SEARXNG_IMAGES)
-        configured_search_image = self.env_value("SEARXNG_IMAGE")
-        if configured_search_image and configured_search_image not in images:
-            images.append(configured_search_image)
+        images = list(LLAMA_IMAGES if scope == "all" else ())
+        if rag:
+            images.extend(RAG_IMAGES)
+        if search:
+            images.extend(SEARXNG_IMAGES)
+            configured_search_image = self.env_value("SEARXNG_IMAGE")
+            if configured_search_image and configured_search_image not in images:
+                images.append(configured_search_image)
         for image in images:
             inspect = self.command(["docker", "image", "inspect", image])
             if inspect.returncode:
                 self.emit(f"  {image}: not present")
                 continue
-            result = self.command(["docker", "image", "rm", "--force", image])
+            result = self.command(["docker", "image", "rm", *(["--force"] if scope == "all" else []), "--", image])
             self.show(result)
             if result.returncode:
-                self.problems.append(f"Could not remove image {image}.")
-
-        self.emit("\nRemoving project Docker networks...")
-        compose_project = self.env_value("COMPOSE_PROJECT_NAME") or os.environ.get("COMPOSE_PROJECT_NAME") or ROOT.name
-        networks_result = self.command([
-            "docker", "network", "ls", "--filter", f"label=com.docker.compose.project={compose_project}", "--format", "{{.Name}}",
-        ])
-        networks = set((networks_result.stdout or "").splitlines()) if networks_result.returncode == 0 else set()
-        if networks_result.returncode:
-            self.problems.append("Could not enumerate the project's Compose networks; review Docker network cleanup manually.")
-        networks.add(f"{compose_project}_default")
-        networks.add("llama-cpp-docker-websearch")
+                self.problems.append(f"Could not remove image {image}; it may be in use.")
+        networks = {"llama-cpp-docker-websearch"} if search else set()
+        if scope == "all":
+            compose_project = self.env_value("COMPOSE_PROJECT_NAME") or os.environ.get("COMPOSE_PROJECT_NAME") or ROOT.name
+            networks_result = self.command([
+                "docker", "network", "ls", "--filter", f"label=com.docker.compose.project={compose_project}", "--format", "{{.Name}}",
+            ])
+            if networks_result.returncode:
+                self.problems.append("Could not enumerate the project's Compose networks; review Docker network cleanup manually.")
+            else:
+                networks.update(networks_result.stdout.splitlines())
+            networks.add(f"{compose_project}_default")
         for network in sorted(name.strip() for name in networks if name.strip()):
             inspect = self.command(["docker", "network", "inspect", network])
             if inspect.returncode:
@@ -307,6 +346,7 @@ class Cleanup:
             self.show(result)
             if result.returncode:
                 self.problems.append(f"Docker network {network} could not be removed, possibly because another container is using it.")
+        return len(self.problems) == previous_problems
 
     @staticmethod
     def env_value(key: str) -> str:
@@ -323,10 +363,11 @@ class Cleanup:
     def _force_remove(path: Path) -> None:
         """Remove a file or complete directory tree, retrying read-only paths."""
         def repair_and_retry(function: Any, raw_path: str, _error: Any) -> None:
-            try:
-                os.chmod(raw_path, 0o777)
-            except OSError:
-                pass
+            if not Path(raw_path).is_symlink():
+                try:
+                    os.chmod(raw_path, 0o777)
+                except OSError:
+                    pass
             function(raw_path)
 
         if path.is_dir() and not path.is_symlink():
@@ -334,18 +375,54 @@ class Cleanup:
                 os.chmod(path, 0o777)
             except OSError:
                 pass
-            for child in path.rglob("*"):
-                try:
-                    os.chmod(child, 0o777)
-                except OSError:
-                    pass
             shutil.rmtree(path, onerror=repair_and_retry)
         else:
-            try:
-                os.chmod(path, 0o777)
-            except OSError:
-                pass
+            if not path.is_symlink():
+                try:
+                    os.chmod(path, 0o777)
+                except OSError:
+                    pass
             path.unlink()
+
+    def remove_project_data(self, relative: str, *, protected: tuple[Path, ...] = ()) -> None:
+        path = ROOT / relative
+        if not path.exists() and not path.is_symlink():
+            return
+        try:
+            resolved = path.resolve()
+            resolved.relative_to(ROOT.resolve())
+            if resolved != ROOT.resolve() / path.relative_to(ROOT):
+                raise ValueError("the project path is redirected")
+            if resolved == ROOT.resolve() or any(source.is_relative_to(resolved) or resolved.is_relative_to(source) for source in protected):
+                raise ValueError("the path overlaps a configured RAG source folder")
+            self._force_remove(path)
+            self.emit(f"  Removed {relative}")
+        except (OSError, ValueError) as exc:
+            self.problems.append(f"Could not safely remove {relative}: {exc}")
+
+    def run_component(self, scope: str) -> int:
+        if scope not in {"rag", "search"}:
+            raise ValueError(f"Unknown cleanup component: {scope}")
+        connected = self.remove_rag_connections() if scope == "rag" else self.remove_websearch_connections()
+        if connected and self.remove_docker_resources(scope):
+            if scope == "rag":
+                from rag import RagManager
+
+                config = RagManager(None).load_config()
+                sources = tuple(Path(source).expanduser().resolve() for source in RagManager.configured_sources(config))
+                self._remove_configured_rag_data()
+                if not self.problems:
+                    for folder in (".rag-venv", ".rag"):
+                        self.remove_project_data(folder, protected=sources)
+            else:
+                self.remove_project_data(".data/searxng")
+        if self.problems:
+            self.emit("Cleanup needs attention:")
+            for problem in self.problems:
+                self.emit(f"  - {problem}")
+            return 1
+        self.emit("Component cleanup complete.")
+        return 0
 
     def remove_local_settings(self, *, remove_manual_models: bool) -> None:
         self.emit("\nRemoving project settings and generated data...")
@@ -370,26 +447,14 @@ class Cleanup:
             self.emit("  Keeping manually added model files")
         venv_path = ROOT / ".venv"
         for relative in paths:
-            path = ROOT / relative
-            if not path.exists() and not path.is_symlink():
-                continue
-            self.emit(f"  Removing {relative}...")
-            try:
-                resolved = path.resolve(strict=False)
-                resolved.relative_to(ROOT.resolve())
-            except ValueError:
-                self.problems.append(f"Skipped {relative} because it resolves outside the project folder.")
-                continue
-            try:
-                self._force_remove(path)
-                self.emit(f"  Removed {relative}")
-            except OSError as exc:
-                self.problems.append(f"Could not remove {relative}: {exc}")
-        if venv_path.exists():
+            self.remove_project_data(relative)
+        if venv_path.exists() and venv_path.resolve() == ROOT.resolve() / ".venv":
             # The .venv contains the python.exe currently running this script,
             # so Windows cannot delete it from inside. Defer removal to a
             # detached helper that runs after this process exits.
             self._schedule_venv_removal(venv_path)
+        elif venv_path.exists():
+            self.problems.append("Skipped .venv because the project environment path is redirected.")
 
     def _remove_configured_rag_data(self) -> None:
         """Remove generated RAG data in a custom workspace without touching sources."""
@@ -404,21 +469,42 @@ class Cleanup:
         source = str(sources[0]).strip() if sources else ""
         name = str(config.get("project_name") or (Path(source).name if source else "default"))
         name = "".join(char if char.isalnum() or char in "._-" else "_" for char in name) or "default"
+        if name in {".", ".."}:
+            self.problems.append("The configured RAG project name is unsafe. Its generated data was kept.")
+            return
         workspace = Path(str(config.get("workspace_root", ROOT / "rag-workspace"))).expanduser()
         project = workspace / "projects" / name
         if project.is_symlink() or not project.is_dir():
             return
         resolved_project = project.resolve()
-        for folder in ("index", "reports", "config", "model-cache"):
+        if resolved_project != workspace.resolve() / "projects" / name:
+            self.problems.append("The RAG project folder is redirected. Its generated data was kept.")
+            return
+        markers = (project / "config/ingestion.json", project / "index/manifest.json")
+        generated = ("index", "reports", "model-cache", "config")
+        if any((project / folder).exists() for folder in generated) and not any(marker.is_file() for marker in markers):
+            self.problems.append("Could not verify the generated RAG workspace. Its data was kept.")
+            return
+        for folder in generated:
             target = project / folder
-            if target.is_symlink() or not target.exists():
+            if target.is_symlink():
+                self.problems.append(f"RAG {folder} is redirected. Its data was kept.")
+                return
+            if not target.exists():
                 continue
             try:
                 target.resolve().relative_to(resolved_project)
+                resolved = target.resolve()
+                if any(
+                    (source_path := Path(source).expanduser().resolve()).is_relative_to(resolved)
+                    or resolved.is_relative_to(source_path) for source in sources
+                ):
+                    raise ValueError("the path overlaps a configured RAG source folder")
                 self._force_remove(target)
                 self.emit(f"  Removed RAG {folder} from configured workspace")
             except (OSError, ValueError) as exc:
                 self.problems.append(f"Could not safely remove RAG {folder} from its configured workspace: {exc}")
+                return
         # Only remove empty directories created around the generated project.
         # The workspace can also be the user's source folder, so never recurse
         # through or remove it as part of a full reset.
@@ -510,9 +596,13 @@ class Cleanup:
 
         opencode_clean = self.remove_opencode_setup()
         rag_clean = self.remove_rag_connections()
-        self.remove_docker_resources()
-        self.remove_local_settings(remove_manual_models=bool(remove_manual_models))
-        rag_python_clean = self.remove_owned_rag_python()
+        docker_clean = self.remove_docker_resources()
+        if docker_clean:
+            self.remove_local_settings(remove_manual_models=bool(remove_manual_models))
+            rag_python_clean = self.remove_owned_rag_python()
+        else:
+            self.emit("Project files were kept because Docker cleanup could not be verified.")
+            rag_python_clean = False
         if not opencode_clean or not rag_clean or not rag_python_clean:
             self.emit("\nSome ownership-checked cleanup items were preserved or could not be completed.")
         if self.problems:
