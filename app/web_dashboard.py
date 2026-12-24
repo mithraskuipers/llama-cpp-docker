@@ -53,7 +53,7 @@ PAGE = r'''<!doctype html>
     <a href="#opencode-panel" data-view="opencode"><span aria-hidden="true">⌘</span>OpenCode</a>
     <a href="#web-search-panel" data-view="search"><span aria-hidden="true">◎</span>Web Search</a>
     <a href="#rag-panel" data-view="rag"><span aria-hidden="true">▦</span>Local RAG</a>
-    <a href="#settings-panel" data-view="settings"><span aria-hidden="true">⚙</span>Settings</a>
+    <a href="#context-window-panel" data-view="settings"><span aria-hidden="true">⚙</span>Settings</a>
   </nav>
 </aside>
 <div class="studio-content"><header><div class="header-inner"><div class="brand-copy"><p>Workspace</p><h1 id="workspace-title">Overview</h1></div><div class="global-readiness attention" id="global-readiness"><span class="status-dot"></span><span id="global-readiness-label">Checking setup</span></div></div><div class="activity-ribbon"><div class="activity-live"><span id="activity-led" class="activity-led" aria-hidden="true"></span><div id="operation" class="op" aria-live="polite">Manager open. Reviewing system readiness.</div></div><div id="activity-preview" class="activity-latest">Waiting for activity.</div><button type="button" class="activity-toggle" id="activity-toggle" aria-controls="activity-panel" aria-expanded="false"><span id="activity-toggle-label">Show logs</span><span id="activity-unread" class="activity-unread" hidden>New</span></button></div></header>
@@ -61,7 +61,11 @@ PAGE = r'''<!doctype html>
 <section class="studio-hero page-target" id="overview" data-workspace="overview">
   <div class="hero-copy"><p class="eyebrow">On this machine</p><h2>Your inference workspace</h2><p id="overview-detail">Checking the service and installed models…</p>
   <div class="actions"><button type="button" class="primary" id="overview-next" data-target="#requirements-panel">Review setup</button><a class="button hidden" id="overview-chat" target="_blank" rel="noopener">Open chat</a></div></div>
-  <div class="hero-readout"><span class="eyebrow">Service context</span><strong id="overview-context">—</strong><span id="overview-context-note" class="small">Checking the active service</span></div>
+  <a class="hero-readout" href="#context-window-panel">
+    <span class="eyebrow">Service context</span><strong id="overview-context">—</strong>
+    <span id="overview-context-note" class="small">Checking the active service</span>
+    <span class="hero-readout-action">Change context <span aria-hidden="true">&rarr;</span></span>
+  </a>
 </section>
 <article class="card page-target" id="service-panel" data-workspace="overview"><div class="section-head"><div><h2>Service</h2></div><span id="service-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p id="service-context" class="muted small" hidden></p><p class="muted small" id="service-guidance">After Step 1, choose a model in Step 2. Download & start downloads the model and starts the server.</p><div class="actions"><button class="primary" data-action="start" disabled>Checking service status…</button><button data-action="stop" disabled>Stop service</button><button data-action="restart" disabled>Restart service</button></div><div class="links" id="service-links"></div></article>
 <section class="grid page-target status-grid" id="status" data-workspace="overview" aria-label="Setup status and navigation"></section>
@@ -146,7 +150,26 @@ PAGE = r'''<!doctype html>
 </section>
 
 <section class="card page-target" id="model-files-panel" data-workspace="models"><div class="split"><h2>Model files</h2><button type="button" class="danger" id="clear-cache" data-cleanup="clear-cache">Remove downloaded cache</button></div><input type="search" id="model-file-filter" class="model-file-filter" placeholder="Filter by model name or source" aria-label="Filter model files"><div id="model-files" class="muted small">Loading model files.</div><p class="muted small">Stop llama.cpp before deleting model files. You can delete one file at a time or clear the downloaded cache.</p></section>
-<section class="card page-target" id="settings-panel" data-workspace="settings"><h2>Settings</h2><form id="settings-form"><label for="context-preset">Context window</label><div class="row"><select id="context-preset"><option value="4096">4,096 tokens</option><option value="8192">8,192 tokens</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option><option value="65536">65,536 tokens</option><option value="custom">Custom value</option></select><input id="context" class="hidden" type="number" min="512" max="1048576" step="1" disabled placeholder="512–1,048,576"><button type="submit" class="primary" id="context-save">Save context</button></div></form><p id="context-next-step" class="muted small" role="status"></p><div class="actions"><button id="context-go-to-service" type="button" class="hidden">Go to next step</button><button type="button" id="context-check">Check live model context</button></div><p id="context-check-result" class="muted small" role="status"></p><p class="muted small">Saving updates the managed Windows OpenCode profile. If llama.cpp is running, applying a changed context restarts it and interrupts active requests. Each chat uses the live limit of its loaded model.</p></section>
+<div class="settings-sections" id="settings-panel" data-workspace="settings">
+<section class="card page-target" id="context-window-panel" data-workspace="settings" aria-labelledby="context-heading">
+  <div class="section-head"><h2 id="context-heading">Context window</h2></div>
+  <form id="settings-form">
+    <label for="context-preset">Context size</label>
+    <div class="row">
+      <select id="context-preset">
+        <option value="4096">4,096 tokens</option><option value="8192">8,192 tokens</option>
+        <option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option>
+        <option value="65536">65,536 tokens</option><option value="custom">Custom value</option>
+      </select>
+      <input id="context" class="hidden" type="number" min="512" max="1048576" step="1" disabled aria-label="Custom context size in tokens" placeholder="512–1,048,576">
+      <button type="submit" class="primary" id="context-save">Save context</button>
+    </div>
+  </form>
+  <p id="context-next-step" class="muted small" role="status"></p>
+  <div class="actions"><button id="context-go-to-service" type="button" class="hidden">Go to next step</button><button type="button" id="context-check">Check live model context</button></div>
+  <p id="context-check-result" class="muted small" role="status"></p>
+  <p class="muted small">Saving updates the managed Windows OpenCode profile. If llama.cpp is running, applying a changed context restarts it and interrupts active requests. Each chat uses the live limit of its loaded model.</p>
+</section>
 <section class="card page-target maintenance-card" id="uninstall-panel" data-workspace="settings" aria-labelledby="cleanup-heading">
   <div class="section-head"><div><h2 id="cleanup-heading">Cleanup</h2><p class="muted small">Choose what to remove. Deletions require confirmation.</p></div></div>
   <div class="cleanup-grid">
@@ -157,6 +180,7 @@ PAGE = r'''<!doctype html>
   </div>
   <div class="cleanup-reset"><div><h3>Uninstall everything</h3><p>Remove project services, generated data, downloaded models and managed OpenCode connections.</p></div><button type="button" class="danger-filled" data-cleanup="reset">Review full uninstall</button></div>
 </section>
+</div>
 </main></div>
 <aside id="activity-panel" class="activity-panel" aria-labelledby="activity-title" hidden>
   <div class="activity-panel-head">
