@@ -203,8 +203,21 @@ PAGE = r'''<!doctype html>
     <div class="context-profile-choice">
       <label for="context-profile">Also update an OpenCode profile</label>
       <select id="context-profile" aria-describedby="context-profile-note"><option value="">llama.cpp only</option></select>
-      <p class="muted small" id="context-profile-note">Checking OpenCode profiles. You can save the llama.cpp setting now.</p>
-      <a href="#opencode-panel">Manage OpenCode connections</a>
+      <div class="context-profile-status">
+        <span id="context-profile-status" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking profiles</span></span>
+        <p class="muted small" id="context-profile-note">You can save the llama.cpp setting now.</p>
+        <div class="actions">
+          <a class="button" id="context-profile-setup" href="#opencode-panel">Open model library setup</a>
+          <button type="button" id="context-profile-check" disabled>Check selected profile</button>
+          <button type="button" id="context-profile-refresh">Refresh profiles</button>
+        </div>
+        <details id="context-profile-details" hidden>
+          <summary>Profile check details</summary>
+          <p id="context-profile-check-message" class="small" role="status"></p>
+          <p id="context-profile-check-facts" class="muted small context-profile-facts"></p>
+          <a href="#integration-diagnostics">Open OpenCode diagnostics</a>
+        </details>
+      </div>
     </div>
     <div class="actions context-save-actions"><button type="submit" class="primary" id="context-save">Save context</button></div>
   </form>
@@ -591,11 +604,42 @@ class Dashboard:
                     available.append(tool)
         return {"registered": available}
 
-    def update_context_profile(self, profile: dict[str, Any], tokens: int) -> None:
+    def run_wsl_context_helper(self, profile: dict[str, Any], args: list[str], payload: bytes = b"") -> str:
         from rag import RagManager
 
-        if not profile.get("Configured"):
-            raise ValueError("Connect its model library under OpenCode before updating this profile.")
+        distro, user = profile.get("Distro"), profile.get("User")
+        if not distro or not user:
+            raise ValueError("Refresh profiles and select the WSL user to check.")
+        source = base64.b64encode(Path(opencode_context.__file__).read_bytes()).decode("ascii")
+        encoded = base64.b64encode(payload).decode("ascii")
+        script = (
+            "set -eu\n"
+            "command -v python3 >/dev/null || { echo 'Install Python 3 in the selected WSL profile, then check it again.' >&2; exit 1; }\n"
+            f'printf %s {shlex.quote(encoded)} | python3 -c "$(printf %s {source} | base64 -d)" {shlex.join(args)}\n'
+        )
+        result = RagManager(self.manager)._run_wsl(script, str(distro), str(user))
+        if result.returncode:
+            output = (result.stdout + "\n" + result.stderr).replace("\x00", "").strip()
+            raise ValueError(output or "Could not read the selected WSL profile.")
+        return result.stdout.strip()
+
+    def context_profile_report(self, profile: dict[str, Any]) -> dict[str, Any]:
+        config = str(profile.get("ConfigRoot") or "")
+        try:
+            if profile.get("Distro"):
+                result = self.run_wsl_context_helper(profile, ["--check", config])
+                parsed = json.loads(result.splitlines()[-1]) if result else {}
+                if not isinstance(parsed, dict) or not parsed.get("status"):
+                    raise ValueError("The WSL profile check did not return a result. Refresh profiles and retry.")
+                report = parsed
+            else:
+                report = opencode_context.check_profile(Path(config))
+        except (OSError, ValueError) as exc:
+            report = {"status": "unavailable", "message": str(exc)}
+        return {**report, "profile": profile.get("Label") or profile["Id"],
+                "config_root": config, "opencode": profile.get("OpenCode", "Unknown")}
+
+    def update_context_profile(self, profile: dict[str, Any], tokens: int) -> None:
         env = self.manager.env()
         parallel = int(env.get("LLAMA_PARALLEL", "1"))
         port = int(self.manager.container_port(self.manager.inspect()) or env.get("LLAMA_PORT") or "8080")
@@ -603,23 +647,8 @@ class Dashboard:
         router = self.manager.router_enabled(env)
         config = str(profile.get("ConfigRoot") or "")
         plugin = (ROOT / "docker/opencode-plugin/index.ts").read_bytes()
-        distro, user = profile.get("Distro"), profile.get("User")
-        if distro:
-            if not user:
-                raise ValueError("Refresh profiles and select the WSL user to update.")
-            helper = Path(opencode_context.__file__).read_bytes()
-            payload = base64.b64encode(plugin).decode("ascii")
-            source = base64.b64encode(helper).decode("ascii")
-            args = shlex.join([config, str(context), str(port), str(router).lower()])
-            script = (
-                "set -eu\n"
-                "command -v python3 >/dev/null || { echo 'Python 3 is required in the selected WSL profile.' >&2; exit 1; }\n"
-                f'printf %s {payload} | python3 -c "$(printf %s {source} | base64 -d)" {args}\n'
-            )
-            result = RagManager(self.manager)._run_wsl(script, str(distro), str(user))
-            if result.returncode:
-                output = (result.stdout + "\n" + result.stderr).replace("\x00", "").strip()
-                raise ValueError(output or "Could not update the selected WSL profile.")
+        if profile.get("Distro"):
+            self.run_wsl_context_helper(profile, [config, str(context), str(port), str(router).lower()], plugin)
         else:
             opencode_context.update_profile(Path(config), context, port, router, plugin)
 
@@ -1081,6 +1110,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status": self.send_json(self.dashboard.snapshot()); return
         if path == "/api/llama-chat/tools": self.send_json(self.dashboard.llama_chat_tools_report()); return
         if path == "/api/context-window": self.send_json(self.dashboard.context_report()); return
+        if path == "/api/context-profile":
+            selected = parse_qs(parsed.query).get("profile", [""])[0]
+            profile = next((item for item in self.dashboard.opencode_profiles()["profiles"] if item.get("Id") == selected), None)
+            if profile is None:
+                self.send_json({"error": "Select an OpenCode profile or refresh the profile list."}, 404)
+            else:
+                self.send_json(self.dashboard.context_profile_report(profile))
+            return
         if path == "/api/rag/state": self.send_json(self.dashboard.rag_state()); return
         if path == "/api/web-search/profiles":
             force = parse_qs(parsed.query).get("refresh", [""])[0] == "1"
@@ -1314,7 +1351,8 @@ class Handler(BaseHTTPRequestHandler):
                         self.dashboard.log(f"Updated OpenCode model discovery for {label}.")
                     except (OSError, ValueError) as exc:
                         self.dashboard.log(f"Could not update {label}: {exc}")
-                        warnings.append(f"Could not update {label}. See the activity log.")
+                        detail = " ".join(str(exc).split())
+                        warnings.append(f"{label} OpenCode was not updated. {detail[:350]}")
                 else:
                     self.dashboard.log("OpenCode profile settings were left as they were.")
                 return OperationWarning(" ".join([saved, *warnings])) if warnings else True

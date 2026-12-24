@@ -1,6 +1,7 @@
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)]; let busy=false, actionPending=false, refreshing=false, ragSettingsSaving=false, imageChoiceInitialized=false, contextChoiceInitialized=false, backendChoicePending=false, modelChoicePending=false, lastModelRefresh=0, lastRagRefresh=0, ragState=null, ragProfiles=[], ragProfilesLoading=false, ragProfilesError='', suggestionsLoaded=false, actionNotice='', actionNoticeUntil=0, lastCudaCategory=null, searchProfiles=[], searchProfilesError='', openCodeProfiles=[], openCodeProfilesError='';
 let searchProfilesRequest = 0, searchProfilesLoading = false;
 let contextSave = null, savedContextThisSession = null, expectedOperation = null;
+let contextProfileReport = null, contextProfileCheckPending = false;
 let cleanupRequest = null, modelFiles = [];
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function setReadiness(id,state,label){const node=document.getElementById(id);if(!node)return;node.className='status-chip '+state;const copy=node.querySelector('.status-copy');if(copy)copy.textContent=label}
@@ -505,7 +506,12 @@ function renderContextStatus(s) {
   const settingsMessage = hasDraft ? 'Unsaved selection: ' + selected.toLocaleString() + ' tokens. Saved: ' + tokens + ' tokens.'
     : next ? 'Saved context: ' + tokens + ' tokens. ' + next.detail
     : 'The running service is configured for ' + tokens + ' tokens. The model and request slots determine the context available to each OpenCode chat.';
-  $('#context-save').textContent = s.service_running && selected !== Number(s.running_context) ? 'Save and restart' : 'Save context';
+  const restart = s.service_running && selected !== Number(s.running_context);
+  const profile = selectedContextProfile();
+  const serverOnly = profile && !contextProfileCanUpdate(profile);
+  $('#context-save').textContent = restart
+    ? (serverOnly ? 'Save and restart llama.cpp only' : 'Save and restart')
+    : (serverOnly ? 'Save for llama.cpp only' : 'Save context');
   const feedback = $('#context-next-step');
   if (feedback.textContent !== settingsMessage) feedback.textContent = settingsMessage;
   const jump = $('#context-go-to-service');
@@ -535,10 +541,12 @@ function finishContextSave(o) {
   if (!s || Number(s.context) !== contextSave.tokens) return;
   savedContextThisSession = contextSave.tokens;
   const applied = contextSave.applied;
+  const skipped = contextSave.skipped;
   contextSave = null;
   renderContextStatus(s);
   if (o.status === 'warning') $('#context-check-result').textContent = o.latest;
-  else if (applied) checkLiveContext();
+  else if (applied) checkLiveContext(skipped);
+  else if (skipped) $('#context-check-result').textContent = `Saved for llama.cpp only. ${skipped} was not changed. See the profile status above for the next step.`;
   else $('#context-check-result').textContent = o.latest || 'Context saved.';
 }
 function renderChatTools(state, serviceURL) {
@@ -601,7 +609,7 @@ function updateContextInput() {
   $('#context').disabled = !custom;
   $('#context').classList.toggle('hidden', !custom);
 }
-async function checkLiveContext() {
+async function checkLiveContext(skipped = '') {
   const feedback = $('#context-check-result');
   feedback.textContent = 'Reading the running llama.cpp context…';
   try {
@@ -610,12 +618,13 @@ async function checkLiveContext() {
     const tokens = value => Number(value).toLocaleString();
     const saved = 'Saved: ' + tokens(report.saved) + ' tokens.';
     const running = report.running ? ' Running allocation: ' + tokens(report.running) + ' tokens.' : '';
-    feedback.textContent = saved + running + ' ' + report.details;
+    const profileNotice = skipped ? ` ${skipped} was not changed. See the profile status above.` : '';
+    feedback.textContent = saved + running + ' ' + report.details + profileNotice;
   } catch {
     feedback.textContent = 'Could not read the context from the manager.';
   }
 }
-$('#context-check').onclick = checkLiveContext;
+$('#context-check').onclick = () => checkLiveContext();
 $('#context-go-to-service').onclick = () => {
   const next = contextNextStep(window.currentStatus || {});
   if (next) focusPanel(next.panel);
@@ -647,6 +656,10 @@ function syncActionButtons() {
     }
     if (button.id === 'chat-verify') {
       button.disabled = locked || !running;
+      continue;
+    }
+    if (button.id === 'context-profile-check') {
+      button.disabled = locked || contextProfileCheckPending || !selectedContextProfile();
       continue;
     }
     if (button.dataset.integration) {
@@ -795,19 +808,37 @@ function updateOpenCodeProfileReadiness() {
   updateRagIntegrationButtons();
   syncActionButtons();
 }
+function selectedContextProfile() {
+  return openCodeProfiles.find(profile => profile.Id === $('#context-profile').value);
+}
+function contextProfileCanUpdate(profile) {
+  return contextProfileReport?.id === profile.Id ? contextProfileReport.status === 'ready' : Boolean(profile.Configured);
+}
 function updateContextProfileNote() {
-  const selected = openCodeProfiles.find(profile => profile.Id === $('#context-profile').value);
-  let note = 'Saves the server setting without changing any OpenCode profile files.';
-  if (selected) {
-    note = selected.Configured
-      ? 'Updates only the selected profile. OpenCode uses the running model’s live limit when available.'
-      : 'Connect this profile under OpenCode before its discovery settings can be updated.';
+  const profile = selectedContextProfile();
+  const report = profile && contextProfileReport?.id === profile.Id ? contextProfileReport : null;
+  let tone = 'neutral', label = 'llama.cpp only';
+  let note = 'Saving changes the llama.cpp setting and leaves OpenCode profiles as they are.';
+  if (profile) {
+    const ready = contextProfileCanUpdate(profile);
+    tone = ready ? 'ok' : 'error';
+    label = ready ? 'Model library connected' : report && report.status !== 'not-connected' ? 'Profile needs attention' : 'Model library not connected';
+    note = report?.message || (ready
+      ? 'Saving also updates model discovery for this profile.'
+      : profile.OpenCode === 'Not detected'
+        ? 'OpenCode was not detected for this profile. Open or install it in that environment, then refresh profiles.'
+        : 'Open model library setup, select this profile, and click Connect model library. You can save for llama.cpp only in the meantime.');
   } else if (openCodeProfilesError) {
-    note = 'Could not load OpenCode profiles. You can still save the llama.cpp setting.';
+    label = 'Profile check unavailable';
+    note = 'Could not load OpenCode profiles. Refresh profiles, or save the llama.cpp setting by itself.';
   } else if (!openCodeProfiles.length) {
-    note = 'No OpenCode profiles detected. You can still save the llama.cpp setting.';
+    label = 'No profiles detected';
+    note = 'Open OpenCode on the machine or in WSL, then refresh profiles. You can still save the llama.cpp setting.';
   }
+  setReadiness('context-profile-status', tone, label);
   $('#context-profile-note').textContent = note;
+  if (window.currentStatus) renderContextStatus(window.currentStatus);
+  syncActionButtons();
 }
 function renderContextProfiles() {
   const select = $('#context-profile');
@@ -817,9 +848,49 @@ function renderContextProfiles() {
     select.add(new Option(profile.Label + (profile.Configured ? '' : ' · model library not connected'), profile.Id));
   }
   if (openCodeProfiles.some(profile => profile.Id === previous)) select.value = previous;
+  resetContextProfileCheck();
+}
+function resetContextProfileCheck() {
+  contextProfileReport = null;
+  $('#context-profile-details').hidden = true;
   updateContextProfileNote();
 }
-$('#context-profile').onchange = updateContextProfileNote;
+$('#context-profile').onchange = resetContextProfileCheck;
+$('#context-profile-refresh').onclick = () => loadOpenCodeProfiles(true);
+$('#context-profile-setup').onclick = () => {
+  const profile = selectedContextProfile();
+  if (profile) {
+    $('#target').value = profile.Id;
+    updateOpenCodeProfileReadiness();
+  }
+};
+$('#context-profile-check').onclick = async () => {
+  const profile = selectedContextProfile();
+  if (!profile || contextProfileCheckPending) return;
+  const details = $('#context-profile-details');
+  details.hidden = false;
+  details.open = true;
+  $('#context-profile-check-message').textContent = 'Checking model library files for ' + profile.Label + '…';
+  $('#context-profile-check-facts').textContent = '';
+  contextProfileCheckPending = true;
+  syncActionButtons();
+  try {
+    const data = await get('/api/context-profile?profile=' + encodeURIComponent(profile.Id));
+    if (selectedContextProfile()?.Id !== profile.Id) return;
+    if (data.error) throw new Error(data.error);
+    contextProfileReport = {...data, id:profile.Id};
+    $('#context-profile-check-message').textContent = data.message;
+    const facts = ['Profile: ' + data.profile, 'OpenCode detection: ' + data.opencode,
+      'Config directory: ' + (data.config_root || 'Not detected')];
+    if (Number.isInteger(data.fallback)) facts.push('Saved fallback: ' + data.fallback.toLocaleString() + ' tokens per request');
+    $('#context-profile-check-facts').textContent = facts.join('\n');
+  } catch (error) {
+    if (selectedContextProfile()?.Id === profile.Id) $('#context-profile-check-message').textContent = error.message || 'Could not check the profile.';
+  } finally {
+    contextProfileCheckPending = false;
+    updateContextProfileNote();
+  }
+};
 async function loadOpenCodeProfiles(force = false) {
   const select = $('#target');
   $('#opencode-profile-readiness').textContent = 'Checking Windows, macOS, Linux, and WSL OpenCode profiles…';
@@ -981,7 +1052,7 @@ async function refresh(forceModels = false) {
   }
 }
 function announceActionError(message){actionNotice=message;actionNoticeUntil=Date.now()+15000;let e=$('#operation');e.className='op failed';e.textContent=message;$('#activity-led').className='activity-led failed'}
-async function action(name, data = {}) {
+async function action(name, data = {}, contextSkipped = '') {
   if (busy || actionPending) return;
   actionPending = true;
   expectedOperation = null;
@@ -1040,7 +1111,7 @@ async function action(name, data = {}) {
     expectedOperation = result.started;
     if (name === 'model' && window.currentStatus?.router_mode) modelChoicePending = false;
     if (name === 'context' || name === 'context-apply') {
-      contextSave = {started:result.started, tokens:Number(data.context), applied:name === 'context-apply'};
+      contextSave = {started:result.started, tokens:Number(data.context), applied:name === 'context-apply', skipped:contextSkipped};
     }
     await refresh(true);
   } catch {
@@ -1071,9 +1142,11 @@ $('#settings-form').onsubmit = event => {
     $('#context').focus();
     return;
   }
+  const profile = selectedContextProfile();
+  const canUpdate = profile && contextProfileCanUpdate(profile);
   action(window.currentStatus?.service_running ? 'context-apply' : 'context', {
-    context, context_profile:$('#context-profile').value
-  });
+    context, context_profile:canUpdate ? profile.Id : ''
+  }, profile && !canUpdate ? profile.Label : '');
 };
 const cleanupReviews = {
   'delete-model': {title:'Delete this model file?', phrase:'DELETE MODEL', button:'Delete model file'},
