@@ -83,7 +83,7 @@ PAGE = r'''<!doctype html>
     <li>Choose a model in the chat and send a message. After enabling a tool below, open a fresh chat and check its tools menu.</li>
   </ol>
   <div class="actions">
-    <a class="button primary hidden" id="llama-chat-open" target="_blank" rel="noopener">Open Llama Chat <span aria-hidden="true">&nearr;</span></a>
+    <a class="button primary hidden" id="llama-chat-open" data-open-llama-chat target="_blank" rel="noopener">Open Llama Chat <span aria-hidden="true">&nearr;</span></a>
     <a class="button" href="#service-panel">Service controls</a>
   </div>
 </section>
@@ -93,17 +93,17 @@ PAGE = r'''<!doctype html>
   <div class="grid two chat-tool-grid">
     <article class="search-step">
       <h3>Local RAG</h3><p class="small muted">Search the documents in your existing Local RAG index.</p>
-      <p class="small" id="chat-rag-state">Checking…</p>
+      <p class="small" id="chat-rag-state" data-chat-tool-state="rag">Checking…</p>
       <div class="actions"><button type="button" data-chat-tool="rag">Enable for Llama Chat</button><a class="button" href="#rag-panel">RAG setup</a></div>
     </article>
     <article class="search-step">
       <h3>Web Search</h3><p class="small muted">Use the local SearXNG service to look up information on the web.</p>
-      <p class="small" id="chat-search-state">Checking…</p>
+      <p class="small" id="chat-search-state" data-chat-tool-state="search">Checking…</p>
       <div class="actions"><button type="button" data-chat-tool="search">Enable for Llama Chat</button><a class="button" href="#web-search-panel">Web Search setup</a></div>
     </article>
   </div>
-  <div class="actions chat-tool-actions"><button type="button" data-action="restart">Restart llama.cpp</button><button type="button" id="chat-verify" disabled>Check tools</button></div>
-  <p id="chat-verify-result" class="muted small" role="status"></p>
+  <div class="actions chat-tool-actions"><button type="button" data-action="restart">Restart llama.cpp</button><button type="button" id="chat-verify" data-chat-verify disabled>Check tools</button></div>
+  <p id="chat-verify-result" data-chat-verify-result class="muted small" role="status"></p>
 </section>
 <section class="card page-target" id="requirements-panel" data-workspace="setup"><div class="section-head"><div><p class="eyebrow">System</p><h2>Docker and GPU readiness</h2></div><span id="system-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small">Docker Engine must be running Linux containers and Compose v2 must be available. Windows CUDA also requires the Windows WSL 2 feature/kernel and Docker Desktop Settings &gt; General &gt; Use WSL 2 based engine &gt; Apply &amp; restart. You do not need to install a separate Ubuntu/Kali WSL distribution to launch from Windows. The manager checks CUDA access with a test container; CPU mode works without a GPU.</p><div class="grid two"><div class="card"><h3>DOCKER</h3><div id="docker-readiness" class="value">Checking...</div><div class="muted small">Docker status is rechecked before an image build and service action.</div></div><div class="card"><h3>GPU</h3><div id="gpu-readiness" class="value">Checking...</div><div class="muted small">Use the Windows NVIDIA driver. Do not install a Linux NVIDIA driver or CUDA Toolkit in Kali/OpenCode.</div><div class="actions" style="margin-top:10px"><button type="button" id="recheck-cuda">Recheck CUDA</button><button type="button" id="copy-cuda-test">Copy GPU test command</button></div></div></div><details id="cuda-diagnostics-panel" style="margin-top:12px"><summary>GPU diagnostic details and next steps</summary><p id="cuda-diagnostic-summary" class="muted small"></p><div class="muted small">Checks</div><pre id="cuda-diagnostic-facts" class="small" style="white-space:pre-wrap"></pre><div class="muted small">Recommended steps</div><ul id="cuda-next-steps" class="small"></ul><div class="muted small">Exact Docker test</div><pre id="cuda-test-command" class="small" style="white-space:pre-wrap"></pre><div class="muted small">Docker error output</div><pre id="cuda-docker-output" class="small" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details><p id="requirements-guidance" class="muted small" role="status">Checking system readiness...</p></section>
 <section class="card page-target" id="backend-panel" data-workspace="setup"><div class="section-head"><div><p class="eyebrow">Step 1</p><h2>Server image</h2></div><span id="backend-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small" id="image-guidance">The server image is required before a model can be downloaded and started.</p><form id="image-form"><div class="row"><div><label for="profile">Backend</label><select id="profile"><option value="cpu">CPU</option><option value="cuda">CUDA GPU</option></select></div><div><label for="mode">Image</label><select id="mode"><option value="prebuilt">Official prebuilt</option><option value="source">Build from source</option></select></div></div><label class="small"><input id="install-allow-unverified" type="checkbox" style="width:auto;margin-right:8px">Try the install anyway if an image registry or GitHub source cannot be verified</label><div class="muted small">This override only applies to external-source checks. Docker, Compose, Linux containers, and CUDA GPU access remain required for the selected setup.</div><div class="actions" style="margin-top:12px"><button class="primary" type="submit">Install server image</button></div></form><p class="muted small">CUDA is checked before the dashboard opens and checked again before installation.</p></section>
@@ -123,16 +123,33 @@ PAGE = r'''<!doctype html>
 </section>
 <section class="card page-target" id="web-search-panel" data-workspace="search">
 <div class="section-head"><div><p class="eyebrow">Optional integration</p><h2>Web search</h2></div><span id="web-search-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
-<p class="muted small">Start SearXNG once, then choose where to use Web Search. <a href="#llama-chat-tools">Enable it in Llama Chat</a> for browser chat, or use the OpenCode connection below to add it to <code>/mcps</code>. Both use the same local search service.</p>
-<div class="search-steps">
+<p class="muted small">Start SearXNG once, then choose where you want to use Web Search. Llama Chat and OpenCode share the same search service.</p>
+<div class="web-search-setup">
 <article class="search-step" aria-labelledby="search-service-title">
 <div class="search-step-head"><span class="step-number">1</span><h3 id="search-service-title">Install and start SearXNG</h3></div>
-<p class="muted small">This installs or starts the local search engine in Docker. It does not change any OpenCode profile.</p>
+<p class="muted small">This starts the Docker service that Llama Chat and OpenCode use for Web Search.</p>
 <div class="service-status-row"><div><div id="searxng-state" class="value">Checking SearXNG status...</div><div id="searxng-address" class="muted small">The local search page appears here when SearXNG is running.</div></div><span id="searxng-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
 <div class="actions"><button class="primary" data-action="searxng-start" disabled>Checking status...</button><button data-action="searxng-stop" disabled>Stop</button><button data-action="searxng-restart" disabled>Restart</button></div>
 </article>
+<div class="search-step-head"><span class="step-number">2</span><h3>Choose where to use Web Search</h3></div>
+<div class="search-destinations">
+<article class="search-step" aria-labelledby="search-chat-title">
+<div class="search-step-head"><h3 id="search-chat-title">Use Web Search in Llama Chat</h3></div>
+<p class="muted small">Enable Web Search for the browser chat built into llama.cpp. Start or restart llama.cpp to apply the change, then open a fresh chat and check its tools menu.</p>
+<p class="small" data-chat-tool-state="search" role="status">Checking Llama Chat status…</p>
+<div class="actions">
+  <button type="button" class="primary" data-chat-tool="search" disabled>Enable for Llama Chat</button>
+  <button type="button" data-action="restart" disabled>Restart llama.cpp</button>
+  <a class="button hidden" data-open-llama-chat target="_blank" rel="noopener">Open Llama Chat <span aria-hidden="true">&nearr;</span></a>
+</div>
+<div class="actions">
+  <button type="button" data-chat-verify disabled>Check Llama Chat tools</button>
+  <a href="#llama-chat-panel">Llama Chat setup</a>
+</div>
+<p data-chat-verify-result class="muted small" role="status"></p>
+</article>
 <article class="search-step" aria-labelledby="search-connect-title">
-<div class="search-step-head"><span class="step-number">2</span><h3 id="search-connect-title">Install search tools in OpenCode</h3></div>
+<div class="search-step-head"><h3 id="search-connect-title">Install search tools in OpenCode</h3></div>
 <p class="muted small">Choose Windows or a specific WSL user. Only that profile's global OpenCode configuration is updated.</p>
 <label for="search-target">OpenCode profile</label><div class="row"><select id="search-target" disabled><option>Checking available profiles...</option></select><button id="refresh-search-profiles" type="button">Refresh profiles</button></div>
 <div id="search-profile-readiness" class="muted small" role="status">Checking the selected profile.</div>
@@ -145,6 +162,7 @@ PAGE = r'''<!doctype html>
 <div class="actions"><button data-integration="web-search-default-on" data-ready="false" disabled>Prefer SearXNG by default</button><button data-integration="web-search-default-off" data-ready="false" disabled>Clear default preference</button></div>
 </div>
 </article>
+</div>
 </div>
 </section>
 

@@ -54,6 +54,10 @@ main>.card,main>.status-grid{margin:0 0 18px}.card{border-color:var(--line);bord
 .chat-steps a{color:var(--blue);font-weight:650}
 .chat-tool-grid{margin-bottom:16px}
 .chat-tool-actions{margin-top:8px}
+.web-search-setup{display:grid;gap:14px;margin-top:18px}
+.web-search-setup>.search-step-head{margin:4px 0 0}
+.search-destinations{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));align-items:start;gap:14px}
+.search-destinations .actions>a:not(.button){align-self:center;color:var(--blue);font-size:13px;font-weight:650}
 .context-profile-choice{margin-block:16px}
 .context-profile-choice p{margin:6px 0 2px}
 .context-profile-choice a{color:var(--blue);font-size:13px;font-weight:650}

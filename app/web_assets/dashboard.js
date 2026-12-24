@@ -339,7 +339,7 @@ function status(s) {
   const searchCardState = searchProfilesLoading ? 'neutral' : searchService.running ? (searchConfigured ? 'ok' : 'pending') : searchService.state === 'unavailable' ? 'error' : 'neutral';
   const searchCardLabel = searchProfilesLoading ? 'Checking profile' : searchConfigured ? (searchService.running ? 'Configured' : 'Service stopped') : searchService.running ? 'Ready to install' : searchService.state === 'unavailable' ? 'Docker needed' : 'Optional';
   const searchCardHeadline = searchConfigured ? 'OpenCode profile configured' : searchService.running ? 'SearXNG is running' : 'Set up local web search';
-  const searchCardDetail = searchConfigured ? (searchService.running ? 'Restart OpenCode and confirm the MCP in /mcps.' : 'Start SearXNG before using the configured connection.') : searchService.running ? 'Choose an OpenCode profile, then select Install.' : 'Start SearXNG, then install Web Search for an OpenCode profile.';
+  const searchCardDetail = searchService.running ? 'Choose Llama Chat or an OpenCode profile.' : 'Start SearXNG, then choose where to use Web Search.';
   const statusMarkup =
     statusCard('#requirements-panel','Docker / GPU','00',systemState,systemLabel,systemHeadline,systemDetail,systemReady?'System ready':'Review system checks') +
     statusCard('#backend-panel','Backend','01',backendState,backendLabel,backendHeadline,imageDetail || 'No image selected',needsImage?'Review server image':'View installed image') +
@@ -551,9 +551,10 @@ function finishContextSave(o) {
 }
 function renderChatTools(state, serviceURL) {
   const {saved = [], attempted = [], loaded = [], local_only = true} = state.chat_tools || {};
-  const chat = $('#llama-chat-open');
-  chat.classList.toggle('hidden', !serviceURL);
-  if (serviceURL) chat.href = serviceURL.href;
+  for (const chat of $$('[data-open-llama-chat]')) {
+    chat.classList.toggle('hidden', !serviceURL);
+    if (serviceURL) chat.href = serviceURL.href;
+  }
   setReadiness('llama-chat-readiness', serviceURL ? 'ok' : 'neutral', serviceURL ? 'Ready to open' : 'Start llama.cpp first');
   const note = $('#llama-chat-tools-note');
   note.textContent = !local_only
@@ -562,7 +563,6 @@ function renderChatTools(state, serviceURL) {
   for (const [tool, label] of [['rag', 'Local RAG'], ['search', 'Web Search']]) {
     const enabled = saved.includes(tool);
     const active = Boolean(state.service_running && loaded.includes(tool));
-    const button = $('[data-chat-tool="' + tool + '"]');
     let message = 'Off in Llama Chat.';
     if (enabled && active) message = 'Configured in the running server. Check tools to verify.';
     else if (enabled && !local_only) message = 'Saved. Switch to local-only access to use it.';
@@ -570,33 +570,43 @@ function renderChatTools(state, serviceURL) {
     else if (enabled && attempted.includes(tool)) message = 'Could not load at startup. Review the activity log.';
     else if (enabled) message = 'Saved. Restart llama.cpp to load it.';
     else if (active) message = 'Turned off for the next restart. Still configured in this server.';
-    $('#chat-' + tool + '-state').textContent = message;
-    button.textContent = enabled ? 'Disable for Llama Chat' : 'Enable for Llama Chat';
-    button.setAttribute('aria-label', `${enabled ? 'Disable' : 'Enable'} ${label} for Llama Chat`);
+    if (tool === 'search' && state.searxng?.running === false && local_only) {
+      message += ' Start SearXNG to use Web Search.';
+    }
+    for (const readout of $$('[data-chat-tool-state="' + tool + '"]')) {
+      if (readout.textContent !== message) readout.textContent = message;
+    }
+    for (const button of $$('[data-chat-tool="' + tool + '"]')) {
+      button.textContent = enabled ? 'Disable for Llama Chat' : 'Enable for Llama Chat';
+      button.setAttribute('aria-label', `${enabled ? 'Disable' : 'Enable'} ${label} for Llama Chat`);
+    }
   }
 }
 
+function setChatVerification(message) {
+  for (const result of $$('[data-chat-verify-result]')) result.textContent = message;
+}
+
 async function verifyChatTools() {
-  const result = $('#chat-verify-result');
-  result.textContent = 'Checking tools reported by llama.cpp…';
+  setChatVerification('Checking tools reported by llama.cpp…');
   try {
     const data = await get('/api/llama-chat/tools');
-    if (data.error) { result.textContent = data.error; return; }
+    if (data.error) { setChatVerification(data.error); return; }
     const registered = data.registered || [];
     const names = [['rag', 'Local RAG'], ['search', 'Web Search']];
     const found = names.filter(([key]) => registered.includes(key)).map(([, name]) => name);
     const requested = window.currentStatus?.chat_tools?.saved || [];
     const missing = names.filter(([key]) => requested.includes(key) && !registered.includes(key)).map(([, name]) => name);
-    result.textContent = (found.length ? 'Available in Llama Chat: ' + found.join(', ') + '.' : 'No Local RAG or Web Search tools reported.') +
-      (missing.length ? ' Still missing: ' + missing.join(', ') + '. Review the activity log for startup details.' : '');
+    setChatVerification((found.length ? 'Available in Llama Chat: ' + found.join(', ') + '.' : 'No Local RAG or Web Search tools reported.') +
+      (missing.length ? ' Still missing: ' + missing.join(', ') + '. Review the activity log for startup details.' : ''));
   } catch {
-    result.textContent = 'Could not check Llama Chat tools.';
+    setChatVerification('Could not check Llama Chat tools.');
   }
 }
-$('#chat-verify').onclick = verifyChatTools;
+$$('[data-chat-verify]').forEach(button => button.onclick = verifyChatTools);
 $$('[data-chat-tool]').forEach(button => button.onclick = () => {
   const tool = button.dataset.chatTool;
-  $('#chat-verify-result').textContent = '';
+  setChatVerification('');
   action('chat-tool', {tool, enabled:!(window.currentStatus?.chat_tools?.saved || []).includes(tool)});
 });
 
@@ -654,7 +664,7 @@ function syncActionButtons() {
       button.disabled = locked || !state || (!state.local_only && !state.saved.includes(button.dataset.chatTool));
       continue;
     }
-    if (button.id === 'chat-verify') {
+    if (button.hasAttribute('data-chat-verify')) {
       button.disabled = locked || !running;
       continue;
     }
