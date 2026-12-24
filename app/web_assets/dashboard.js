@@ -58,18 +58,20 @@ function updateRagIntegrationButtons(){
   const selected=$('#rag-target')?.value;
   const profile=ragProfiles.find(item=>item.Id===selected);
   const available=Boolean(profile?.OpenCode&&profile.OpenCode!=='Not detected');
-  const connected=profile?.RagStatus==='connected';
+  const outdated=profile?.RagStatus==='outdated';
+  const registered=profile?.RagStatus==='connected'||outdated;
   const conflict=profile?.RagStatus==='conflict';
   const canConnect=Boolean(available&&!conflict&&ragState?.image_ready&&ragState?.index_ready&&!ragState?.rebuild_required&&!ragState?.missing_sources?.length);
   connect.dataset.ready=String(canConnect);
-  disconnect.dataset.ready=String(available&&connected);
-  connect.textContent=connected?'Update Local RAG connection':'Connect Local RAG';
+  disconnect.dataset.ready=String(available&&registered);
+  connect.textContent=registered?'Update Local RAG connection':'Connect Local RAG';
   if(ragProfilesLoading){setReadiness('rag-connection-readiness','neutral','Checking profile');$('#rag-profile-readiness').textContent='Checking Local RAG connection for this profile...'}
   else if(!profile){setReadiness('rag-connection-readiness','neutral','Choose profile');$('#rag-profile-readiness').textContent=ragProfilesError||'No OpenCode profile found. Refresh profiles or install OpenCode.'}
   else if(!available){setReadiness('rag-connection-readiness','error','OpenCode unavailable');$('#rag-profile-readiness').textContent=profile.Label+' does not have a detected OpenCode installation or config.'}
   else if(conflict){setReadiness('rag-connection-readiness','error','Name conflict');$('#rag-profile-readiness').textContent='This profile already uses the name “localrag” for an entry this app does not manage. Rename or remove that entry in OpenCode config before connecting; it will be left untouched.'}
   else if(profile.RagStatus==='unknown'){setReadiness('rag-connection-readiness','neutral','Status unavailable');$('#rag-profile-readiness').textContent='Could not inspect the Local RAG entry in this profile. Refresh profiles; connection changes will still be checked before applying.'}
-  else if(connected){setReadiness('rag-connection-readiness','ok','Local RAG connected');$('#rag-profile-readiness').textContent=ragState?.rebuild_required?'Local RAG is connected to '+profile.Label+', but folder settings changed. Rebuild the index before updating this connection.':'Local RAG is connected to '+profile.Label+'. Update refreshes its Docker command; Disconnect removes only this app-managed Local RAG entry.'}
+  else if(outdated){setReadiness('rag-connection-readiness','error','Update required');$('#rag-profile-readiness').textContent='This Local RAG entry uses an older launcher. Update it to use Windows Docker Desktop.'}
+  else if(registered){setReadiness('rag-connection-readiness','ok','Local RAG registered');$('#rag-profile-readiness').textContent=ragState?.rebuild_required?'Folder settings changed. Rebuild the index before updating the registered entry.':'Local RAG is registered for '+profile.Label+'. Check /mcps in OpenCode to confirm it is connected.'}
   else if(!ragState?.image_ready){setReadiness('rag-connection-readiness','neutral','Setup required');$('#rag-profile-readiness').textContent='Local RAG is not connected to '+profile.Label+'. Build the RAG Docker image before connecting.'}
   else if(!ragState?.index_ready||ragState?.rebuild_required||ragState?.missing_sources?.length){setReadiness('rag-connection-readiness','neutral','Index required');$('#rag-profile-readiness').textContent='Local RAG is not connected to '+profile.Label+'. Build or update the index, and resolve any folder warnings, before connecting.'}
   else{setReadiness('rag-connection-readiness','neutral','Not connected');$('#rag-profile-readiness').textContent='Local RAG is not connected to '+profile.Label+'. Connect affects this profile only; Web Search stays independent.'}
@@ -82,7 +84,7 @@ function renderRagProfiles(data){
   select.replaceChildren();
   for(const profile of ragProfiles){
     const option=document.createElement('option');option.value=profile.Id;
-    const suffix=profile.RagStatus==='connected'?'Local RAG connected':profile.RagStatus==='conflict'?'localrag name conflict':profile.RagStatus==='unknown'?'status unavailable':'Local RAG not connected';
+    const suffix=profile.RagStatus==='connected'?'Local RAG registered':profile.RagStatus==='outdated'?'Local RAG update required':profile.RagStatus==='conflict'?'localrag name conflict':profile.RagStatus==='unknown'?'status unavailable':'Local RAG not registered';
     option.textContent=profile.Label+' — '+suffix;
     select.appendChild(option);
   }
@@ -613,7 +615,7 @@ function operation(result) {
     else if (/Local RAG/.test(result.name || '')) {
       const selected=ragProfiles.find(item=>item.Id===$('#rag-target').value);
       $('#rag-action-feedback').textContent=result.success===true
-        ? (result.name.includes('Disconnecting')?'Local RAG disconnected from ':'Local RAG connected to ')+(selected?.Label||'the selected profile')+'. Restart OpenCode to apply the change.'
+        ? (result.name.includes('Disconnecting')?'Local RAG entry removed from ':'Local RAG entry saved for ')+(selected?.Label||'the selected profile')+'. Restart OpenCode to apply the change.'
         : 'Local RAG connection did not complete. Review Live activity for details.';
       loadRagProfiles(true);
     } else loadOpenCodeProfiles();

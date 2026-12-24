@@ -389,14 +389,14 @@ class Dashboard:
                 if profile.get("User"):
                     command.extend(["--user", str(profile["User"])])
                 command.extend(["--exec", "python3", _wsl_path(str(helper)), "--status", config_root,
-                                "localrag", "local/llama-cpp-rag|rag_pipeline.py"])
+                                "localrag", "local/llama-cpp-rag|rag_pipeline.py", "windows-docker"])
             else:
                 command = [sys.executable, str(helper), "--status", config_root,
                            "localrag", "local/llama-cpp-rag|rag_pipeline.py"]
             try:
                 result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=20, check=False)
                 status = json.loads(result.stdout).get("status") if result.returncode == 0 else None
-                profile["RagStatus"] = status if status in ("connected", "disconnected", "conflict") else "unknown"
+                profile["RagStatus"] = status if status in ("connected", "outdated", "disconnected", "conflict") else "unknown"
             except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, AttributeError):
                 profile["RagStatus"] = "unknown"
             profiles.append(profile)
@@ -695,7 +695,7 @@ class Dashboard:
                 result = update_rag(target="wsl", distro=profile.get("Distro"), user=profile.get("User"))
             else:
                 result = update_rag(target=target if self.manager.windows else "linux")
-            message = ("Undone. Restart OpenCode to apply the change." if undo else "Connected successfully.") if result else "Check Live Activity for details."
+            message = ("Entry removed. Restart OpenCode to apply the change." if undo else "MCP entry saved. Restart OpenCode, then check /mcps.") if result else "Check Live Activity for details."
             self.integration_state[kind] = {"ok": bool(result), "message": f"{target} · {message}"}
             return result
         # Capture is still performed by WebManager internally, but capture=False
@@ -1109,7 +1109,7 @@ class Handler(BaseHTTPRequestHandler):
                 if undo and profile.get("RagStatus") == "unknown":
                     self.send_json({"error": "Could not inspect this profile safely. Refresh profiles and retry before disconnecting."}, 409)
                     return
-                if undo and profile.get("RagStatus") != "connected":
+                if undo and profile.get("RagStatus") not in ("connected", "outdated"):
                     self.send_json({"error": "Local RAG is not connected in the selected profile, so there is nothing for this app to disconnect."}, 409)
                     return
             elif undo:

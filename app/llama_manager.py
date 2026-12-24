@@ -2060,12 +2060,13 @@ class Manager:
                     self.say("Select a source folder first (option 1).", "yellow")
                 else:
                     self._rag_action(rag, sources, paths, choice)
-            elif choice == "12":
-                target = self.ask("Target [wsl/Windows]: ", "wsl").strip().lower()
-                rag.connect_opencode(target=target if target in ("wsl", "windows") else "wsl")
-            elif choice == "13":
-                target = self.ask("Target [wsl/Windows]: ", "wsl").strip().lower()
-                rag.disconnect_opencode(target=target if target in ("wsl", "windows") else "wsl")
+            elif choice in ("12", "13"):
+                target = self.ask("Target [WSL/Windows]: ", "wsl").strip().lower() if self.windows else "linux"
+                if target not in ("wsl", "windows", "linux"):
+                    self.say("Choose WSL or Windows.", "yellow")
+                    continue
+                action = rag.connect_opencode if choice == "12" else rag.disconnect_opencode
+                action(target=target)
             else:
                 self.say("Enter a number from 0 to 14.", "yellow")
 

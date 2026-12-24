@@ -10,10 +10,13 @@ That same container exposes the index to OpenCode as an MCP server named
 from __future__ import annotations
 
 import base64
+import csv
+import io
 import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -82,9 +85,8 @@ def _windows_docker_path_for_wsl(path: str) -> str:
     )
 
 
-def _wsl_opencode_config_root_command() -> str:
-    """Resolve the same WSL OpenCode config directory used by Web Search."""
-    bootstrap = (
+def _wsl_opencode_bootstrap() -> str:
+    return (
         'for dir in "$HOME/.opencode/bin" "$HOME/.local/bin" "$HOME/bin" "$HOME/.bun/bin" '
         '"$HOME/.npm-global/bin" "$HOME/.volta/bin" "$HOME/.asdf/shims" "$HOME/.cargo/bin" '
         '"$HOME/go/bin" "$HOME/.nix-profile/bin" "/nix/var/nix/profiles/default/bin" '
@@ -94,20 +96,36 @@ def _wsl_opencode_config_root_command() -> str:
         '"$HOME/.fnm/node-versions/"*/installation/bin "$HOME/.local/share/mise/installs/node/"*/bin; '
         'do [ -d "$dir" ] && PATH="$dir:$PATH"; done; export PATH; '
     )
+def _wsl_opencode_config_root_command() -> str:
     return (
-        bootstrap
-        + 'config_root="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"; '
-        + 'opencode_bin="$(command -v opencode 2>/dev/null || true)"; '
-        + 'if [ -n "$opencode_bin" ]; then '
-        + 'resolved="$(readlink -f "$opencode_bin" 2>/dev/null || printf "%s" "$opencode_bin")"; '
-        + 'case "$resolved" in /mnt/*|*.exe) opencode_bin="" ;; esac; fi; '
-        + 'if [ -n "$opencode_bin" ]; then '
-        + 'cli_config="$(opencode debug paths config 2>/dev/null | tail -n 1 | tr -d "\\r" || true)"; '
-        + 'if [ -z "$cli_config" ]; then cli_config="$(opencode path config 2>/dev/null | tail -n 1 | tr -d "\\r" || true)"; fi; '
-        + 'case "$cli_config" in /*) if [ -d "$cli_config" ]; then config_root="$cli_config"; '
-        + 'elif [ -f "$cli_config" ]; then config_root="$(dirname -- "$cli_config")"; fi ;; esac; fi; '
-        + 'printf "%s\\n" "$config_root"'
+        'config_root="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"; '
+        'if [ -n "$opencode_bin" ]; then '
+        'cli_config="$("$opencode_bin" debug paths config 2>/dev/null | tail -n 1 | tr -d "\\r" || true)"; '
+        'if [ -z "$cli_config" ]; then cli_config="$("$opencode_bin" path config 2>/dev/null | tail -n 1 | tr -d "\\r" || true)"; fi; '
+        'case "$cli_config" in /*) if [ -d "$cli_config" ]; then config_root="$cli_config"; '
+        'elif [ -f "$cli_config" ]; then config_root="$(dirname -- "$cli_config")"; fi ;; esac; fi; '
+        'printf "%s\\n" "$config_root"'
     )
+
+
+_WSL_OPENCODE_DISCOVERY = (
+    _wsl_opencode_bootstrap() + '\n'
+    'opencode_bin="$(command -v opencode 2>/dev/null || true)"\n'
+    'if [ -n "$opencode_bin" ]; then\n'
+    '  resolved="$(readlink -f "$opencode_bin" 2>/dev/null || printf "%s" "$opencode_bin")"\n'
+    '  case "$resolved" in /mnt/*|*.exe) opencode_bin="" ;; esac\n'
+    'fi\n'
+)
+
+
+def _docker_bind(source: str, target: str, *, read_only: bool = False) -> list[str]:
+    # --mount rejects missing paths instead of creating empty host directories.
+    spec = io.StringIO()
+    fields = ["type=bind", f"source={source}", f"target={target}"]
+    if read_only:
+        fields.append("readonly")
+    csv.writer(spec, lineterminator="\r\n").writerow(fields)
+    return ["--mount", spec.getvalue()[:-2]]
 
 
 class RagManager:
@@ -191,8 +209,8 @@ class RagManager:
 
     def setup_status(self) -> dict[str, bool]:
         try:
-            result = subprocess.run(["docker", "image", "inspect", self.selected_image()], capture_output=True, text=True, check=False)
-        except OSError:
+            result = subprocess.run(["docker", "image", "inspect", self.selected_image()], capture_output=True, text=True, timeout=15, check=False)
+        except (OSError, subprocess.TimeoutExpired):
             result = subprocess.CompletedProcess(["docker"], 127)
         return {
             "image": result.returncode == 0,
@@ -231,7 +249,7 @@ class RagManager:
         )
         if result.stdout:
             self.parent.say(result.stdout.strip(), "gray")
-        return "MISSING" not in result.stdout
+        return result.returncode == 0 and "MISSING" not in (result.stdout or "")
 
     # ---- pipeline runner ----------------------------------------------------
     def pipeline(self, command: str, *args: str, source: str | list[str], paths: dict[str, Path]) -> int:
@@ -251,13 +269,13 @@ class RagManager:
         paths["project"].mkdir(parents=True, exist_ok=True)
         sources = [str(Path(item).expanduser().resolve()) for item in sources]
         project_path = str(paths["project"].resolve()).replace("\\", "/")
-        cmd = ["docker", "run", "--rm", "--init", "--label", "com.llama-cpp-docker.component=rag", "-v", f"{project_path}:/rag-data",
-               "-e", "HF_HOME=/rag-data/model-cache"]
+        cmd = ["docker", "run", "--rm", "--init", "--label", "com.llama-cpp-docker.component=rag",
+               *_docker_bind(project_path, "/rag-data"), "-e", "HF_HOME=/rag-data/model-cache"]
         if not self.windows and hasattr(os, "getuid"):
             cmd[2:2] = ["--user", f"{os.getuid()}:{os.getgid()}"]
         for i, folder in enumerate(sources):
             docker_folder = folder.replace("\\", "/")
-            cmd.extend(["-v", f"{docker_folder}:/sources/{i}:ro"])
+            cmd.extend(_docker_bind(docker_folder, f"/sources/{i}", read_only=True))
         if config.get("compute_mode") == "cuda":
             cmd.extend(["--gpus", "all"])
         cmd.extend([self.image_for_mode(str(config.get("compute_mode", "cpu"))), "python", "/opt/rag/rag_pipeline.py", command])
@@ -308,17 +326,17 @@ class RagManager:
         if wsl:
             if not docker_exe:
                 raise RuntimeError("Windows Docker Desktop executable was not found; Local RAG cannot be connected to this WSL profile.")
-            docker_exe = _wsl_path(docker_exe)
             project = _windows_docker_path_for_wsl(_wsl_path(project))
             source_paths = [_windows_docker_path_for_wsl(_wsl_path(source)) for source in source_paths]
         project = project.replace("\\", "/")
         source_paths = [source.replace("\\", "/") for source in source_paths]
-        command = [docker_exe or "docker", "run", "--rm", "-i", "--init", "--label", "com.llama-cpp-docker.component=rag", "-v", f"{project}:/rag-data",
-                   "-e", "HF_HOME=/rag-data/model-cache"]
+        command = [docker_exe or "docker", "run", "--rm", "--pull=never", "-i", "--init",
+                   "--label", "com.llama-cpp-docker.component=rag",
+                   *_docker_bind(project, "/rag-data"), "-e", "HF_HOME=/rag-data/model-cache"]
         if not self.windows and not wsl and hasattr(os, "getuid"):
             command[2:2] = ["--user", f"{os.getuid()}:{os.getgid()}"]
         for i, source in enumerate(source_paths):
-            command.extend(["-v", f"{source}:/sources/{i}:ro"])
+            command.extend(_docker_bind(source, f"/sources/{i}", read_only=True))
         config = self.load_config()
         if config.get("compute_mode") == "cuda":
             command.extend(["--gpus", "all"])
@@ -340,8 +358,13 @@ class RagManager:
             "environment": {},
         }
         helper = Path(__file__).resolve().parent.parent / "docker" / "set-opencode-mcp-protocol.py"
+        try:
+            probe = subprocess.run(["opencode", "--version"], capture_output=True, text=True, timeout=10)
+            version = probe.stdout.strip() if probe.returncode == 0 else ""
+        except (OSError, subprocess.TimeoutExpired):
+            version = ""
         result = subprocess.run(
-            [sys.executable, str(helper), "--replace-managed-entry", str(config_dir), "localrag", "local/llama-cpp-rag|rag_pipeline.py", "-"],
+            [sys.executable, str(helper), "--replace-managed-entry", str(config_dir), "localrag", "local/llama-cpp-rag|rag_pipeline.py", "-", version],
             input=json.dumps(entry, ensure_ascii=False), text=True, capture_output=True, check=False,
         )
         if result.stdout.strip():
@@ -365,16 +388,27 @@ class RagManager:
                 distro, user = selected
         if not distro:
             return False
-        docker = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", "$cmd = Get-Command docker -ErrorAction SilentlyContinue; if ($cmd -and $cmd.CommandType -eq 'Application') { $cmd.Source }"],
-            text=True, capture_output=True, check=False,
-        )
-        docker_exe = docker.stdout.strip() if docker.returncode == 0 else ""
-        if not docker_exe or not docker_exe.lower().endswith(".exe"):
+        docker_exe = shutil.which("docker.exe")
+        if not docker_exe:
+            standard = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Docker/Docker/resources/bin/docker.exe"
+            docker_exe = str(standard) if standard.is_file() else None
+        if not docker_exe:
             self.parent.say("Could not find Docker Desktop's Windows docker.exe. Ensure Docker Desktop is installed and available on Windows PATH, then retry.", "red")
             return False
+        translated = self._run_wsl(
+            "set -eu\n"
+            "docker_exe=$(wslpath -u " + shlex.quote(docker_exe) + ")\n"
+            '[ -x "$docker_exe" ] || { echo "Windows docker.exe is unavailable from this distro. Check WSL interoperability." >&2; exit 1; }\n'
+            'printf "RAG_DOCKER=%s\\n" "$docker_exe"\n',
+            distro, user,
+        )
+        docker_wsl = next((line.removeprefix("RAG_DOCKER=") for line in translated.stdout.splitlines()
+                           if line.startswith("RAG_DOCKER=/")), "")
+        if translated.returncode or not docker_wsl:
+            self.parent.say(translated.stderr.strip() or "Could not resolve Windows docker.exe in this WSL profile.", "red")
+            return False
         try:
-            server = self._server_command(sources, paths, wsl=True, docker_exe=docker_exe)
+            server = self._server_command(sources, paths, wsl=True, docker_exe=docker_wsl)
         except (RuntimeError, ValueError) as exc:
             self.parent.say(str(exc), "red")
             return False
@@ -382,29 +416,53 @@ class RagManager:
         payload_b64 = base64.b64encode(entry.encode("utf-8")).decode("ascii")
         helper = Path(__file__).resolve().parent.parent / "docker" / "set-opencode-mcp-protocol.py"
         helper_b64 = base64.b64encode(helper.read_bytes()).decode("ascii")
-        docker_wsl_path = _wsl_path(docker_exe)
+        probe_code = (
+            "from pathlib import Path; from mcp.server.fastmcp import FastMCP; "
+            "p = Path('/rag-data'); "
+            "assert (p / 'index/manifest.json').is_file(), 'RAG index is missing inside Docker'; "
+            "assert (p / 'config/ingestion.json').is_file(), 'RAG settings are missing inside Docker'"
+        )
+        probe = shlex.join([*server[:server.index("/opt/rag/rag_pipeline.py")], "-c", probe_code])
+        self.parent.say(f"Checking Windows Docker and the RAG mounts from WSL: {docker_wsl}", "cyan")
         script = (
             "set -eu\n"
-            "docker_exe=" + shlex.quote(docker_wsl_path) + "\n"
-            "[ -x \"$docker_exe\" ] || { echo 'Docker Desktop docker.exe is not executable from this WSL distro. Check WSL interoperability.' >&2; exit 1; }\n"
-            "\"$docker_exe\" info --format='{{.ServerVersion}}' >/dev/null || { echo 'Docker Desktop is not reachable from this WSL distro; start Docker Desktop and retry.' >&2; exit 1; }\n"
+            "cd \"$HOME\"\n" + _WSL_OPENCODE_DISCOVERY +
             "config=\"$(" + _wsl_opencode_config_root_command() + ")\"\n"
             "case \"$config\" in /*) ;; *) echo 'OpenCode returned a non-absolute WSL config path; no files were changed.' >&2; exit 2 ;; esac\n"
-            "mkdir -p \"$config\"\n"
             "command -v python3 >/dev/null 2>&1 || { echo 'Python 3 is required to safely update the WSL OpenCode config.' >&2; exit 1; }\n"
+            + probe + " </dev/null >/dev/null\n"
+            "version=''\n"
+            "if [ -n \"$opencode_bin\" ]; then version=\"$(timeout 10 \"$opencode_bin\" --version || true)\"; fi\n"
             "helper=\"$(mktemp)\"; trap 'rm -f \"$helper\"' EXIT\n"
             "printf %s " + helper_b64 + " | base64 -d > \"$helper\"\n"
-            "printf %s " + payload_b64 + " | base64 -d | python3 \"$helper\" --replace-managed-entry \"$config\" localrag 'local/llama-cpp-rag|rag_pipeline.py' -\n"
+            "printf %s " + payload_b64 + " | base64 -d | python3 \"$helper\" --replace-managed-entry \"$config\" localrag 'local/llama-cpp-rag|rag_pipeline.py' - \"$version\"\n"
+            "if [ -n \"$opencode_bin\" ]; then\n"
+            "  echo RAG_MCP_CHECK\n"
+            "  timeout 35 \"$opencode_bin\" mcp list </dev/null\n"
+            "fi\n"
         )
         result = self._run_wsl(script, distro, user)
-        if result.returncode != 0:
+        saved, checked, listing = result.stdout.partition("RAG_MCP_CHECK\n")
+        if checked:
+            listing = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", listing)
+            connected = re.search(r"(?m)\blocalrag\s+connected\b", listing)
+            if result.returncode or not connected:
+                self.parent.say(saved.strip(), "gray")
+                self.parent.say((listing.strip() + "\n" + result.stderr.strip()).strip(), "red")
+                self.parent.say("Local RAG was saved, but OpenCode could not verify it. Check the output above and any overriding Local RAG entry in the project config.", "red")
+                return False
+        elif result.returncode != 0:
             self.parent.say(f"Could not register localrag in WSL distro '{distro}' for user '{user or 'default'}'.", "red")
             details = "\n".join(dict.fromkeys(value.strip() for value in (result.stdout or "", result.stderr or "") if value.strip()))
             if details:
                 self.parent.say(details, "red")
             return False
-        if result.stdout.strip():
-            self.parent.say(result.stdout.strip(), "gray")
+        if saved.strip():
+            self.parent.say(saved.strip(), "gray")
+        if checked:
+            self.parent.say("OpenCode verified the Local RAG connection from the WSL user's home folder.", "green")
+        else:
+            self.parent.say("OpenCode CLI was unavailable in this WSL profile. The Docker launch passed, and the MCP entry is saved. Verify it in /mcps.", "yellow")
         self.parent.say(f"Registered 'localrag' MCP server in the WSL OpenCode profile: {distro} ({user or 'default user'})", "green")
         self.parent.say("Restart OpenCode in that distro, then run /mcps to confirm it is connected.", "cyan")
         return True
@@ -446,7 +504,8 @@ class RagManager:
             if user:
                 args.extend(["--user", user])
             args.extend(["--exec", shell, "-lc" if login else "-c", wrapper])
-            return subprocess.run(args, cwd=ROOT, input=encoded, text=True, capture_output=True, check=False)
+            return subprocess.run(args, cwd=ROOT, input=encoded, text=True, encoding="utf-8",
+                                  errors="replace", capture_output=True, timeout=75, check=False)
 
         try:
             result = run("bash", True)
@@ -456,7 +515,7 @@ class RagManager:
             ):
                 result = run("sh", False)
             return result
-        except OSError as exc:
+        except (OSError, subprocess.TimeoutExpired) as exc:
             return subprocess.CompletedProcess(["wsl.exe", "--distribution", distro], 127, "", str(exc))
 
     def disconnect_opencode(self, *, target: str = "wsl", distro: str | None = None, user: str | None = None) -> bool:
@@ -493,6 +552,7 @@ class RagManager:
         helper_b64 = base64.b64encode(helper.read_bytes()).decode("ascii")
         script = (
             "set -eu\n"
+            "cd \"$HOME\"\n" + _WSL_OPENCODE_DISCOVERY +
             "config=\"$(" + _wsl_opencode_config_root_command() + ")\"\n"
             "case \"$config\" in /*) ;; *) echo 'OpenCode returned a non-absolute WSL config path; no files were changed.' >&2; exit 2 ;; esac\n"
             "if ! command -v python3 >/dev/null 2>&1; then echo 'Python 3 unavailable; WSL OpenCode config was left untouched.' >&2; exit 1; fi\n"

@@ -484,7 +484,7 @@ def do_ingest(args: argparse.Namespace) -> None:
     print(f"Discovered files: {len(paths)}")
     print(f"Changed/new files: {len(changed)} | Deleted files: {len(deleted)}")
     print(f"Chunks to add/update: {len(changed_docs)} | Old chunks to remove: {len(stale_ids)}")
-    if not changed and not deleted and not args.rebuild:
+    if not changed and not deleted and not args.rebuild and manifest_path.is_file() and bm25_path.is_file():
         print("Index is already up to date.")
         return
 

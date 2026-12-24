@@ -211,6 +211,11 @@ def inspect_profile(profile, search_port=None, live=False):
         elif not ((entry.get("type") == "local" and entry.get("command")) or
                   (entry.get("type") == "remote" and entry.get("url"))):
             add(name + " configuration", "Incomplete", f"{key} has no usable command or URL.")
+        elif key == "localrag" and profile.get("Distro") and isinstance(entry.get("command"), list) and (
+            entry["command"][0] == "docker" and any("local/llama-cpp-rag:" in str(arg) for arg in entry["command"])
+        ):
+            add(name + " configuration", "Update required",
+                "The saved Local RAG entry calls Linux docker. Update Local RAG for this profile to use Windows Docker Desktop.")
         else:
             add(name + " configuration", "Configured", f"{key} is present in the global config.")
 

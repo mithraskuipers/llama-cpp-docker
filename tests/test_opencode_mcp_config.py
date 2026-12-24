@@ -17,6 +17,28 @@ SPEC.loader.exec_module(HELPER)
 
 
 class OpenCodeMcpConfigTests(unittest.TestCase):
+    def test_local_rag_refresh_updates_launcher_and_migrates_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            profile = Path(temporary)
+            image = "local/llama-cpp-rag:cpu"
+            legacy = {"type": "local", "command": ["docker", "run", image], "environment": {}}
+            HELPER.add_entry(profile, "localrag", legacy)
+            self.assertEqual(HELPER.managed_server_status(
+                profile, "localrag", "local/llama-cpp-rag", windows_docker=True,
+            ), "outdated")
+            updated = {**legacy, "command": ["/windows/c/Program Files/Docker/docker.exe", "run", image]}
+            path = HELPER.replace_managed_entry(profile, "localrag", "local/llama-cpp-rag", updated, "1.5.0")
+            config = json.loads(HELPER.strip_jsonc_comments(path.read_text(encoding="utf-8")))
+            self.assertEqual(config["mcp"], {"localrag": updated})
+            HELPER.replace_managed_entry(profile, "localrag", "local/llama-cpp-rag", updated, "2.4.0")
+            config = json.loads(HELPER.strip_jsonc_comments(path.read_text(encoding="utf-8")))
+            self.assertEqual(config["mcp"], {"servers": {"localrag": {
+                **updated, "protocol": "legacy", "codemode": False,
+            }}})
+            self.assertEqual(HELPER.managed_server_status(
+                profile, "localrag", "local/llama-cpp-rag", windows_docker=True,
+            ), "connected")
+
     def test_v1_uses_flat_mcp_entries_without_v2_options(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             profile = Path(temporary)
