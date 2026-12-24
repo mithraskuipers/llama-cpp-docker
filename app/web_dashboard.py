@@ -50,63 +50,69 @@ PAGE = r'''<!doctype html>
 <div class="studio">
 <aside class="studio-sidebar">
   <a class="studio-identity" href="#overview" aria-label="Studio overview"><span class="brand-mark" aria-hidden="true">λ</span><span><strong>llama.cpp</strong><small>Local inference studio</small></span></a>
-  <nav class="studio-nav" aria-label="Workspace">
-    <a href="#overview" data-view="overview"><span aria-hidden="true">◫</span>Overview</a>
-    <a href="#llama-chat-panel" data-view="chat"><span aria-hidden="true">&rsaquo;</span>Llama Chat</a>
-    <a href="#requirements-panel" data-view="setup"><span aria-hidden="true">◈</span>System setup</a>
-    <a href="#model-panel" data-view="models"><span aria-hidden="true">▤</span>Models</a>
-    <a href="#web-search-panel" data-view="search"><span aria-hidden="true">◎</span>Web Search</a>
-    <a href="#rag-panel" data-view="rag"><span aria-hidden="true">▦</span>Local RAG</a>
-    <a href="#opencode-panel" data-view="opencode"><span aria-hidden="true">⌘</span>OpenCode</a>
-    <a href="#context-window-panel" data-view="settings"><span aria-hidden="true">⚙</span>Settings</a>
+  <button type="button" class="workspace-menu" id="workspace-menu" aria-controls="workspace-nav" aria-expanded="false">Menu</button>
+  <nav class="studio-nav" id="workspace-nav" aria-label="Workspace">
+    <a href="#overview" data-view="overview">Overview</a>
+    <div class="nav-group" role="group" aria-labelledby="nav-setup">
+      <p id="nav-setup">Setup</p>
+      <a href="#requirements-panel" data-view="setup">System setup</a>
+      <a href="#model-panel" data-view="models">Models</a>
+      <a href="#service-panel" data-view="service">llama.cpp Service</a>
+    </div>
+    <div class="nav-group" role="group" aria-labelledby="nav-use">
+      <p id="nav-use">Use</p>
+      <a href="#llama-chat-panel" data-view="chat">Llama Chat</a>
+    </div>
+    <div class="nav-group" role="group" aria-labelledby="nav-tools">
+      <p id="nav-tools">Optional tools</p>
+      <a href="#web-search-panel" data-view="search">Web Search</a>
+      <a href="#rag-panel" data-view="rag">Local RAG</a>
+      <a href="#opencode-panel" data-view="opencode">OpenCode</a>
+    </div>
+    <div class="nav-group" role="group" aria-labelledby="nav-manage">
+      <p id="nav-manage">Manage</p>
+      <a href="#context-window-panel" data-view="settings">Settings</a>
+    </div>
   </nav>
 </aside>
-<div class="studio-content"><header><div class="header-inner"><div class="brand-copy"><p>Workspace</p><h1 id="workspace-title">Overview</h1></div><div class="global-readiness attention" id="global-readiness"><span class="status-dot"></span><span id="global-readiness-label">Checking setup</span></div></div><div class="activity-ribbon"><div class="activity-live"><span id="activity-led" class="activity-led" aria-hidden="true"></span><div id="operation" class="op" aria-live="polite">Manager open. Reviewing system readiness.</div></div><div id="activity-preview" class="activity-latest">Waiting for activity.</div><button type="button" class="activity-toggle" id="activity-toggle" aria-controls="activity-panel" aria-expanded="false"><span id="activity-toggle-label">Show logs</span><span id="activity-unread" class="activity-unread" hidden>New</span></button></div></header>
+<div class="studio-content"><header><div class="header-inner"><div class="brand-copy"><h1 id="workspace-title">Overview</h1></div><div class="global-readiness attention" id="global-readiness"><span class="status-dot"></span><span id="global-readiness-label">Checking setup</span></div></div><div class="activity-ribbon"><div class="activity-live"><span id="activity-led" class="activity-led" aria-hidden="true"></span><div id="operation" class="op" aria-live="polite">Manager open. Reviewing system readiness.</div></div><div id="activity-preview" class="activity-latest">Waiting for activity.</div><button type="button" class="activity-toggle" id="activity-toggle" aria-controls="activity-panel" aria-expanded="false"><span id="activity-toggle-label">Show activity</span><span id="activity-unread" class="activity-unread" hidden>New</span></button></div></header>
 <main id="workspace-main" tabindex="-1">
 <section class="studio-hero page-target" id="overview" data-workspace="overview">
-  <div class="hero-copy"><p class="eyebrow">On this machine</p><h2>Your inference workspace</h2><p id="overview-detail">Checking the service and installed models…</p>
-  <div class="actions"><button type="button" class="primary" id="overview-next" data-target="#requirements-panel">Review setup</button><a class="button hidden" id="overview-chat" target="_blank" rel="noopener">Open Llama Chat <span aria-hidden="true">&nearr;</span></a><a href="#llama-chat-panel">Llama Chat setup</a></div></div>
+  <div class="hero-copy">
+    <h2 id="overview-heading">Set up local inference</h2>
+    <p id="overview-detail">Checking your system and installed models.</p>
+    <div class="actions">
+      <button type="button" class="primary" id="overview-next" data-target="#requirements-panel">Review system setup</button>
+      <a class="button hidden" id="overview-chat" target="_blank" rel="noopener">Open Llama Chat <span aria-hidden="true">&nearr;</span></a>
+    </div>
+  </div>
   <a class="hero-readout" href="#context-window-panel">
-    <span class="eyebrow">Service context</span><strong id="overview-context">—</strong>
+    <span class="eyebrow">Service context</span><strong id="overview-context">-</strong>
     <span id="overview-context-note" class="small">Checking the active service</span>
     <span class="hero-readout-action">Change context <span aria-hidden="true">&rarr;</span></span>
   </a>
 </section>
-<article class="card page-target" id="service-panel" data-workspace="overview"><div class="section-head"><div><h2>Service</h2></div><span id="service-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p id="service-context" class="muted small" hidden></p><p class="muted small" id="service-guidance">After Step 1, choose a model in Step 2. Download & start downloads the model and starts the server.</p><div class="actions"><button class="primary" data-action="start" disabled>Checking service status…</button><button data-action="stop" disabled>Stop service</button><button data-action="restart" disabled>Restart service</button></div><div class="links" id="service-links"></div></article>
-<section class="grid page-target status-grid" id="status" data-workspace="overview" aria-label="Setup status and navigation"></section>
-<section class="card page-target" id="llama-chat-panel" data-workspace="chat" aria-labelledby="llama-chat-heading">
-  <div class="section-head"><div><p class="eyebrow">Browser chat</p><h2 id="llama-chat-heading">Llama Chat</h2></div><span id="llama-chat-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
-  <p class="section-intro">Llama Chat is the chat app served by llama.cpp. Use it in your browser without setting up OpenCode.</p>
-  <ol class="chat-steps">
-    <li><a href="#backend-panel">Install the server image</a> and <a href="#model-panel">download a model</a>.</li>
-    <li><a href="#service-panel">Start llama.cpp</a>, then open Llama Chat.</li>
-    <li>Choose a model in the chat and send a message. After enabling a tool below, open a fresh chat and check its tools menu.</li>
+<section class="card page-target" id="overview-setup" data-workspace="overview" aria-labelledby="overview-setup-title">
+  <div class="section-head"><h2 id="overview-setup-title">Setup checklist</h2></div>
+  <ol class="setup-checklist" id="status">
+    <li><a href="#requirements-panel">System setup</a></li>
+    <li><a href="#model-panel">Models</a></li>
+    <li><a href="#service-panel">llama.cpp Service</a></li>
+    <li><a href="#llama-chat-panel">Llama Chat</a></li>
   </ol>
-  <div class="actions">
-    <a class="button primary hidden" id="llama-chat-open" data-open-llama-chat target="_blank" rel="noopener">Open Llama Chat <span aria-hidden="true">&nearr;</span></a>
-    <a class="button" href="#service-panel">Service controls</a>
+</section>
+<section class="card page-target" id="overview-tools" data-workspace="overview" aria-labelledby="overview-tools-title">
+  <div class="section-head"><h2 id="overview-tools-title">Optional tools</h2></div>
+  <div class="tool-links">
+    <a href="#web-search-panel"><strong>Web Search</strong><span id="overview-search-state">Checking SearXNG</span></a>
+    <a href="#rag-panel"><strong>Local RAG</strong><span id="overview-rag-state">Checking document index</span></a>
+    <a href="#opencode-panel"><strong>OpenCode</strong><span>Connect tools per profile</span></a>
   </div>
 </section>
-<section class="card page-target" id="llama-chat-tools" data-workspace="chat" aria-labelledby="llama-chat-tools-heading">
-  <div class="section-head"><h2 id="llama-chat-tools-heading">Tools in Llama Chat</h2></div>
-  <p class="muted small" id="llama-chat-tools-note">Save each tool you want, then restart llama.cpp to apply the changes. Tools need a recent server image and local access.</p>
-  <div class="grid two chat-tool-grid">
-    <article class="search-step">
-      <h3>Local RAG</h3><p class="small muted">Search the documents in your existing Local RAG index.</p>
-      <p class="small" id="chat-rag-state" data-chat-tool-state="rag">Checking…</p>
-      <div class="actions"><button type="button" data-chat-tool="rag">Enable for Llama Chat</button><a class="button" href="#rag-panel">RAG setup</a></div>
-    </article>
-    <article class="search-step">
-      <h3>Web Search</h3><p class="small muted">Use the local SearXNG service to look up information on the web.</p>
-      <p class="small" id="chat-search-state" data-chat-tool-state="search">Checking…</p>
-      <div class="actions"><button type="button" data-chat-tool="search">Enable for Llama Chat</button><a class="button" href="#web-search-panel">Web Search setup</a></div>
-    </article>
-  </div>
-  <div class="actions chat-tool-actions"><button type="button" data-action="restart">Restart llama.cpp</button><button type="button" id="chat-verify" data-chat-verify disabled>Check tools</button></div>
-  <p id="chat-verify-result" data-chat-verify-result class="muted small" role="status"></p>
-</section>
-<section class="card page-target" id="requirements-panel" data-workspace="setup"><div class="section-head"><div><p class="eyebrow">System</p><h2>Docker and GPU readiness</h2></div><span id="system-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small">Docker Engine must be running Linux containers and Compose v2 must be available. Windows CUDA also requires the Windows WSL 2 feature/kernel and Docker Desktop Settings &gt; General &gt; Use WSL 2 based engine &gt; Apply &amp; restart. You do not need to install a separate Ubuntu/Kali WSL distribution to launch from Windows. The manager checks CUDA access with a test container; CPU mode works without a GPU.</p><div class="grid two"><div class="card"><h3>DOCKER</h3><div id="docker-readiness" class="value">Checking...</div><div class="muted small">Docker status is rechecked before an image build and service action.</div></div><div class="card"><h3>GPU</h3><div id="gpu-readiness" class="value">Checking...</div><div class="muted small">Use the Windows NVIDIA driver. Do not install a Linux NVIDIA driver or CUDA Toolkit in Kali/OpenCode.</div><div class="actions" style="margin-top:10px"><button type="button" id="recheck-cuda">Recheck CUDA</button><button type="button" id="copy-cuda-test">Copy GPU test command</button></div></div></div><details id="cuda-diagnostics-panel" style="margin-top:12px"><summary>GPU diagnostic details and next steps</summary><p id="cuda-diagnostic-summary" class="muted small"></p><div class="muted small">Checks</div><pre id="cuda-diagnostic-facts" class="small" style="white-space:pre-wrap"></pre><div class="muted small">Recommended steps</div><ul id="cuda-next-steps" class="small"></ul><div class="muted small">Exact Docker test</div><pre id="cuda-test-command" class="small" style="white-space:pre-wrap"></pre><div class="muted small">Docker error output</div><pre id="cuda-docker-output" class="small" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details><p id="requirements-guidance" class="muted small" role="status">Checking system readiness...</p></section>
-<section class="card page-target" id="backend-panel" data-workspace="setup"><div class="section-head"><div><p class="eyebrow">Step 1</p><h2>Server image</h2></div><span id="backend-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small" id="image-guidance">The server image is required before a model can be downloaded and started.</p><form id="image-form"><div class="row"><div><label for="profile">Backend</label><select id="profile"><option value="cpu">CPU</option><option value="cuda">CUDA GPU</option></select></div><div><label for="mode">Image</label><select id="mode"><option value="prebuilt">Official prebuilt</option><option value="source">Build from source</option></select></div></div>
+<section class="card page-target" id="requirements-panel" data-workspace="setup"><div class="section-head"><div><h2>Docker and GPU readiness</h2></div><span id="system-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small">Docker Engine must be running Linux containers and Compose v2 must be available. Windows CUDA also requires the Windows WSL 2 feature/kernel and Docker Desktop Settings &gt; General &gt; Use WSL 2 based engine &gt; Apply &amp; restart. You do not need to install a separate Ubuntu/Kali WSL distribution to launch from Windows. The manager checks CUDA access with a test container; CPU mode works without a GPU.</p><div class="grid two"><div class="card"><h3>DOCKER</h3><div id="docker-readiness" class="value">Checking...</div><div class="muted small">Docker status is rechecked before an image build and service action.</div></div><div class="card"><h3>GPU</h3><div id="gpu-readiness" class="value">Checking...</div><div class="muted small">Use the Windows NVIDIA driver. Do not install a Linux NVIDIA driver or CUDA Toolkit in Kali/OpenCode.</div><div class="actions" style="margin-top:10px"><button type="button" id="recheck-cuda">Recheck CUDA</button><button type="button" id="copy-cuda-test">Copy GPU test command</button></div></div></div><details id="cuda-diagnostics-panel" style="margin-top:12px"><summary>GPU diagnostic details and next steps</summary><p id="cuda-diagnostic-summary" class="muted small"></p><div class="muted small">Checks</div><pre id="cuda-diagnostic-facts" class="small" style="white-space:pre-wrap"></pre><div class="muted small">Recommended steps</div><ul id="cuda-next-steps" class="small"></ul><div class="muted small">Exact Docker test</div><pre id="cuda-test-command" class="small" style="white-space:pre-wrap"></pre><div class="muted small">Docker error output</div><pre id="cuda-docker-output" class="small" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details><p id="requirements-guidance" class="muted small" role="status">Checking system readiness...</p><div class="actions"><a id="requirements-next" class="button hidden" href="#backend-panel">Continue to server image</a></div><p id="cuda-feedback" class="action-feedback" role="status" hidden></p></section>
+<section class="card page-target" id="backend-panel" data-workspace="setup"><div class="section-head"><div><h2>Server image</h2></div><span id="backend-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small" id="image-guidance">The server image is required before a model can be downloaded and started.</p><form id="image-form"><div class="row"><div><label for="profile">Backend</label><select id="profile"><option value="cpu">CPU</option><option value="cuda">CUDA GPU</option></select></div><div><label for="mode">Image</label><select id="mode"><option value="prebuilt">Official prebuilt</option><option value="source">Build from source</option></select></div></div>
+<details class="advanced-options">
+<summary>Advanced install options</summary>
 <label class="image-install-override" for="install-allow-unverified">
   <input id="install-allow-unverified" type="checkbox" aria-labelledby="install-override-title" aria-describedby="install-override-help">
   <span>
@@ -114,17 +120,120 @@ PAGE = r'''<!doctype html>
     <span id="install-override-help" class="image-install-override-help">Continue if registry or GitHub checks fail. Docker, Compose, Linux containers, and any required CUDA checks still apply.</span>
   </span>
 </label>
-<div class="actions"><button class="primary" type="submit">Install server image</button></div>
-</form><p class="muted small">CUDA is checked before the dashboard opens and checked again before installation.</p></section>
-<article class="card page-target" id="model-panel" data-workspace="models"><div class="section-head"><div><p class="eyebrow">Step 2</p><h2>Model</h2></div><span id="model-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small">Install Step 1 first. Choosing an example only fills the field; Download & start runs after the server image is installed.</p><form id="model-form"><label for="model">Model repository</label><div class="row"><input id="model" placeholder="owner/repository:quantization"><button class="primary" type="submit">Download &amp; start</button></div></form><div class="muted small" style="margin-top:12px">QUICK SELECT - USE AN EXAMPLE TO FILL THE FIELD</div><div id="model-feedback" class="muted small" role="status">Install the server image in Step 1 first. Examples only fill the model field; Download &amp; start downloads and starts.</div><div id="model-examples" class="examples">Loading examples…</div>
+</details>
+<div class="actions"><button class="primary" type="submit">Install server image</button><a id="setup-next" class="button hidden" href="#model-panel">Continue to Models</a></div>
+<p id="install-feedback" class="action-feedback" role="status" hidden></p>
+</form></section>
+<article class="card page-target" id="model-panel" data-workspace="models"><div class="section-head"><div><h2>Add a model</h2></div><span id="model-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small">Choose a suggested model or enter a Hugging Face repository.</p><form id="model-form"><label for="model">Model repository</label><div class="row"><input id="model" placeholder="owner/repository:quantization"><button class="primary" type="submit">Download &amp; start</button></div></form><h3 class="model-examples-title">Suggested models</h3><div id="model-feedback" class="muted small" role="status">Checking the server image.</div><div class="actions workflow-next"><a id="models-setup-link" class="button hidden" href="#backend-panel">Set up the server image</a><a id="models-next" class="button hidden" href="#service-panel">Continue to Service</a></div><p id="model-action-feedback" class="action-feedback" role="status" hidden></p><div id="model-examples" class="examples">Loading examples…</div>
 <div id="model-resume" class="hidden" style="margin-top:14px">
 <h3>Continue a download</h3>
 <p class="muted small">Resume reconnects to an active download or uses any partial files saved on disk.</p>
 <div id="model-resume-list" class="actions"></div>
 </div></article>
 
+<section class="card page-target" id="model-files-panel" data-workspace="models"><div class="split"><h2>Model files</h2><button type="button" class="danger" id="clear-cache" data-cleanup="clear-cache">Remove downloaded cache</button></div><input type="search" id="model-file-filter" class="model-file-filter" placeholder="Filter by model name or source" aria-label="Filter model files"><div id="model-files" class="muted small">Loading model files.</div><p id="model-files-feedback" class="action-feedback" role="status" hidden></p><p class="muted small">Stop llama.cpp before deleting model files. You can delete one file at a time or clear the downloaded cache.</p></section>
+<article class="card page-target" id="service-panel" data-workspace="service">
+  <div class="section-head"><h2>Server controls</h2><span id="service-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
+  <dl class="service-facts">
+    <div><dt>Model</dt><dd id="service-model">Checking</dd></div>
+    <div><dt>Context window</dt><dd id="service-context">Checking</dd></div>
+    <div><dt>Port</dt><dd id="service-port">Checking</dd></div>
+  </dl>
+  <p class="muted small" id="service-guidance">Checking whether llama.cpp is ready to start.</p>
+  <div class="actions">
+    <button class="primary" data-action="start" disabled>Start service</button>
+    <button data-action="restart" disabled>Restart service</button>
+    <button data-action="stop" disabled>Stop service</button>
+    <a id="service-next" class="button hidden" href="#requirements-panel">Review system setup</a>
+  </div>
+  <p id="service-feedback" class="action-feedback" role="status" hidden></p>
+  <div class="links" id="service-links"></div>
+  <p class="small"><a href="#context-window-panel">Change the context window</a></p>
+</article>
+<section class="card page-target" id="llama-chat-panel" data-workspace="chat" aria-labelledby="llama-chat-heading">
+  <div class="section-head"><div><h2 id="llama-chat-heading">Browser chat</h2></div><span id="llama-chat-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
+  <p class="section-intro" id="llama-chat-guidance">Chat with a local model. Choose a model when the chat opens.</p>
+  <div class="actions">
+    <a class="button primary hidden" id="llama-chat-open" data-open-llama-chat target="_blank" rel="noopener">Open Llama Chat <span aria-hidden="true">&nearr;</span></a>
+    <a class="button" id="chat-next" href="#service-panel">Service controls</a>
+  </div>
+</section>
+<section class="card page-target" id="llama-chat-tools" data-workspace="chat" aria-labelledby="llama-chat-tools-heading">
+  <div class="section-head"><h2 id="llama-chat-tools-heading">Tools in Llama Chat</h2></div>
+  <p class="muted small" id="llama-chat-tools-note">Save each tool you want, then restart llama.cpp to apply the changes. Tools need a recent server image and local access.</p>
+  <div class="grid two chat-tool-grid">
+    <article class="search-step page-target" id="chat-rag-tool" data-workspace="chat">
+      <h3>Local RAG</h3><p class="small muted">Search the documents in your existing Local RAG index.</p>
+      <p class="small" id="chat-rag-state" data-chat-tool-state="rag">Checking…</p>
+      <div class="actions"><button type="button" data-chat-tool="rag">Enable for Llama Chat</button><a class="button" href="#rag-panel">RAG setup</a></div>
+    </article>
+    <article class="search-step page-target" id="chat-search-tool" data-workspace="chat">
+      <h3>Web Search</h3><p class="small muted">Use the local SearXNG service to look up information on the web.</p>
+      <p class="small" id="chat-search-state" data-chat-tool-state="search">Checking…</p>
+      <div class="actions"><button type="button" data-chat-tool="search">Enable for Llama Chat</button><a class="button" href="#web-search-panel">Web Search setup</a></div>
+    </article>
+  </div>
+  <div class="actions chat-tool-actions"><a class="button" id="chat-restart-link" href="#service-panel">Apply changes in Service</a><button type="button" id="chat-verify" data-chat-verify disabled>Check tools</button></div>
+  <p id="chat-action-feedback" class="action-feedback" role="status" hidden></p>
+  <p id="chat-verify-result" data-chat-verify-result class="muted small" role="status"></p>
+</section>
+<section class="card page-target" id="web-search-panel" data-workspace="search">
+  <div class="section-head"><h2>Set up SearXNG</h2><span id="web-search-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
+  <p class="section-intro">Run one local search service for Llama Chat and OpenCode.</p>
+  <ol class="feature-steps">
+    <li><h3>Start the search service</h3>
+      <p id="searxng-state" class="muted small">Checking SearXNG status.</p>
+      <div class="actions"><button class="primary" data-action="searxng-start" disabled>Start SearXNG</button><button data-action="searxng-restart" disabled>Restart SearXNG</button><button data-action="searxng-stop" disabled>Stop SearXNG</button><a id="search-system-link" class="button hidden" href="#requirements-panel">Review Docker setup</a></div>
+      <p id="search-action-feedback" class="action-feedback" role="status" hidden></p>
+    </li>
+    <li><h3>Try a search</h3><p id="searxng-address" class="muted small">Start SearXNG to open the local search page.</p></li>
+    <li><h3>Connect to an app</h3><div class="actions"><a class="button" href="#chat-search-tool">Use in Llama Chat</a><a class="button" href="#opencode-web-search">Connect to OpenCode</a></div></li>
+  </ol>
+</section>
+
+<section class="card page-target" id="rag-panel" data-workspace="rag">
+<div class="section-head"><div><h2>Set up your document index</h2></div><span id="rag-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
+<p class="section-intro">Index folders on this computer so you can search them in Llama Chat or OpenCode.</p>
+<ol class="feature-steps">
+<li>
+<h3>Install the RAG runtime</h3>
+<p id="rag-image-status" class="muted small">Checking the RAG image…</p>
+<label for="rag-compute">Embedding device</label><select id="rag-compute"><option value="cpu">CPU · recommended</option><option value="cuda">CUDA 12.8 · NVIDIA</option></select>
+<p class="muted small">Build downloads Python dependencies into a Docker image. The embedding model downloads the first time you build the index and stays cached in the RAG data. CUDA requires Docker NVIDIA GPU support. After switching CPU/CUDA, update the connection in OpenCode to use the new image.</p>
+<div class="actions"><button type="button" class="primary" data-rag-action="setup">Build or update RAG image</button><button type="button" data-rag-refresh>Refresh status</button></div>
+<p id="rag-runtime-feedback" class="action-feedback" role="status" hidden></p>
+</li>
+<li>
+<h3>Choose source folders</h3>
+<label for="rag-sources">Source folders</label><div class="row rag-folder-picker"><input id="rag-sources" placeholder="Choose a folder or paste its absolute path"><button id="rag-browse-folder" type="button">Browse folders…</button></div>
+<p class="muted small">Browse opens this computer’s native folder picker and adds one folder at a time; repeat to include more. You can also paste absolute folder paths separated by semicolons. On Linux or WSL, use paths visible to the Docker host.</p>
+<label class="rag-recursive-option"><input id="rag-include-subdirs" type="checkbox" checked><span>Include files in subfolders</span></label>
+<p class="muted small">Saving a changed folder list or subfolder option requires a full index rebuild. The current index stays available until you rebuild.</p>
+<div class="actions"><button type="button" class="primary" data-rag-action="save-sources">Save folders and options</button></div><p id="rag-source-feedback" class="muted small" role="status"></p>
+</li>
+<li>
+<h3>Build the index</h3>
+<p id="rag-index-status" class="muted small">No index has been built.</p>
+<div class="actions"><button type="button" class="primary" data-rag-action="ingest">Build or update index</button><button type="button" class="danger" data-rag-action="rebuild">Review full rebuild</button></div>
+<p id="rag-index-feedback" class="action-feedback" role="status" hidden></p>
+<details class="advanced-options">
+  <summary>Index tools</summary>
+  <div class="actions"><button type="button" data-rag-action="scan">Scan folders</button><button type="button" data-rag-action="preview">Preview chunks</button><button type="button" data-rag-action="stats">Index statistics</button></div>
+</details>
+</li>
+<li>
+<h3>Try a search</h3>
+<label for="rag-query">Search phrase</label><div class="row rag-query-row"><input id="rag-query" placeholder="What should I search for?"><input id="rag-top-k" type="number" min="1" max="50" value="8" aria-label="Number of results"><button type="button" data-rag-action="search">Search index</button></div>
+<p id="rag-search-guidance" class="muted small">Build an index to try a search.</p>
+<p id="rag-search-feedback" class="action-feedback" role="status" hidden></p>
+<a href="#activity-panel" class="small">View search output in Activity</a>
+</li>
+<li><h3>Connect to an app</h3><div class="actions"><a class="button" href="#chat-rag-tool">Use in Llama Chat</a><a class="button" href="#opencode-local-rag">Connect to OpenCode</a></div></li>
+</ol>
+</section>
+
 <section class="card page-target" id="opencode-panel" data-workspace="opencode">
-<div class="section-head"><h2>OpenCode integrations</h2><a href="#integration-diagnostics">Profile diagnostics</a></div>
+<div class="section-head"><h2>Connect a profile</h2><a href="#integration-diagnostics">Profile diagnostics</a></div>
 <label for="target">OpenCode profile</label>
 <div class="row"><select id="target" disabled><option value="">Checking available profiles…</option></select><button id="refresh-opencode-profiles" type="button">Refresh profiles</button></div>
 <p id="opencode-profile-readiness" class="muted small" role="status">Checking Windows, macOS, Linux, and WSL OpenCode profiles.</p>
@@ -141,14 +250,14 @@ PAGE = r'''<!doctype html>
 <div class="section-head"><h3 id="opencode-web-search-heading">Web Search</h3><span id="opencode-search-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
 <p class="muted small opencode-card-profile"><a href="#opencode-panel" data-profile-link>Choose profile</a></p>
 <div id="search-profile-readiness" class="muted small" role="status">Checking the selected profile.</div>
-<div class="actions"><button class="primary" data-integration="web-search-install" data-ready="false" disabled>Install</button><button data-integration="web-search-repair" data-ready="false" disabled>Repair</button><button data-integration="web-search-undo" data-ready="false" disabled>Undo</button></div>
+<div class="actions"><button class="primary" data-integration="web-search-install" data-ready="false" disabled>Connect Web Search</button><button data-integration="web-search-repair" data-ready="false" disabled>Repair</button><button data-integration="web-search-undo" data-ready="false" disabled>Disconnect</button></div>
 <div class="search-connect-note">After installing, restart OpenCode and open <code>/mcps</code>. Confirm <code>llama-cpp-web-search</code> is connected; its tools will be available without changing the default search behavior.</div>
-<div class="search-preference" style="margin-top:18px;padding-top:16px;border-top:1px solid #e5e6eb">
-<div class="search-step-head"><span class="step-number" aria-hidden="true">↗</span><h3>Default search preference</h3></div>
+<details class="advanced-options search-preference">
+<summary>Default search preference</summary>
 <p class="muted small">Optional. This adds a managed instruction to the selected profile’s global <code>AGENTS.md</code> asking OpenCode to use SearXNG for web research. It affects new sessions. It does not change whether the MCP is installed.</p>
 <div id="search-default-readiness" class="muted small" role="status">Checking default-search preference.</div>
 <div class="actions"><button data-integration="web-search-default-on" data-ready="false" disabled>Prefer SearXNG by default</button><button data-integration="web-search-default-off" data-ready="false" disabled>Clear default preference</button></div>
-</div>
+</details>
 <p class="muted small"><a href="#web-search-panel">Set up SearXNG</a></p>
 <p class="muted small" data-integration-feedback role="status" hidden></p>
 </article>
@@ -179,76 +288,13 @@ PAGE = r'''<!doctype html>
 </article>
 </div>
 </section>
-<section class="card page-target" id="integration-diagnostics" data-workspace="opencode">
-<div class="section-head"><div><p class="eyebrow">Troubleshooting</p><h2>OpenCode profile diagnostics</h2></div><button id="refresh-diagnostics">Scan selected profile</button></div>
+<details class="card page-target" id="integration-diagnostics" data-workspace="opencode">
+<summary>OpenCode profile diagnostics</summary>
+<div class="actions"><button id="refresh-diagnostics">Scan selected profile</button></div>
 <p class="muted small">Run live checks for the selected profile to test its model API and MCP connections. Enter the folder where you use OpenCode to include that project's MCP settings.</p>
 <p id="diagnostic-status" role="status" class="muted small">Scan the selected profile to see its config files and run live checks.</p>
 <div id="diagnostic-profiles"></div>
-</section>
-<section class="card page-target" id="web-search-panel" data-workspace="search">
-<div class="section-head"><div><p class="eyebrow">Optional integration</p><h2>Web search</h2></div><span id="web-search-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
-<p class="muted small">Start SearXNG once, then choose where you want to use Web Search. Llama Chat and OpenCode share the same search service.</p>
-<div class="web-search-setup">
-<article class="search-step" aria-labelledby="search-service-title">
-<div class="search-step-head"><span class="step-number">1</span><h3 id="search-service-title">Install and start SearXNG</h3></div>
-<p class="muted small">This starts the Docker service that Llama Chat and OpenCode use for Web Search.</p>
-<div class="service-status-row"><div><div id="searxng-state" class="value">Checking SearXNG status...</div><div id="searxng-address" class="muted small">The local search page appears here when SearXNG is running.</div></div><span id="searxng-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
-<div class="actions"><button class="primary" data-action="searxng-start" disabled>Checking status...</button><button data-action="searxng-stop" disabled>Stop</button><button data-action="searxng-restart" disabled>Restart</button></div>
-</article>
-<div class="search-step-head"><span class="step-number">2</span><h3>Choose where to use Web Search</h3></div>
-<div class="search-destinations">
-<article class="search-step" aria-labelledby="search-chat-title">
-<div class="search-step-head"><h3 id="search-chat-title">Use Web Search in Llama Chat</h3></div>
-<p class="muted small">Enable Web Search for the browser chat built into llama.cpp. Start or restart llama.cpp to apply the change, then open a fresh chat and check its tools menu.</p>
-<p class="small" data-chat-tool-state="search" role="status">Checking Llama Chat status…</p>
-<div class="actions">
-  <button type="button" class="primary" data-chat-tool="search" disabled>Enable for Llama Chat</button>
-  <button type="button" data-action="restart" disabled>Restart llama.cpp</button>
-  <a class="button hidden" data-open-llama-chat target="_blank" rel="noopener">Open Llama Chat <span aria-hidden="true">&nearr;</span></a>
-</div>
-<div class="actions">
-  <button type="button" data-chat-verify disabled>Check Llama Chat tools</button>
-  <a href="#llama-chat-panel">Llama Chat setup</a>
-</div>
-<p data-chat-verify-result class="muted small" role="status"></p>
-</article>
-<p class="muted small"><a class="button" href="#opencode-web-search">Manage Web Search in OpenCode</a></p>
-</div>
-</div>
-</section>
-
-<section class="card page-target" id="rag-panel" data-workspace="rag">
-<div class="section-head"><div><p class="eyebrow">Local knowledge</p><h2>RAG documents and search</h2></div><span id="rag-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
-<p class="muted small">Install the RAG runtime in Docker, choose one or more folders, build the local index, then connect it to OpenCode. Folder contents are mounted read-only and are not uploaded.</p>
-<p class="muted small">After building the index, <a href="#llama-chat-tools">enable Local RAG in Llama Chat</a> or <a href="#opencode-local-rag">connect it in OpenCode</a>. Both use the same index.</p>
-<div class="search-steps rag-steps">
-<article class="search-step">
-<div class="search-step-head"><span class="step-number">1</span><h3>Install RAG in Docker</h3></div>
-<p id="rag-image-status" class="muted small">Checking the RAG image…</p>
-<label for="rag-compute">Embedding device</label><select id="rag-compute"><option value="cpu">CPU · recommended</option><option value="cuda">CUDA 12.8 · NVIDIA</option></select>
-<p class="muted small">Build downloads Python dependencies into a Docker image. The embedding model downloads the first time you build the index and stays cached in the RAG data. CUDA requires Docker NVIDIA GPU support. After switching CPU/CUDA, update the connection in OpenCode to use the new image.</p>
-<div class="actions"><button type="button" class="primary" data-rag-action="setup">Build / update RAG image</button><button type="button" data-rag-refresh>Refresh status</button></div>
-</article>
-<article class="search-step">
-<div class="search-step-head"><span class="step-number">2</span><h3>Choose source folders</h3></div>
-<label for="rag-sources">Source folders</label><div class="row rag-folder-picker"><input id="rag-sources" placeholder="Choose a folder or paste its absolute path"><button id="rag-browse-folder" type="button">Browse folders…</button></div>
-<p class="muted small">Browse opens this computer’s native folder picker and adds one folder at a time; repeat to include more. You can also paste absolute folder paths separated by semicolons. On Linux or WSL, use paths visible to the Docker host.</p>
-<label class="rag-recursive-option"><input id="rag-include-subdirs" type="checkbox" checked> Include files in subfolders</label>
-<p class="muted small">Saving a changed folder list or subfolder option requires a full index rebuild. The current index stays available until you rebuild.</p>
-<div class="actions"><button type="button" class="primary" data-rag-action="save-sources">Save folders and options</button></div><p id="rag-source-feedback" class="muted small" role="status"></p>
-</article>
-<article class="search-step">
-<div class="search-step-head"><span class="step-number">3</span><h3>Build and search the index</h3></div>
-<p id="rag-index-status" class="muted small">No index has been built.</p>
-<div class="actions rag-index-actions"><button type="button" data-rag-action="scan">Scan folders</button><button type="button" data-rag-action="preview">Preview chunks</button><button type="button" class="primary" data-rag-action="ingest">Build / update index</button><button type="button" data-rag-action="rebuild">Rebuild from scratch</button><button type="button" data-rag-action="stats">Index statistics</button></div>
-<label for="rag-query">Search the current index</label><div class="row"><input id="rag-query" placeholder="What should I search for?"><input id="rag-top-k" type="number" min="1" max="50" value="8" aria-label="Number of results"><button type="button" data-rag-action="search">Search</button></div>
-<p id="rag-search-feedback" class="muted small" role="status"></p>
-</article>
-<p class="muted small"><a class="button" href="#opencode-local-rag">Manage Local RAG in OpenCode</a></p>
-</div>
-</section>
-
-<section class="card page-target" id="model-files-panel" data-workspace="models"><div class="split"><h2>Model files</h2><button type="button" class="danger" id="clear-cache" data-cleanup="clear-cache">Remove downloaded cache</button></div><input type="search" id="model-file-filter" class="model-file-filter" placeholder="Filter by model name or source" aria-label="Filter model files"><div id="model-files" class="muted small">Loading model files.</div><p class="muted small">Stop llama.cpp before deleting model files. You can delete one file at a time or clear the downloaded cache.</p></section>
+</details>
 <div class="settings-sections" id="settings-panel" data-workspace="settings">
 <section class="card page-target" id="context-window-panel" data-workspace="settings" aria-labelledby="context-heading">
   <div class="section-head"><h2 id="context-heading">Context window</h2></div>
@@ -271,7 +317,8 @@ PAGE = r'''<!doctype html>
   <p class="muted small">If llama.cpp is running, applying a changed context restarts it and interrupts active requests. Each chat uses the live limit of its loaded model.</p>
 </section>
 <section class="card page-target maintenance-card" id="uninstall-panel" data-workspace="settings" aria-labelledby="cleanup-heading">
-  <div class="section-head"><div><h2 id="cleanup-heading">Cleanup</h2><p class="muted small">Choose what to remove. Deletions require confirmation.</p></div></div>
+  <div class="section-head"><div><h2 id="cleanup-heading">Maintenance</h2><p class="muted small">Remove individual components or uninstall the project. Deletions require confirmation.</p></div></div>
+  <p id="maintenance-feedback" class="action-feedback" role="status" hidden></p>
   <div class="cleanup-grid">
     <article class="cleanup-option"><div><h3>Model files</h3><p>Delete a specific file or clear downloaded models to free disk space.</p></div><a class="button" href="#model-files-panel">Manage model files</a></article>
     <article class="cleanup-option"><div><h3>Local RAG</h3><p>Remove the index, RAG settings, Docker images and managed OpenCode connections. Your source documents stay.</p></div><button type="button" class="danger" data-cleanup="remove-rag">Review Local RAG removal</button></article>
@@ -705,6 +752,7 @@ class Dashboard:
         profile, mode = self.manager.selected_backend(container)
         images = self.manager.installed_images()
         env = self.manager.env()
+        runtime = self.manager.container_env(container)
         selected_image = self.manager.image_for(profile, mode)
         image_installed = selected_image in images
         model = env.get("LLAMA_MODEL", "")
@@ -712,10 +760,10 @@ class Dashboard:
         if not container:
             if not image_installed:
                 service_state = "IMAGE NOT INSTALLED"
-                service_detail = "Install the server image in Step 1 to begin."
+                service_detail = "Install the server image in System setup to begin."
             elif not model and not router_mode:
                 service_state = "IMAGE INSTALLED"
-                service_detail = "Next choose a model in Step 2. Download & start downloads it, then starts the service."
+                service_detail = "Choose a model on the Models page. Download & start downloads it, then starts the service."
             elif router_mode:
                 service_state = "READY TO START"
                 service_detail = "Router mode can start without a default model; load a model after the service starts."
@@ -756,11 +804,12 @@ class Dashboard:
             "image_mode": mode,
             "image_installed": image_installed,
             "model": model,
+            "running_model": runtime.get("LLAMA_MODEL", ""),
             "router_mode": router_mode,
             "download_checkpoints": self.download_checkpoints(),
             "running_router_mode": self.manager.container_uses_router(container),
             "context": env.get("LLAMA_CTX", "8192"),
-            "running_context": self.manager.container_env(container).get("LLAMA_CTX", "8192"),
+            "running_context": runtime.get("LLAMA_CTX", "8192"),
             "saved_bind": env.get("LLAMA_BIND", "127.0.0.1"),
             "running_bind": self.manager.container_bind(container),
             "port": port or env.get("LLAMA_PORT", ""),
@@ -775,8 +824,8 @@ class Dashboard:
             "searxng": self.websearch_status(),
             "chat_tools": {
                 "saved": sorted(requested_tools(env)),
-                "attempted": list(filter(None, self.manager.container_env(container).get("LLAMA_CHAT_REQUESTED_TOOLS", "").split(","))),
-                "loaded": list(filter(None, self.manager.container_env(container).get("LLAMA_CHAT_TOOLS", "").split(","))),
+                "attempted": list(filter(None, runtime.get("LLAMA_CHAT_REQUESTED_TOOLS", "").split(","))),
+                "loaded": list(filter(None, runtime.get("LLAMA_CHAT_TOOLS", "").split(","))),
                 "local_only": local_binding(env),
             },
         }
@@ -1324,9 +1373,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "The service is already running. Use Stop or Restart instead."}, 409); return
             profile, mode = manager.selected_backend(container)
             if manager.image_for(profile, mode) not in manager.installed_images():
-                self.send_json({"error": "Install the selected server image in Step 1 before starting the service."}, 400); return
+                self.send_json({"error": "Install the selected server image in System setup before starting the service."}, 400); return
             if not manager.env().get("LLAMA_MODEL") and manager.env().get("LLAMA_ROUTER_MODE", "false").lower() not in ("true", "1", "yes", "on"):
-                self.send_json({"error": "Choose or download a model in Step 2 before starting the service."}, 400); return
+                self.send_json({"error": "Choose a model on the Models page before starting the service."}, 400); return
             start("Starting service" if action == "start" else "Restarting service", lambda: manager.start_service(restart=action == "restart", force=action == "restart")); return
         if action == "stop": start("Stopping service", manager.stop_service); return
         if action == "check-cuda":
@@ -1360,7 +1409,7 @@ class Handler(BaseHTTPRequestHandler):
             was_running = bool((container or {}).get("State", {}).get("Running"))
             profile, mode = manager.selected_backend(container)
             if manager.image_for(profile, mode) not in manager.installed_images():
-                self.send_json({"error": "Install the selected server image in Step 1, then return to Step 2 to download a model."}, 400); return
+                self.send_json({"error": "Install the selected server image in System setup, then return to Models to download a model."}, 400); return
             name = f"Adding {model} to the model library" if manager.router_enabled(manager.env()) else (
                 f"Downloading and {'switching to' if was_running else 'starting'} {model}")
             start(name, lambda: self.dashboard.download_model(model)); return
@@ -1547,7 +1596,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 installed = bool(profile.get("Configured"))
                 if action == "web-search-install" and installed:
-                    self.send_json({"error": "Web Search is already installed. Use Repair or Undo."}, 409)
+                    self.send_json({"error": "Web Search is already connected. Use Repair or Disconnect."}, 409)
                     return
                 if action != "web-search-install" and not installed:
                     self.send_json({"error": "Install Web Search for this profile before using this action."}, 409)

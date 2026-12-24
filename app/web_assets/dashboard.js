@@ -3,18 +3,22 @@ let profileRequest = 0, openCodeProfilesLoading = false, searchProfilesLoading =
 let searchProfilePlatform = '', integrationOperation = null;
 let contextSave = null, savedContextThisSession = null, expectedOperation = null;
 let contextProfileReport = null, contextProfileCheckPending = false;
-let cleanupRequest = null, modelFiles = [];
+let cleanupRequest = null, modelFiles = [], localOperation = null;
+let ragSourceDraft = false, ragComputeDraft = false;
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function setReadiness(id,state,label){const node=document.getElementById(id);if(!node)return;node.className='status-chip '+state;const copy=node.querySelector('.status-copy');if(copy)copy.textContent=label}
-function statusCard(href,title,index,state,label,headline,detail,action){return '<a class="card status-card is-'+state+'" href="'+href+'" aria-label="'+esc(title+': '+label+'. '+action)+'"><div class="status-card-top"><span class="status-index">'+index+'</span><span class="status-chip '+state+'"><span class="status-dot"></span>'+esc(label)+'</span></div><h2>'+esc(title)+'</h2><div class="value">'+esc(headline)+'</div><p class="status-detail">'+esc(detail)+'</p><div class="status-foot">'+esc(action)+' &rarr;</div></a>'}
+function checklistItem(href, title, state, label, detail) {
+  return `<li><a href="${href}"><span class="checklist-copy"><strong>${esc(title)}</strong>
+    <span>${esc(detail)}</span></span><span class="status-chip ${state}"><span class="status-dot"></span>
+    ${esc(label)}</span><span class="checklist-arrow" aria-hidden="true">&rarr;</span></a></li>`;
+}
 function renderCudaDiagnostics(d){d=d||{};let category=d.category||'unknown';if(category!==lastCudaCategory){$('#cuda-diagnostics-panel').open=d.state==='blocked';lastCudaCategory=category}$('#cuda-diagnostic-summary').textContent=d.summary||'No detailed CUDA diagnostic is available yet.';$('#cuda-diagnostic-facts').textContent=[d.host_gpus?.length?'Windows NVIDIA GPU: '+d.host_gpus.join(', '):'',d.driver?'Windows NVIDIA driver: '+d.driver:'',d.windows_build?'Windows build: '+d.windows_build:'',d.docker_os?'Docker engine OS type: '+d.docker_os:'',d.docker_server_version?'Docker Engine version: '+d.docker_server_version:'',d.compose_version?'Docker Compose version: '+d.compose_version:'',d.docker_wsl_engine?'Docker Desktop WSL 2 engine setting: '+d.docker_wsl_engine:'',d.wsl_status?'WSL version/status:\n'+d.wsl_status:''].filter(Boolean).join('\n')||'No host GPU details were reported.';$('#cuda-docker-output').textContent=d.docker_output||'No Docker error output is available.';$('#cuda-test-command').textContent=d.test_command||'The GPU test command is unavailable until an NVIDIA GPU is detected.';let steps=$('#cuda-next-steps');steps.replaceChildren();for(const step of d.next_steps||[]){let li=document.createElement('li');li.textContent=step;steps.appendChild(li)}}
-const workspaceTitles = {overview:'Overview', chat:'Llama Chat', setup:'System setup', models:'Models', opencode:'OpenCode',
+const workspaceTitles = {overview:'Overview', chat:'Llama Chat', setup:'System setup', models:'Models', service:'llama.cpp Service', opencode:'OpenCode',
   search:'Web Search', rag:'Local RAG', settings:'Settings'};
 let activeWorkspace = '';
 const activityPanel = $('#activity-panel');
 const activityToggle = $('#activity-toggle');
 const activityLog = $('#log');
-const activityWide = matchMedia('(min-width: 1280px)');
 const activityPreference = 'llama.dashboard.activityOpen';
 let activityChoice = null;
 try { activityChoice = localStorage.getItem(activityPreference); } catch {}
@@ -26,7 +30,7 @@ function setActivityOpen(open, {remember = false, focus = false} = {}) {
   activityPanel.hidden = !open;
   document.querySelector('.studio').classList.toggle('with-activity', open);
   activityToggle.setAttribute('aria-expanded', String(open));
-  $('#activity-toggle-label').textContent = open ? 'Hide logs' : 'Show logs';
+  $('#activity-toggle-label').textContent = open ? 'Hide activity' : 'Show activity';
   if (open) activityUnread = false;
   $('#activity-unread').hidden = !activityUnread;
   if (remember) {
@@ -131,13 +135,23 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !activityPanel.hidden && (activityPanel.contains(document.activeElement) ||
       document.activeElement === activityToggle)) setActivityOpen(false, {remember:true});
 });
-activityWide.addEventListener('change', () => {
-  if (activityChoice === null) setActivityOpen(activityWide.matches);
+setActivityOpen(activityChoice === 'true');
+
+const workspaceMenu = $('#workspace-menu');
+function setWorkspaceMenu(open) {
+  workspaceMenu.setAttribute('aria-expanded', String(open));
+}
+workspaceMenu.onclick = () => setWorkspaceMenu(workspaceMenu.getAttribute('aria-expanded') !== 'true');
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && workspaceMenu.getAttribute('aria-expanded') === 'true') {
+    setWorkspaceMenu(false);
+    workspaceMenu.focus();
+  }
 });
-setActivityOpen(activityChoice === null ? activityWide.matches : activityChoice === 'true');
 
 function showWorkspace(name) {
   if (!workspaceTitles[name] || activeWorkspace === name) return;
+  setWorkspaceMenu(false);
   activeWorkspace = name;
   $$('[data-workspace]').forEach(panel => panel.hidden = panel.dataset.workspace !== name);
   $$('.studio-nav [data-view]').forEach(link => {
@@ -165,7 +179,9 @@ function focusPanel(selector, changeLocation = true) {
     setActivityOpen(true, {remember:true, focus:true});
     return;
   }
+  setWorkspaceMenu(false);
   if (target.dataset.workspace) showWorkspace(target.dataset.workspace);
+  if (target instanceof HTMLDetailsElement) target.open = true;
   if (changeLocation && location.hash !== selector) history.pushState(null, '', selector);
   target.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth',block:'start'});
   target.classList.remove('attention');
@@ -215,18 +231,28 @@ function updateRagIntegrationButtons(){
 }
 function renderRagState(state){
   ragState=state||{};
-  if(document.activeElement!==$('#rag-sources'))$('#rag-sources').value=(ragState.sources||[]).join('; ');
-  if(document.activeElement!==$('#rag-compute'))$('#rag-compute').value=ragState.compute_mode||'cpu';
-  if(document.activeElement!==$('#rag-include-subdirs'))$('#rag-include-subdirs').checked=ragState.include_subdirs!==false;
+  if (!ragSourceDraft) {
+    $('#rag-sources').value = (ragState.sources || []).join('; ');
+    $('#rag-include-subdirs').checked = ragState.include_subdirs !== false;
+  }
+  if (!ragComputeDraft) $('#rag-compute').value = ragState.compute_mode || 'cpu';
   const missing=ragState.missing_sources||[], mode=(ragState.compute_mode||'cpu').toUpperCase();
   const rebuild=Boolean(ragState.rebuild_required);
-  const label=missing.length?'Folder unavailable':rebuild?'Rebuild required':ragState.index_ready?'Index ready':ragState.image_ready?'Choose folders':'Needs setup';
+  const label=missing.length?'Folder unavailable':rebuild?'Rebuild required':ragState.index_ready?'Index ready':ragState.image_ready?(ragState.sources?.length?'Build index':'Choose folders'):'Needs setup';
   setReadiness('rag-readiness',missing.length?'error':rebuild?'neutral':ragState.index_ready?'ok':'neutral',label);
+  $('#overview-rag-state').textContent = label;
+  $('[data-rag-action="rebuild"]').classList.toggle('hidden', !ragState.manifest_exists && !rebuild);
+  $('[data-rag-action="ingest"]').classList.toggle('hidden', rebuild);
+  $('#rag-search-guidance').textContent = missing.length ? 'Restore the source folders before searching.'
+    : rebuild ? 'Rebuild the index to search the updated folders.'
+    : ragState.index_ready ? 'Search the index to check that it can find your documents.'
+    : 'Build an index to try a search.';
   $('#rag-image-status').textContent=ragState.image_ready?`${mode} RAG image is installed. Embedding and retrieval run in the container.`:`${mode} RAG image is not installed yet. Build it here before scanning or indexing.`;
-  const folderLine=(ragState.sources||[]).length?`Sources: ${(ragState.sources||[]).join('; ')}`:'No source folders selected.';
+  const folderLine = ragState.sources?.length ? '' : 'Save at least one source folder to build the index.';
   const countLine=ragState.manifest_exists?`Index: ${ragState.files||0} files · ${ragState.chunks||0} chunks.`:'No index has been built.';
   $('#rag-index-status').textContent=[folderLine,ragState.include_subdirs===false?'Subfolders excluded.':'Subfolders included.',countLine,missing.length?`Unavailable: ${missing.join('; ')}`:'',rebuild?'Folder settings changed. Rebuild before searching or connecting OpenCode.':''].filter(Boolean).join(' ');
   updateRagIntegrationButtons();
+  if (window.currentStatus) renderChatToolStates(window.currentStatus);
 }
 async function loadRagState(force=false){
   if(!force&&Date.now()-lastRagRefresh<10000)return;
@@ -270,18 +296,21 @@ function status(s) {
   const serviceRunning = serviceActive && s.service_state === 'RUNNING';
   const serviceFailed = s.service_state === 'FAILED';
   const serviceStarting = serviceActive && s.service_state === 'STARTING';
-  const serviceHref = needsImage ? '#backend-panel' : needsModel ? '#model-panel' : '#service-panel';
   const modelValue = s.router_mode ? 'Model library' : s.model || 'Not selected';
   const imageMismatch = Boolean(s.running_image && s.image_installed && s.running_image !== s.image);
   const routerMismatch = serviceRunning && s.router_mode !== s.running_router_mode;
   const contextMismatch = serviceActive && s.running_context !== s.context;
   const bindMismatch = serviceActive && s.running_bind && s.saved_bind !== s.running_bind;
-  const serviceNeedsRestart = serviceRunning && (imageMismatch || routerMismatch || contextMismatch || bindMismatch);
+  const savedTools = [...(s.chat_tools?.saved || [])].sort().join(',');
+  const attemptedTools = [...(s.chat_tools?.attempted || [])].sort().join(',');
+  const toolsMismatch = serviceRunning && (savedTools !== attemptedTools) && Boolean(s.chat_tools?.local_only || attemptedTools);
+  const serviceNeedsRestart = serviceRunning && (imageMismatch || routerMismatch || contextMismatch || bindMismatch || toolsMismatch);
   const restartDetail = contextMismatch && routerMismatch
     ? 'Restart llama.cpp to apply the saved context window and model library settings.'
     : contextMismatch ? 'Restart llama.cpp to apply the saved context window of ' + s.context + ' tokens.'
     : routerMismatch ? 'Restart llama.cpp to apply the saved model library setting.'
     : bindMismatch ? 'Restart llama.cpp to apply the saved network access setting.'
+    : toolsMismatch ? 'Restart llama.cpp to apply the saved Llama Chat tools.'
     : '';
   const imageDetail = backendChoicePending
     ? 'Selection changed; install to apply'
@@ -298,44 +327,59 @@ function status(s) {
       ? 'Host port ' + s.port
       : 'Choose a model to start';
 
-  const backendState = needsImage ? 'pending' : 'ok';
-  const backendLabel = backendChoicePending ? 'Apply changes' : needsImage ? 'Install image' : 'Installed';
   const modelState = needsImage ? 'neutral' : needsModel || modelSelectionPending ? 'pending' : 'ok';
-  const modelLabel = needsImage ? 'After image' : modelSelectionPending ? 'Review selection' : needsModel ? 'Choose model' : s.router_mode && !s.model ? 'Router ready' : 'Configured';
+  const modelLabel = needsImage ? 'Needs image' : modelSelectionPending ? 'Unsaved choice' : needsModel ? 'Choose model' : s.router_mode && !s.model ? 'Library ready' : 'Configured';
   const systemLabel = !dockerReady ? 'Docker needed' : s.compose_issue ? 'Compose issue' : selectedProfile === 'cuda' && !cudaReady ? 'CUDA needed' : prebuiltDriverTooOld ? 'Driver update' : 'Checks passed';
   const systemState = systemReady ? 'ok' : !dockerReady || s.compose_issue ? 'error' : 'pending';
-  const serviceState = serviceFailed ? 'error' : serviceNeedsRestart ? 'pending' : serviceRunning ? 'ok' : serviceStarting ? 'pending' : serviceReady ? 'ok' : 'pending';
-  const serviceLabel = serviceFailed ? 'Failed' : serviceNeedsRestart ? 'Restart to apply' : serviceRunning ? 'Running' : serviceStarting ? 'Starting' : needsImage ? 'Needs image' : needsModel ? 'Needs model' : !systemReady ? 'Check system' : 'Ready to start';
-  const serviceHeadline = serviceNeedsRestart ? 'Running · restart required' : serviceRunning ? 'Service is running' : serviceFailed ? 'Service needs attention' : serviceStarting ? 'Model is loading' : serviceReady ? 'Ready to start' : 'Setup in progress';
-  const serviceDetail = restartDetail || (serviceNeedsRestart ? 'The running service uses ' + s.running_image + '. Restart to apply ' + s.image + '.' : serviceRunning ? (s.service_detail || 'The server is online and accepting requests.') : serviceFailed ? (s.service_detail || 'Review the latest activity output for the startup error.') : serviceStarting ? (s.service_detail || 'The model is loading; wait for startup to complete.') : !systemReady ? (s.compose_issue ? 'Docker Compose needs attention: ' + s.compose_issue : selectedProfile === 'cuda' ? 'CUDA checks are not passing. Review the GPU diagnostics below.' : 'Docker is not ready. Review the system requirements below.') : s.service_detail || (needsImage ? 'Install the selected server image first.' : needsModel ? 'Choose a model to continue.' : 'Review the system checks below.'));
-  const backendHeadline = backendChoicePending ? selectedProfile.toUpperCase() + ' · ' + (selectedMode === 'prebuilt' ? 'Official image' : 'Source build') : s.backend || selectedProfile.toUpperCase();
-  const modelHeadline = modelValue;
-  const systemHeadline = dockerReady ? (selectedProfile === 'cuda' ? (s.gpu || 'CUDA GPU') : 'Docker is ready') : (s.docker || 'Docker unavailable');
-  const systemDetail = selectedProfile === 'cuda' ? (s.cuda_detail || s.gpu || 'CUDA readiness is unavailable.') : (s.compose_issue || 'Docker and Compose are ready; GPU access is optional in CPU mode.');
-  const searchService = s.searxng || {};
-  const searchCardState = searchService.running ? 'ok' : searchService.state === 'unavailable' ? 'error' : 'neutral';
-  const searchCardLabel = searchService.running ? 'Running' : searchService.state === 'unavailable' ? 'Docker needed' : 'Optional';
-  const searchCardHeadline = searchService.running ? 'SearXNG is running' : 'Set up local web search';
-  const searchCardDetail = searchService.running ? 'Manage SearXNG and Llama Chat search.' : 'Start SearXNG to use Web Search.';
-  setReadiness('web-search-readiness', searchCardState, searchCardLabel);
+  const serviceState = serviceFailed ? 'error' : serviceNeedsRestart ? 'pending' : serviceRunning ? 'ok' : 'pending';
+  const serviceLabel = serviceFailed ? 'Failed' : serviceNeedsRestart ? 'Restart needed' : serviceRunning ? 'Running' : serviceStarting ? 'Starting' : 'Stopped';
+  const serviceDetail = restartDetail || (imageMismatch && serviceRunning
+    ? 'Restart llama.cpp to use the selected server image.'
+    : s.service_detail || (serviceRunning ? 'The server is online and accepting requests.' : 'The server is stopped.'));
+
+  const search = s.searxng || {};
+  const searchRunning = Boolean(search.running);
+  const searchState = String(search.state || 'checking');
+  const searchLabel = searchRunning ? 'Running' : searchState === 'unavailable' ? 'Docker unavailable' : searchState === 'not installed' ? 'Needs setup' : searchState === 'checking' ? 'Checking' : 'Stopped';
+  setReadiness('web-search-readiness', searchRunning ? 'ok' : searchState === 'unavailable' ? 'error' : 'neutral', searchLabel);
+  $('#overview-search-state').textContent = searchLabel;
+
+  const setupTarget = !systemReady ? '#requirements-panel' : needsImage ? '#backend-panel' : needsModel ? '#model-panel' : '';
+  const setupLabel = !systemReady ? 'Review system setup' : needsImage ? 'Install the server image' : 'Choose a model';
+  const needsSetup = setupTarget && !serviceActive;
+  const host = location.hostname;
+  const localBrowser = ['localhost', '127.0.0.1', '[::1]'].includes(host);
+  const listenEverywhere = ['0.0.0.0', '::', '[::]'].includes(s.running_bind);
+  const serviceURL = serviceRunning && s.port && (localBrowser || listenEverywhere || host === s.running_bind)
+    ? new URL('http://' + host + ':' + Number(s.port)) : null;
   const statusMarkup =
-    statusCard('#requirements-panel','Docker / GPU','00',systemState,systemLabel,systemHeadline,systemDetail,systemReady?'System ready':'Review system checks') +
-    statusCard('#backend-panel','Backend','01',backendState,backendLabel,backendHeadline,imageDetail || 'No image selected',needsImage?'Review server image':'View installed image') +
-    statusCard(needsImage?'#backend-panel':'#model-panel','Model','02',modelState,modelLabel,modelHeadline,modelDetail,needsImage?'Install image first':needsModel?'Choose a model':'View model settings') +
-     statusCard(serviceHref,'Service','03',serviceState,serviceLabel,serviceHeadline,serviceDetail,serviceRunning?serviceNeedsRestart?'Restart the service':'Open service controls':serviceFailed?'Review activity':serviceReady?'Start the service':needsImage?'Install server image':needsModel?'Choose a model':'Review system checks') +
-     statusCard('#web-search-panel','Web search','04',searchCardState,searchCardLabel,searchCardHeadline,searchCardDetail,'Manage web search');
+    checklistItem(!systemReady ? '#requirements-panel' : '#backend-panel', 'System setup',
+      !systemReady ? systemState : needsImage ? 'pending' : 'ok',
+      !systemReady ? systemLabel : needsImage ? 'Needs image' : 'Ready',
+      !systemReady ? 'Check Docker and your selected compute backend.' : needsImage ? 'Choose and install a server image.' : (s.backend || selectedProfile.toUpperCase())) +
+    checklistItem('#model-panel', 'Models', modelState, modelLabel,
+      needsModel ? 'Choose and download a local model.' : modelValue) +
+    checklistItem('#service-panel', 'llama.cpp Service', serviceState, serviceLabel,
+      serviceNeedsRestart ? 'Apply your saved changes.' : 'Start, restart, or stop the local server.') +
+    checklistItem('#llama-chat-panel', 'Llama Chat', serviceURL ? 'ok' : 'neutral', serviceURL ? 'Ready' : 'Waiting',
+      serviceURL ? 'Open the browser chat and choose a model.' : 'Available when the local server is reachable.');
   if ($('#status').innerHTML !== statusMarkup) $('#status').innerHTML = statusMarkup;
   const overall = $('#global-readiness');
   const overallLabel = $('#global-readiness-label');
   const nextButton = $('#overview-next');
-  const [nextTarget, nextLabel] = serviceNeedsRestart ? ['#service-panel', 'Review pending changes']
-    : !systemReady && !serviceRunning ? ['#requirements-panel', 'Review system setup']
-    : needsImage ? ['#backend-panel', 'Set up the server']
-    : needsModel ? ['#model-panel', 'Choose a model']
-    : ['#service-panel', serviceActive ? 'Manage service' : 'Go to Start service'];
+  const nextTarget = needsSetup ? setupTarget : '#service-panel';
+  const nextLabel = needsSetup ? setupLabel : serviceFailed ? 'Troubleshoot service' : serviceNeedsRestart ? 'Review pending changes' : serviceActive ? 'Manage service' : 'Go to Start service';
   nextButton.dataset.target = nextTarget;
   nextButton.textContent = nextLabel;
-  $('#overview-detail').textContent = serviceRunning && !serviceNeedsRestart ? 'Open Llama Chat to choose a model and start a conversation.' : serviceDetail;
+  $('#overview-heading').textContent = serviceFailed ? 'The server needs attention'
+    : serviceNeedsRestart ? 'Changes are ready to apply'
+    : serviceURL ? 'Your local chat is ready'
+    : serviceActive ? (serviceStarting ? 'Starting llama.cpp' : 'llama.cpp is running')
+    : needsSetup ? 'Set up local inference' : 'Ready to start llama.cpp';
+  $('#overview-detail').textContent = needsSetup
+    ? (!systemReady ? 'Check Docker and your selected compute backend to get started.'
+      : needsImage ? 'Install the server image before downloading a model.' : 'Download a model to start chatting.')
+    : serviceURL && !serviceNeedsRestart ? 'Open Llama Chat, choose a model, and send a message.' : serviceDetail;
   $('#overview-context').textContent = Number(serviceActive ? s.running_context : s.context).toLocaleString();
   $('#overview-context-note').textContent = contextMismatch ? 'Saved for next restart: ' + Number(s.context).toLocaleString()
     : serviceActive ? 'Configured tokens in the running service' : 'Configured tokens for next start';
@@ -361,53 +405,58 @@ function status(s) {
         ? 'CPU checks and the Docker CUDA smoke test passed. The image source is checked again before any build starts.'
         : 'Base checks passed: Linux Docker Engine and Compose v2. The exact configuration and image source for your selection are checked before any build starts.';
   $('#image-guidance').textContent = needsImage
-    ? backendChoicePending
-      ? 'Apply your selected backend and image here before choosing or downloading a model.'
-      : 'Install the selected server image here before downloading a model.'
-    : 'Step 1 complete. The selected server image is installed; continue to Step 2.';
-  $('#image-form button[type=submit]').textContent = backendChoicePending ? 'Install selected image' : needsImage ? 'Install server image' : 'Reinstall selected image';
-  if (needsImage && !$('#model-feedback').textContent.startsWith('Selected example filled the field.')) {
-    $('#model-feedback').textContent = 'Step 1 is required: install the server image above. Then choose a model and download it.';
-  } else if ($('#model-feedback').textContent.startsWith('Step 1 is required:') || $('#model-feedback').textContent.startsWith('Nothing was downloaded.') || $('#model-feedback').textContent.startsWith('Install the server image in Step 1 first.') || $('#model-feedback').textContent.startsWith('Install the selected server image in Step 1')) {
-    $('#model-feedback').textContent = 'Step 1 complete. Choose an example to fill the model field, then click Download & start.';
-  }
-  $('#service-guidance').textContent = needsImage
-    ? 'Install the server image in Step 1 first.'
-      : imageMismatch
-        ? 'The selected image is ready, but the running service uses ' + s.running_image + '. Restart the service to apply it.'
-      : needsModel
-        ? 'Choose a model in Step 2. Download & start fetches it if needed, then starts the service; it is ready after the model loads.'
-        : s.router_mode && !s.model
-          ? 'Router mode is enabled. Start now, then load a model afterward.'
-          : 'Model selected. Start or restart; an uncached model downloads while the service starts.';
-  $('[data-action="start"]').textContent = s.service_running ? 'Service already running' : needsImage ? 'Install image first' : needsModel ? 'Choose model first' : 'Start service';
-  if (s.router_mode && !needsImage && !modelChoicePending) {
-    $('#model-feedback').textContent = 'Add a model to the shared library, then choose it in Llama Chat or in OpenCode’s /models menu.';
+    ? (systemReady ? 'Install the selected server image to continue.' : 'Review the system checks before installing.')
+    : 'The selected server image is installed.';
+  $('#image-form button[type=submit]').textContent = needsImage ? 'Install server image' : 'Reinstall selected image';
+  $('#requirements-next').classList.toggle('hidden', !systemReady);
+  $('#setup-next').classList.toggle('hidden', needsImage || !systemReady);
+  $('#models-setup-link').classList.toggle('hidden', !needsImage || !imageChoiceInitialized);
+  $('#models-next').classList.toggle('hidden', Boolean(needsSetup));
+  $('#models-next').textContent = serviceURL ? 'Go to Llama Chat' : 'Continue to Service';
+  $('#models-next').href = serviceURL ? '#llama-chat-panel' : '#service-panel';
+  const modelNote = $('#model-feedback');
+  if (!modelChoicePending) {
+    modelNote.textContent = needsImage ? 'Install the server image before downloading a model.'
+      : s.router_mode ? 'Download a model to the shared library, then choose it in your chat app.'
+      : 'Choose an example or enter a model repository.';
   }
   $('#model-form button[type=submit]').textContent = s.router_mode ? 'Download to library' : s.service_running ? 'Download & switch model' : 'Download & start';
+
+  $('#service-model').textContent = serviceActive
+    ? (s.running_router_mode ? 'Model library (loads on demand)' : s.running_model || s.model || 'Not reported')
+    : (s.router_mode ? 'Model library configured' : s.model || 'No model configured');
+  $('#service-port').textContent = s.port || 'Assigned on start';
+  $('#service-guidance').textContent = needsSetup
+    ? (!systemReady ? 'Resolve the system checks before starting llama.cpp.'
+      : needsImage ? 'Install the server image before starting llama.cpp.' : 'Choose a model before starting llama.cpp.')
+    : serviceDetail;
+  const serviceNext = $('#service-next');
+  serviceNext.classList.toggle('hidden', !needsSetup && !serviceFailed);
+  serviceNext.href = needsSetup ? setupTarget : '#activity-panel';
+  serviceNext.textContent = needsSetup ? setupLabel : 'View startup log';
+  $('[data-action="start"]').classList.toggle('hidden', serviceActive);
+  $('[data-action="restart"]').classList.toggle('primary', Boolean(serviceNeedsRestart));
+  $('#chat-next').href = needsSetup ? setupTarget : '#service-panel';
+  $('#chat-next').textContent = needsSetup ? setupLabel : 'Service controls';
+  $('#llama-chat-guidance').textContent = serviceURL ? 'Choose a model after opening the chat.'
+    : needsSetup ? 'Finish setup to open Llama Chat.' : serviceActive ? 'The browser chat will be available when the service is reachable.' : 'Start llama.cpp to open the browser chat.';
+  $('#chat-restart-link').classList.toggle('hidden', !toolsMismatch);
   renderContextStatus(s);
-  if (s.service_running) $('#service-guidance').textContent = restartDetail || (s.service_state === 'STARTING'
-    ? 'The service is starting. Wait for the model to finish loading, or use Stop or Restart.'
-    : 'The service is already running. Use Stop or Restart below; Start is unavailable while it is running.');
 
   const links = $('#service-links');
   const chat = $('#overview-chat');
-  const host = location.hostname;
-  const localBrowser = ['localhost', '127.0.0.1', '[::1]'].includes(host);
-  const listenEverywhere = ['0.0.0.0', '::', '[::]'].includes(s.running_bind);
-  const serviceURL = serviceRunning && s.port && (localBrowser || listenEverywhere || host === s.running_bind)
-    ? new URL('http://' + host + ':' + Number(s.port)) : null;
   const serviceLinkKey = serviceURL?.href || String(serviceRunning);
   chat.classList.toggle('hidden', !serviceURL);
-  chat.classList.toggle('primary', Boolean(serviceURL));
-  nextButton.classList.toggle('primary', !serviceURL);
+  nextButton.classList.toggle('hidden', Boolean(serviceURL && !serviceNeedsRestart));
+  nextButton.classList.toggle('primary', !serviceURL || Boolean(serviceNeedsRestart));
+  chat.classList.toggle('primary', Boolean(serviceURL && !serviceNeedsRestart));
   if (serviceURL) chat.href = serviceURL.href;
   renderChatTools(s, serviceURL);
   if (links.dataset.endpoint !== serviceLinkKey) {
     links.dataset.endpoint = serviceLinkKey;
     links.replaceChildren();
     if (serviceURL) {
-      for (const [label, path] of [['Open llama.cpp chat', '/'], ['Model API', '/v1/models']]) {
+      for (const [label, path] of [['Open Llama Chat', '/'], ['Model API', '/v1/models']]) {
       const link = document.createElement('a');
       link.href = new URL(path, serviceURL).href;
       link.target = '_blank';
@@ -421,21 +470,31 @@ function status(s) {
         : 'Chat and API links appear once llama.cpp is ready.';
     }
   }
-  const search = s.searxng || {};
-  const searchRunning = Boolean(search.running);
-  const searchState = String(search.state || 'checking');
-  const searchLabel = $('#searxng-state');
-  searchLabel.textContent = searchState === 'not installed' ? 'Not installed' : searchState === 'unavailable' ? 'Docker unavailable or status unknown' : searchState[0].toUpperCase() + searchState.slice(1);
-  searchLabel.className = 'value ' + (searchRunning ? 'good' : searchState === 'unavailable' ? 'bad' : 'warn');
-  setReadiness('searxng-readiness',searchRunning?'ok':searchState==='unavailable'?'error':searchState==='not installed'?'neutral':'pending',searchRunning?'Running':searchState==='unavailable'?'Docker needed':searchState==='not installed'?'Not installed':'Stopped');
-  $('#searxng-address').innerHTML = searchRunning && !localBrowser ? 'Open the search page from the computer running SearXNG.' : searchRunning
-    ? 'Local search page: <a href="' + esc(search.url) + '" target="_blank" rel="noopener">' + esc(search.url) + '</a>'
-    : 'SearXNG is separate from the llama.cpp model service.';
+  $('#searxng-state').textContent = searchRunning ? 'SearXNG is running in Docker.'
+    : searchState === 'unavailable' ? 'Start Docker before setting up SearXNG.'
+    : searchState === 'not installed' ? 'Start SearXNG to download and launch its Docker image.'
+    : searchState === 'checking' ? 'Checking SearXNG.' : 'SearXNG is stopped.';
+  $('#search-system-link').classList.toggle('hidden', searchState !== 'unavailable');
+  const address = $('#searxng-address');
+  const addressKey = searchRunning && search.url && localBrowser ? search.url : String(searchRunning);
+  if (address.dataset.endpoint !== addressKey) {
+    address.dataset.endpoint = addressKey;
+    if (searchRunning && search.url && localBrowser) {
+      const open = document.createElement('a');
+      open.className = 'button';
+      open.href = search.url;
+      open.target = '_blank';
+      open.rel = 'noopener';
+      open.textContent = 'Open local search page';
+      address.replaceChildren(open);
+    } else {
+      address.textContent = searchRunning ? 'Open the manager on the host computer to access the local search page.'
+        : 'Start SearXNG to open the local search page.';
+    }
+  }
   const searchStart = $('[data-action="searxng-start"]');
-  searchStart.textContent = searchRunning ? 'SearXNG already running' : searchState === 'not installed' ? 'Install & start SearXNG' : 'Start SearXNG';
-  searchStart.disabled = busy || actionPending || searchRunning || searchState === 'unavailable';
-  $('[data-action="searxng-stop"]').disabled = busy || actionPending || !searchRunning;
-  $('[data-action="searxng-restart"]').disabled = busy || actionPending || !searchRunning;
+  searchStart.classList.toggle('hidden', searchRunning);
+  searchStart.textContent = searchState === 'not installed' ? 'Install & start SearXNG' : 'Start SearXNG';
   renderDownloadCheckpoints(s.download_checkpoints || []);
   updatePrimaryStep();
   updateSearchProfileReadiness();
@@ -464,10 +523,10 @@ function contextNextStep(s) {
     return {panel: '#requirements-panel', label: 'Review requirements', detail: 'Get Docker ready, then start llama.cpp to apply it.'};
   }
   if (!s.image_installed || backendChoicePending) {
-    return {panel: '#backend-panel', label: 'Go to server image', detail: 'Install the server image in Step 1, then start llama.cpp to apply it.'};
+    return {panel: '#backend-panel', label: 'Go to server image', detail: 'Install the server image in System setup, then start llama.cpp to apply it.'};
   }
   if (!s.model && !s.router_mode) {
-    return {panel: '#model-panel', label: 'Go to model setup', detail: 'Choose a model in Step 2 and start llama.cpp to apply it.'};
+    return {panel: '#model-panel', label: 'Go to model setup', detail: 'Choose a model on the Models page and start llama.cpp to apply it.'};
   }
   return s.service_running
     ? {panel: '#service-panel', label: 'Go to Restart service', detail: 'Choose Restart service to apply it. This interrupts active requests.'}
@@ -519,12 +578,15 @@ function finishContextSave(o) {
   else $('#context-check-result').textContent = o.latest || 'Context saved.';
 }
 function renderChatTools(state, serviceURL) {
-  const {saved = [], attempted = [], loaded = [], local_only = true} = state.chat_tools || {};
   for (const chat of $$('[data-open-llama-chat]')) {
     chat.classList.toggle('hidden', !serviceURL);
     if (serviceURL) chat.href = serviceURL.href;
   }
   setReadiness('llama-chat-readiness', serviceURL ? 'ok' : 'neutral', serviceURL ? 'Ready to open' : 'Start llama.cpp first');
+  renderChatToolStates(state);
+}
+function renderChatToolStates(state) {
+  const {saved = [], attempted = [], loaded = [], local_only = true} = state.chat_tools || {};
   const note = $('#llama-chat-tools-note');
   note.textContent = !local_only
     ? 'Switch the manager to local-only access to use these tools in Llama Chat. Browser chat remains available.'
@@ -539,6 +601,10 @@ function renderChatTools(state, serviceURL) {
     else if (enabled && attempted.includes(tool)) message = 'Could not load at startup. Review the activity log.';
     else if (enabled) message = 'Saved. Restart llama.cpp to load it.';
     else if (active) message = 'Turned off for the next restart. Still configured in this server.';
+    if (tool === 'rag' && local_only) {
+      if (!ragState?.image_ready || !ragState?.index_ready) message += ' Build the Local RAG index first.';
+      else if (ragState.rebuild_required || ragState.missing_sources?.length) message += ' Review the Local RAG index and source folders.';
+    }
     if (tool === 'search' && state.searxng?.running === false && local_only) {
       message += ' Start SearXNG to use Web Search.';
     }
@@ -621,10 +687,16 @@ function syncActionButtons() {
   const running = Boolean(window.currentStatus?.service_running);
   const search = window.currentStatus?.searxng || {};
   const locked = busy || actionPending || ragSettingsSaving;
+  const serviceBlocked = !$('#service-next').classList.contains('hidden') &&
+    $('#service-next').getAttribute('href') !== '#activity-panel';
   for (const button of $$('button')) {
-    if (['copy-log', 'clear-log'].includes(button.id)) continue;
+    if (['workspace-menu', 'activity-toggle', 'activity-close', 'activity-follow', 'copy-log', 'clear-log', 'overview-next'].includes(button.id)) continue;
     if (button.id === 'cleanup-confirm') {
       button.disabled = locked || !cleanupRequest || $('#cleanup-phrase').value.trim() !== cleanupPhrase();
+      continue;
+    }
+    if (button.matches('#model-form button[type=submit]')) {
+      button.disabled = locked || !window.currentStatus?.image_installed || backendChoicePending;
       continue;
     }
     if (button.dataset.chatTool) {
@@ -656,7 +728,7 @@ function syncActionButtons() {
       button.disabled=locked||(['scan','preview','stats'].includes(op)&&(!sourcesReady||!imageReady))||
         (op==='ingest'&&(!sourcesReady||!imageReady||blocked))||
         (op==='rebuild'&&(!sourcesReady||!imageReady))||
-        (op==='search'&&(!imageReady||!ragState?.index_ready||blocked));
+        (op==='search'&&(!sourcesReady||!imageReady||!ragState?.index_ready||blocked));
       continue;
     }
     const action = button.dataset.action;
@@ -667,7 +739,7 @@ function syncActionButtons() {
     } else if (['searxng-stop', 'searxng-restart'].includes(action)) {
       button.disabled = locked || !search.running;
     } else {
-      button.disabled = locked || (action === 'start' && running) ||
+      button.disabled = locked || (action === 'start' && (running || serviceBlocked || !window.currentStatus)) ||
         (['stop', 'restart'].includes(action) && !running);
     }
   }
@@ -730,16 +802,16 @@ function updateSearchProfileReadiness() {
   const blockers = [];
   if (searchProfilePlatform === 'windows' && (service.state === 'unavailable' || !hostReady)) blockers.push('Docker Desktop is unavailable on Windows. Start it, verify docker info in Windows PowerShell, then refresh profiles.');
   else if (profile.Docker !== 'Available') blockers.push(String(profile.Label).startsWith('WSL:') ? 'Windows Docker Desktop could not be reached from this WSL user. Check WSL Windows app interop; Linux Docker and Docker Desktop WSL Integration are not required.' : 'Docker is unavailable in this profile. Start Docker and verify docker info.');
-  if (!serviceRunning) blockers.push(installed ? 'Start SearXNG before repairing the connection.' : 'Start SearXNG on the Web Search page, then choose Install here.');
+  if (!serviceRunning) blockers.push(installed ? 'Start SearXNG before repairing the connection.' : 'Start SearXNG on the Web Search page, then choose Connect Web Search here.');
   if (!openCodeReady) blockers.push(profile.Label === 'Windows' ? 'Open or install OpenCode Desktop, or install the CLI, then refresh profiles.' : 'Open or install OpenCode for this user, then refresh profiles.');
   if (profile.Python !== 'Available') blockers.push(profile.Label === 'Windows' ? 'The manager Python environment is missing. Restart it from start.bat, then refresh profiles.' : 'Python 3 is required for safe config updates in the selected profile. Install it, then refresh profiles.');
   if (profile.Conflict) blockers.push('Another OpenCode MCP entry already uses llama-cpp-web-search. Rename or remove that entry before connecting.');
   let note = blockers.join(' ');
   if (installed) note += (note ? ' ' : '') + 'Web Search MCP is installed. Repair checks the connection. Undo removes the MCP and this app’s default preference.';
-  else if (!note) note = 'Web Search is not installed for this profile. Choose Install to add it.';
+  else if (!note) note = 'Web Search is not installed for this profile. Choose Connect Web Search to add it.';
   $('#search-profile-readiness').textContent = note;
   $('#search-default-readiness').textContent = !installed
-    ? 'Install the MCP connection above before setting a default. This preference is optional.'
+    ? 'Connect Web Search above before setting a default. This preference is optional.'
     : defaultSearch
       ? 'SearXNG is currently preferred for web research in new OpenCode sessions.'
       : 'No default preference is set. OpenCode can still use the connected MCP when requested.';
@@ -958,6 +1030,21 @@ function operation(result) {
     resetDiagnostics();
     if (name === 'opencode-context-sync') resetContextProfileCheck();
   }
+  if (localOperation && !result.running && result.started >= localOperation.started) {
+    const {name, node, started} = localOperation;
+    if (result.started !== started) {
+      showActionFeedback(node, 'Check Activity for the operation result.', 'neutral');
+    } else {
+      const completed = result.success === true;
+      const tone = warning || blocked ? 'warning' : completed ? 'ok' : 'error';
+      const detail = result.latest && result.latest !== 'Starting' ? result.latest : '';
+      let message = detail || (completed ? 'Completed successfully.' : 'The operation did not complete. Check Activity for details.');
+      if (completed && name === 'rag-search') message = 'Search complete. Open Activity for the matching passages.';
+      showActionFeedback(node, message, tone);
+      if (completed && name === 'rag-setup') ragComputeDraft = false;
+    }
+    localOperation = null;
+  }
   finishContextSave(result);
   syncActionButtons();
 }
@@ -1014,17 +1101,19 @@ async function refresh(forceModels = false) {
   try {
     const shouldLoadModels = forceModels || Date.now() - lastModelRefresh > 15000;
     const shouldLoadRag = forceModels || Date.now() - lastRagRefresh > 10000;
-    const [state, currentOperation, modelList, examples, rag] = await Promise.all([
+    const results = await Promise.allSettled([
       get('/api/status'), get('/api/operation'),
       shouldLoadModels ? get('/api/models') : null,
       suggestionsLoaded ? null : get('/api/suggestions'),
       shouldLoadRag ? get('/api/rag/state') : null
     ]);
-    status(state);
+    const [state, currentOperation, modelList, examples, rag] = results.map(result => result.value);
+    if (state) status(state);
+    if (currentOperation) operation(currentOperation);
+    if (!state && !currentOperation) throw new Error('Status unavailable');
     if (modelList) { models(modelList.items || []); lastModelRefresh = Date.now(); }
     if (rag) { renderRagState(rag); lastRagRefresh = Date.now(); }
     if (examples) { suggestions(examples.items || []); suggestionsLoaded = true; }
-    operation(currentOperation);
   } catch {
     $('#operation').textContent = 'Dashboard status unavailable. Retrying…';
     $('#activity-led').className = 'activity-led failed';
@@ -1048,6 +1137,26 @@ function showIntegrationFeedback(name, profile, message, failed = false) {
   feedback.classList.toggle('bad', failed);
   feedback.hidden = false;
 }
+function operationFeedback(name) {
+  if (['start', 'stop', 'restart'].includes(name)) return $('#service-feedback');
+  if (name.startsWith('searxng-')) return $('#search-action-feedback');
+  if (name === 'rag-setup') return $('#rag-runtime-feedback');
+  if (name === 'rag-search') return $('#rag-search-feedback');
+  if (name.startsWith('rag-') && name !== 'rag-undo') return $('#rag-index-feedback');
+  if (name === 'model') return $('#model-action-feedback');
+  if (['clear-cache', 'delete-model', 'delete-download'].includes(name)) return $('#model-files-feedback');
+  if (['remove-rag', 'remove-search', 'uninstall', 'reset'].includes(name)) return $('#maintenance-feedback');
+  if (['install', 'check-cuda'].includes(name)) return $(name === 'install' ? '#install-feedback' : '#cuda-feedback');
+  if (name === 'chat-tool') return $('#chat-action-feedback');
+  if (name === 'context' || name === 'context-apply') return $('#context-check-result');
+  return null;
+}
+function showActionFeedback(node, message, tone = 'neutral') {
+  if (!node) return;
+  node.textContent = message;
+  node.dataset.tone = tone;
+  node.hidden = false;
+}
 async function action(name, data = {}) {
   if (busy || actionPending) return;
   actionPending = true;
@@ -1055,6 +1164,7 @@ async function action(name, data = {}) {
   actionNotice = '';
   syncActionButtons();
   const integrationProfile = integrationPanel(name) && selectedOpenCodeProfile();
+  const feedback = operationFeedback(name);
   const labels = {
     'chat-tool':'Saving Llama Chat tool settings',
     'check-cuda':'Checking CUDA and Docker', install:'Installing server image', model:'Preparing model',
@@ -1076,6 +1186,7 @@ async function action(name, data = {}) {
   $('#operation').className = 'op running';
   $('#operation').textContent = 'Sending request: ' + (labels[name] || name);
   $('#activity-led').className = 'activity-led running';
+  showActionFeedback(feedback, (labels[name] || name) + '…');
   if (integrationProfile) showIntegrationFeedback(name, integrationProfile, (labels[name] || name) + '…');
   try {
     const result = await post('/api/action', {...data, action:name});
@@ -1083,24 +1194,18 @@ async function action(name, data = {}) {
       actionPending = false;
       await refresh(true);
       announceActionError(result.error);
+      showActionFeedback(feedback, result.error, 'error');
       if (integrationProfile) {
-        focusPanel(integrationPanel(name));
         showIntegrationFeedback(name, integrationProfile, result.error, true);
         loadOpenCodeProfiles(true);
       } else if (name.startsWith('rag-')) {
-        focusPanel('#rag-panel');
         loadRagState(true);
-      } else if (name === 'model') {
-        $('#model-feedback').textContent = result.error;
-        focusPanel(result.error.includes('Step 1') ? '#backend-panel' : '#model-panel');
-      } else if (['start', 'restart'].includes(name)) {
-        if (result.error.includes('Step 1')) focusPanel('#backend-panel');
-        else if (result.error.includes('Step 2')) focusPanel('#model-panel');
       }
       return;
     }
     if (!Number.isFinite(result.started)) throw new Error('Missing operation acknowledgement');
     expectedOperation = result.started;
+    if (feedback) localOperation = {name, node:feedback, started:result.started};
     if (integrationProfile) integrationOperation = {name, profile:integrationProfile, started:result.started};
     if (name === 'model' && window.currentStatus?.router_mode) modelChoicePending = false;
     if (name === 'context' || name === 'context-apply') {
@@ -1112,13 +1217,14 @@ async function action(name, data = {}) {
     expectedOperation = null;
     const message = 'Could not confirm the action with the manager. Check Activity before trying again.';
     announceActionError(message);
+    showActionFeedback(feedback, message, 'error');
     if (integrationProfile) showIntegrationFeedback(name, integrationProfile, message, true);
   } finally {
     syncActionButtons();
   }
 }
 $$('[data-action]').forEach(b=>b.onclick=()=>{const name=b.dataset.action;if(name==='uninstall'&&!confirm('Remove the llama.cpp container and project images? Your .env file and all downloaded and manual model files will be kept.'))return;if(name==='start'&&window.currentStatus?.service_running){announceActionError('The service is already running. Use Stop or Restart instead.');return}if(['start','restart'].includes(name)){if(!window.currentStatus?.image_installed||backendChoicePending){focusPanel('#backend-panel');return}if(!window.currentStatus?.model&&!window.currentStatus?.router_mode){focusPanel('#model-panel');return}}action(name)});
-$('#model-form').onsubmit=e=>{e.preventDefault();if(!window.currentStatus?.image_installed||backendChoicePending){$('#model-feedback').textContent='Nothing was downloaded. Complete Step 1 above by installing the selected server image, then return here.';focusPanel('#backend-panel');return}let model=$('#model').value.trim();if(!model){$('#model-feedback').textContent='Choose an example or enter a Hugging Face model repository first.';focusPanel('#model-panel');$('#model').focus();return}action('model',{model})};
+$('#model-form').onsubmit=e=>{e.preventDefault();if(!window.currentStatus?.image_installed||backendChoicePending){$('#model-feedback').textContent='Nothing was downloaded. Install the selected server image in System setup, then return here.';focusPanel('#backend-panel');return}let model=$('#model').value.trim();if(!model){$('#model-feedback').textContent='Choose an example or enter a Hugging Face model repository first.';focusPanel('#model-panel');$('#model').focus();return}action('model',{model})};
 $('#image-form').onsubmit=e=>{e.preventDefault();action('install',{profile:$('#profile').value,mode:$('#mode').value,allow_unverified:$('#install-allow-unverified').checked})};
 $('#profile').onchange=backendSelectionChanged;$('#mode').onchange=backendSelectionChanged;
 $('#recheck-cuda').onclick=()=>action('check-cuda');
@@ -1237,10 +1343,14 @@ async function saveRagSources(){
     }
     if(result.error){feedback.textContent=result.error;return}
     feedback.textContent='Folder list saved. '+(result.state?.rebuild_required?'Rebuild the index before searching or connecting OpenCode.':'');
+    ragSourceDraft = false;
     renderRagState(result.state);lastRagRefresh=Date.now();
   }catch(error){feedback.textContent='Could not save the folder list. Check the paths and try again.'}
   finally{ragSettingsSaving=false;syncActionButtons()}
 }
+$('#rag-sources').oninput = () => { ragSourceDraft = true; };
+$('#rag-include-subdirs').onchange = () => { ragSourceDraft = true; };
+$('#rag-compute').onchange = () => { ragComputeDraft = true; };
 $$('[data-rag-action]').forEach(button=>button.onclick=()=>{
   const op=button.dataset.ragAction;
   if(op==='save-sources'){saveRagSources();return}
@@ -1251,9 +1361,8 @@ $$('[data-rag-action]').forEach(button=>button.onclick=()=>{
   }
   if(op==='search'){
     const query=$('#rag-query').value.trim(),top_k=Number($('#rag-top-k').value);
-    if(!query){$('#rag-search-feedback').textContent='Enter a search phrase first.';$('#rag-query').focus();return}
-    if(!Number.isInteger(top_k)||top_k<1||top_k>50){$('#rag-search-feedback').textContent='Choose between 1 and 50 results.';return}
-    $('#rag-search-feedback').textContent='Search is running. Progress and results appear in Live activity.';
+    if(!query){showActionFeedback($('#rag-search-feedback'), 'Enter a search phrase first.', 'error');$('#rag-query').focus();return}
+    if(!Number.isInteger(top_k)||top_k<1||top_k>50){showActionFeedback($('#rag-search-feedback'), 'Choose between 1 and 50 results.', 'error');return}
     action('rag-search',{query,top_k});return;
   }
   action('rag-'+op);
@@ -1270,6 +1379,7 @@ $('#rag-browse-folder').onclick=async()=>{
     if(!result.path){$('#rag-source-feedback').textContent='Folder selection cancelled.';return}
     const sources=$('#rag-sources').value.split(';').map(value=>value.trim()).filter(Boolean);
     if(!sources.some(source=>source.toLowerCase()===result.path.toLowerCase()))sources.push(result.path);
+    ragSourceDraft = true;
     $('#rag-sources').value=sources.join('; ');
     $('#rag-source-feedback').textContent='Folder added. Choose more folders or save the list.';
   }catch(error){$('#rag-source-feedback').textContent='Could not open the system folder picker. You can enter an absolute path instead.'}
