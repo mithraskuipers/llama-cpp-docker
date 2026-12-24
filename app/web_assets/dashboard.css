@@ -58,6 +58,40 @@ main>.card,main>.status-grid{margin:0 0 18px}.card{border-color:var(--line);bord
 .web-search-setup>.search-step-head{margin:4px 0 0}
 .search-destinations{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));align-items:start;gap:14px}
 .search-destinations .actions>a:not(.button){align-self:center;color:var(--blue);font-size:13px;font-weight:650}
+.image-install-override {
+  display: grid;
+  grid-template-columns: 17px minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  margin: 16px 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #f8fafe;
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+.image-install-override:hover {border-color: #b6c8df}
+.image-install-override:has(input:checked) {
+  border-color: #ebcfaa;
+  background: #fff7eb;
+}
+.image-install-override input {
+  width: 17px;
+  height: 17px;
+  min-height: 0;
+  margin: 2px 0 0;
+  padding: 0;
+  accent-color: var(--amber);
+  cursor: pointer;
+}
+.image-install-override-help {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-weight: 400;
+}
 .context-profile-facts{white-space:pre-line;overflow-wrap:anywhere}
 .opencode-integrations{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:16px;align-items:start}
 .opencode-integrations .section-head{flex-wrap:wrap}
