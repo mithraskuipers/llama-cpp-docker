@@ -1,4 +1,4 @@
-const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)]; let busy=false, actionPending=false, refreshing=false, imageChoiceInitialized=false, contextChoiceInitialized=false, backendChoicePending=false, modelChoicePending=false, lastModelRefresh=0, suggestionsLoaded=false, actionNotice='', actionNoticeUntil=0, lastCudaCategory=null, searchProfiles=[], searchProfilesError='', openCodeProfiles=[], openCodeProfilesError='';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)]; let busy=false, actionPending=false, refreshing=false, imageChoiceInitialized=false, contextChoiceInitialized=false, backendChoicePending=false, modelChoicePending=false, lastModelRefresh=0, lastRagRefresh=0, ragState=null, suggestionsLoaded=false, actionNotice='', actionNoticeUntil=0, lastCudaCategory=null, searchProfiles=[], searchProfilesError='', openCodeProfiles=[], openCodeProfilesError='';
 let searchProfilesRequest = 0, searchProfilesLoading = false;
 let contextSave = null, savedContextThisSession = null, expectedOperation = null;
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -6,7 +6,7 @@ function setReadiness(id,state,label){const node=document.getElementById(id);if(
 function statusCard(href,title,index,state,label,headline,detail,action){return '<a class="card status-card is-'+state+'" href="'+href+'" aria-label="'+esc(title+': '+label+'. '+action)+'"><div class="status-card-top"><span class="status-index">'+index+'</span><span class="status-chip '+state+'"><span class="status-dot"></span>'+esc(label)+'</span></div><h2>'+esc(title)+'</h2><div class="value">'+esc(headline)+'</div><p class="status-detail">'+esc(detail)+'</p><div class="status-foot">'+esc(action)+' &rarr;</div></a>'}
 function renderCudaDiagnostics(d){d=d||{};let category=d.category||'unknown';if(category!==lastCudaCategory){$('#cuda-diagnostics-panel').open=d.state==='blocked';lastCudaCategory=category}$('#cuda-diagnostic-summary').textContent=d.summary||'No detailed CUDA diagnostic is available yet.';$('#cuda-diagnostic-facts').textContent=[d.host_gpus?.length?'Windows NVIDIA GPU: '+d.host_gpus.join(', '):'',d.driver?'Windows NVIDIA driver: '+d.driver:'',d.windows_build?'Windows build: '+d.windows_build:'',d.docker_os?'Docker engine OS type: '+d.docker_os:'',d.docker_server_version?'Docker Engine version: '+d.docker_server_version:'',d.compose_version?'Docker Compose version: '+d.compose_version:'',d.docker_wsl_engine?'Docker Desktop WSL 2 engine setting: '+d.docker_wsl_engine:'',d.wsl_status?'WSL version/status:\n'+d.wsl_status:''].filter(Boolean).join('\n')||'No host GPU details were reported.';$('#cuda-docker-output').textContent=d.docker_output||'No Docker error output is available.';$('#cuda-test-command').textContent=d.test_command||'The GPU test command is unavailable until an NVIDIA GPU is detected.';let steps=$('#cuda-next-steps');steps.replaceChildren();for(const step of d.next_steps||[]){let li=document.createElement('li');li.textContent=step;steps.appendChild(li)}}
 const workspaceTitles = {overview:'Overview', setup:'System setup', models:'Models', opencode:'OpenCode',
-  search:'Web Search', settings:'Settings', activity:'Activity'};
+  search:'Web Search', rag:'Local RAG', settings:'Settings', activity:'Activity'};
 let activeWorkspace = '';
 function showWorkspace(name) {
   if (!workspaceTitles[name] || activeWorkspace === name) return;
@@ -52,6 +52,33 @@ openWorkspaceFromLocation();
 $('#overview-next').onclick = () => focusPanel($('#overview-next').dataset.target);
 async function get(path){let r=await fetch(path);return r.json()}
 async function post(path,data){let r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data||{})});return r.json()}
+function updateRagIntegrationButtons(){
+  const profile=$('#target')?.value;
+  const available=openCodeProfiles.some(item=>item.Id===profile&&item.OpenCode&&item.OpenCode!=='Not detected');
+  const canConnect=Boolean(available&&ragState?.image_ready&&ragState?.index_ready&&!ragState?.rebuild_required&&!ragState?.missing_sources?.length);
+  $('[data-integration="rag"]').dataset.ready=String(canConnect);
+  $('[data-integration="rag-undo"]').dataset.ready=String(available);
+  syncActionButtons();
+}
+function renderRagState(state){
+  ragState=state||{};
+  if(document.activeElement!==$('#rag-sources'))$('#rag-sources').value=(ragState.sources||[]).join('; ');
+  if(document.activeElement!==$('#rag-compute'))$('#rag-compute').value=ragState.compute_mode||'cpu';
+  const missing=ragState.missing_sources||[], mode=(ragState.compute_mode||'cpu').toUpperCase();
+  const rebuild=Boolean(ragState.rebuild_required);
+  const label=missing.length?'Folder unavailable':rebuild?'Rebuild required':ragState.index_ready?'Index ready':ragState.image_ready?'Choose folders':'Needs setup';
+  setReadiness('rag-readiness',missing.length?'error':rebuild?'neutral':ragState.index_ready?'ok':'neutral',label);
+  $('#rag-image-status').textContent=ragState.image_ready?`${mode} RAG image is installed. Embedding and retrieval run in the container.`:`${mode} RAG image is not installed yet. Build it here before scanning or indexing.`;
+  const folderLine=(ragState.sources||[]).length?`Sources: ${(ragState.sources||[]).join('; ')}`:'No source folders selected.';
+  const countLine=ragState.manifest_exists?`Index: ${ragState.files||0} files · ${ragState.chunks||0} chunks.`:'No index has been built.';
+  $('#rag-index-status').textContent=[folderLine,countLine,missing.length?`Unavailable: ${missing.join('; ')}`:'',rebuild?'The folder list changed. Rebuild before searching or connecting OpenCode.':''].filter(Boolean).join(' ');
+  updateRagIntegrationButtons();
+}
+async function loadRagState(force=false){
+  if(!force&&Date.now()-lastRagRefresh<10000)return;
+  try{const state=await get('/api/rag/state');renderRagState(state);lastRagRefresh=Date.now()}
+  catch(error){setReadiness('rag-readiness','error','Status unavailable');$('#rag-index-status').textContent='Could not read RAG status. Refresh the dashboard and try again.'}
+}
 function status(s) {
   window.currentStatus = s;
   if (!imageChoiceInitialized) {
@@ -355,6 +382,17 @@ function syncActionButtons() {
       button.disabled = locked || button.dataset.ready === 'false';
       continue;
     }
+    if (button.dataset.ragAction) {
+      const sourcesReady=Boolean(ragState?.sources?.length&&!ragState?.missing_sources?.length);
+      const imageReady=Boolean(ragState?.image_ready);
+      const blocked=Boolean(ragState?.rebuild_required);
+      const op=button.dataset.ragAction;
+      button.disabled=locked||(['scan','preview','stats'].includes(op)&&(!sourcesReady||!imageReady))||
+        (op==='ingest'&&(!sourcesReady||!imageReady||blocked))||
+        (op==='rebuild'&&(!sourcesReady||!imageReady))||
+        (op==='search'&&(!imageReady||!ragState?.index_ready||blocked));
+      continue;
+    }
     const action = button.dataset.action;
     if (button.id === 'clear-cache' || button.dataset.deleteModel) {
       button.disabled = locked || running;
@@ -367,6 +405,8 @@ function syncActionButtons() {
         (['stop', 'restart'].includes(action) && !running);
     }
   }
+  $('#rag-compute').disabled=locked;
+  $('#rag-sources').disabled=locked;
 }
 function updateSearchProfileReadiness() {
   const select = $('#search-target');
@@ -476,9 +516,9 @@ function updateOpenCodeProfileReadiness() {
       '. Restart OpenCode after connecting or undoing an integration.'
     : openCodeProfilesError || 'No OpenCode profile was detected. Install or open OpenCode, then refresh profiles.';
   setReadiness('opencode-readiness',profile?.Configured?'ok':'neutral',profile?.Configured?'Connected':detected?'Available':'Optional');
-  $$('[data-integration="opencode"],[data-integration="rag"],[data-integration="rag-undo"]')
-    .forEach(button => button.dataset.ready = String(detected));
+  $('[data-integration="opencode"]').dataset.ready = String(detected);
   $('[data-integration="opencode-undo"]').dataset.ready = String(Boolean(profile?.Configured));
+  updateRagIntegrationButtons();
   syncActionButtons();
 }
 async function loadOpenCodeProfiles(force=false){const select=$('#target'),readiness=$('#opencode-profile-readiness');readiness.textContent='Checking Windows, macOS, Linux, and WSL OpenCode profiles…';select.disabled=true;try{const data=await get('/api/opencode/profiles'+(force?'?refresh=1':''));openCodeProfilesError=data.error||'';openCodeProfiles=Array.isArray(data.profiles)?data.profiles:[];const previous=select.value;select.replaceChildren();for(const profile of openCodeProfiles){const option=document.createElement('option');option.value=profile.Id;option.textContent=profile.Label+' · '+(profile.OpenCode||'OpenCode profile')+(profile.Configured?' · llama.cpp connected':'');select.appendChild(option)}if(openCodeProfiles.some(item=>item.Id===previous))select.value=previous;select.disabled=!openCodeProfiles.length;updateOpenCodeProfileReadiness()}catch(e){openCodeProfilesError='Could not check OpenCode profiles. Use Refresh profiles to try again.';openCodeProfiles=[];updateOpenCodeProfileReadiness()}}
@@ -539,7 +579,7 @@ function operation(result) {
 }
 function models(items){const list=$('#model-files'),key=JSON.stringify(items);if(list.dataset.models===key)return;list.dataset.models=key;list.innerHTML=items.length?items.map(m=>`<div class="file-row ${m.downloaded?'downloaded':'manual'}"><span class="file-meta"><b>${m.downloaded?'DOWNLOADED':'MANUAL'}</b> · ${esc(m.name)} <span class="muted">(${esc(m.category)} · ${esc(m.size)})</span></span>${m.downloaded?`<button class="file-delete" data-delete-model="${esc(m.name)}" data-delete-category="${esc(m.category)}">Delete file</button>`:''}</div>`).join(''):'No model files found yet.';$$('[data-delete-model]').forEach(b=>b.onclick=()=>{if(confirm('Delete this downloaded model file?'))action('delete-model',{name:b.dataset.deleteModel,category:b.dataset.deleteCategory})})}
 function suggestions(items){$('#model-examples').innerHTML=items.length?items.map(m=>`<button type="button" data-example-model="${esc(m.model)}">Use ${esc(m.title)} <span class="muted">(${esc(m.size)})</span></button>`).join(''):'No examples available.';$$('[data-example-model]').forEach(b=>b.onclick=()=>{$('#model').value=b.dataset.exampleModel;const action=window.currentStatus?.router_mode?'Download to library':window.currentStatus?.service_running?'Download & switch model':'Download & start';$('#model-feedback').textContent='Selected example filled the field. Review it, then click '+action+' to continue.';$('#model').focus()})}
-async function refresh(forceModels=false){if(refreshing)return;refreshing=true;try{let shouldLoadModels=forceModels||Date.now()-lastModelRefresh>15000;let [s,o,l,m,x]=await Promise.all([get('/api/status'),get('/api/operation'),get('/api/logs'),shouldLoadModels?get('/api/models'):Promise.resolve(null),suggestionsLoaded?Promise.resolve(null):get('/api/suggestions')]);status(s);if(m){models(m.items||[]);lastModelRefresh=Date.now()}if(x){suggestions(x.items||[]);suggestionsLoaded=true}operation(o);const logText=String(l.lines||'Waiting for activity.');if($('#log').textContent!==logText){$('#log').textContent=logText;$('#log').scrollTop=$('#log').scrollHeight}const latest=logText.trim().split(/\r?\n/).filter(Boolean).slice(-1)[0]||'Waiting for activity.';const activityLine=o.running?(o.latest&&o.latest!=='Starting'?o.latest:'Working: '+(o.name||'the current operation')):latest;$('#activity-preview').textContent=activityLine;$('#activity-preview').title=activityLine}catch(e){$('#operation').textContent='Dashboard connection lost. Refresh the page.';$('#activity-preview').textContent='The manager connection was lost; refresh this page to reconnect.';$('#activity-led').className='activity-led failed'}finally{refreshing=false}}
+async function refresh(forceModels=false){if(refreshing)return;refreshing=true;try{let shouldLoadModels=forceModels||Date.now()-lastModelRefresh>15000,shouldLoadRag=forceModels||Date.now()-lastRagRefresh>10000;let [s,o,l,m,x,r]=await Promise.all([get('/api/status'),get('/api/operation'),get('/api/logs'),shouldLoadModels?get('/api/models'):Promise.resolve(null),suggestionsLoaded?Promise.resolve(null):get('/api/suggestions'),shouldLoadRag?get('/api/rag/state'):Promise.resolve(null)]);status(s);if(m){models(m.items||[]);lastModelRefresh=Date.now()}if(r){renderRagState(r);lastRagRefresh=Date.now()}if(x){suggestions(x.items||[]);suggestionsLoaded=true}operation(o);const logText=String(l.lines||'Waiting for activity.');if($('#log').textContent!==logText){$('#log').textContent=logText;$('#log').scrollTop=$('#log').scrollHeight}const latest=logText.trim().split(/\r?\n/).filter(Boolean).slice(-1)[0]||'Waiting for activity.';const activityLine=o.running?(o.latest&&o.latest!=='Starting'?o.latest:'Working: '+(o.name||'the current operation')):latest;$('#activity-preview').textContent=activityLine;$('#activity-preview').title=activityLine}catch(e){$('#operation').textContent='Dashboard connection lost. Refresh the page.';$('#activity-preview').textContent='The manager connection was lost; refresh this page to reconnect.';$('#activity-led').className='activity-led failed'}finally{refreshing=false}}
 function announceActionError(message){actionNotice=message;actionNoticeUntil=Date.now()+15000;let e=$('#operation');e.className='op failed';e.textContent=message;$('#activity-led').className='activity-led failed'}
 async function action(name, data = {}) {
   if (busy || actionPending) return;
@@ -555,6 +595,9 @@ async function action(name, data = {}) {
     'web-search-undo':'Undoing Web Search', 'web-search-default-on':'Setting SearXNG as default search',
     'web-search-default-off':'Clearing default search preference', 'opencode-undo':'Undoing model library',
     'rag-undo':'Undoing Local RAG', opencode:'Connecting OpenCode', rag:'Connecting Local RAG',
+    'rag-setup':'Building or updating the Local RAG Docker image', 'rag-scan':'Scanning source folders',
+    'rag-preview':'Previewing document chunks', 'rag-ingest':'Building or updating the RAG index',
+    'rag-rebuild':'Rebuilding the RAG index', 'rag-search':'Searching the RAG index', 'rag-stats':'Reading index statistics',
     'searxng-start':'Starting SearXNG', 'searxng-stop':'Stopping SearXNG', 'searxng-restart':'Restarting SearXNG',
     uninstall:'Removing server image', 'clear-cache':'Removing downloads', 'delete-model':'Deleting model'
   };
@@ -570,6 +613,9 @@ async function action(name, data = {}) {
       if (name.startsWith('web-search-')) {
         focusPanel('#web-search-panel');
         loadSearchProfiles(true);
+      } else if (name.startsWith('rag-')) {
+        focusPanel('#rag-panel');
+        loadRagState(true);
       } else if (name === 'model') {
         $('#model-feedback').textContent = result.error;
         focusPanel(result.error.includes('Step 1') ? '#backend-panel' : '#model-panel');
@@ -604,6 +650,39 @@ $('#settings-form').onsubmit=e=>{e.preventDefault();let value=$('#context-preset
 $('#clear-cache').onclick=()=>{if(confirm('Remove downloaded model files? Manual models are kept.'))action('clear-cache')};
 $('#copy-log').onclick=async()=>{let text=$('#log').textContent||'';try{await navigator.clipboard.writeText(text);alert('The complete activity log was copied.')}catch(e){let area=document.createElement('textarea');area.value=text;document.body.appendChild(area);area.select();document.execCommand('copy');area.remove();alert('The complete activity log was copied.')}};
 $$('[data-integration]').forEach(b=>b.onclick=()=>action(b.dataset.integration,{target:b.dataset.integration.startsWith('web-search-')?$('#search-target').value.trim():$('#target').value.trim()}));
+async function saveRagSources(){
+  const sources=[...new Set($('#rag-sources').value.split(';').map(value=>value.trim().replace(/^"|"$/g,'')).filter(Boolean))];
+  const feedback=$('#rag-source-feedback');feedback.textContent='Saving folder list...';
+  try{
+    let result=await post('/api/rag/sources',{sources});
+    if(result.confirmation_required){
+      const approved=confirm('Changing the RAG folders requires a full index rebuild. The current index will remain until you rebuild it. Save these folders?');
+      if(!approved){feedback.textContent='Folder list unchanged.';return}
+      result=await post('/api/rag/sources',{sources,confirmed:true});
+    }
+    if(result.error){feedback.textContent=result.error;return}
+    feedback.textContent='Folder list saved. '+(result.state?.rebuild_required?'Rebuild the index before searching or connecting OpenCode.':'');
+    renderRagState(result.state);lastRagRefresh=Date.now();
+  }catch(error){feedback.textContent='Could not save the folder list. Check the paths and try again.'}
+}
+$$('[data-rag-action]').forEach(button=>button.onclick=()=>{
+  const op=button.dataset.ragAction;
+  if(op==='save-sources'){saveRagSources();return}
+  if(op==='setup'){action('rag-setup',{mode:$('#rag-compute').value});return}
+  if(op==='rebuild'){
+    if(prompt('Type REBUILD to confirm replacing the current index:')!=='REBUILD')return;
+    action('rag-rebuild',{confirm:'REBUILD'});return;
+  }
+  if(op==='search'){
+    const query=$('#rag-query').value.trim(),top_k=Number($('#rag-top-k').value);
+    if(!query){$('#rag-search-feedback').textContent='Enter a search phrase first.';$('#rag-query').focus();return}
+    if(!Number.isInteger(top_k)||top_k<1||top_k>50){$('#rag-search-feedback').textContent='Choose between 1 and 50 results.';return}
+    $('#rag-search-feedback').textContent='Search is running. Progress and results appear in Live activity.';
+    action('rag-search',{query,top_k});return;
+  }
+  action('rag-'+op);
+});
+$$('[data-rag-refresh]').forEach(button=>button.onclick=()=>loadRagState(true));
 $('#search-target').onchange=()=>{updateSearchProfileReadiness();if(window.currentStatus)status(window.currentStatus)};$('#refresh-search-profiles').onclick=()=>loadSearchProfiles(true);$('#target').onchange=updateOpenCodeProfileReadiness;$('#refresh-opencode-profiles').onclick=()=>loadOpenCodeProfiles(true);
 function renderDiagnosticReport(container, report) {
   container.innerHTML = '';

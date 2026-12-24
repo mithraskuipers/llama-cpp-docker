@@ -51,6 +51,7 @@ PAGE = r'''<!doctype html>
     <a href="#model-panel" data-view="models"><span aria-hidden="true">▤</span>Models</a>
     <a href="#opencode-panel" data-view="opencode"><span aria-hidden="true">⌘</span>OpenCode</a>
     <a href="#web-search-panel" data-view="search"><span aria-hidden="true">◎</span>Web Search</a>
+    <a href="#rag-panel" data-view="rag"><span aria-hidden="true">▦</span>Local RAG</a>
     <a href="#settings-panel" data-view="settings"><span aria-hidden="true">⚙</span>Settings</a>
     <a href="#activity-panel" data-view="activity"><span aria-hidden="true">≋</span>Activity</a>
   </nav>
@@ -103,6 +104,38 @@ PAGE = r'''<!doctype html>
 <div id="search-default-readiness" class="muted small" role="status">Checking default-search preference.</div>
 <div class="actions"><button data-integration="web-search-default-on" data-ready="false" disabled>Prefer SearXNG by default</button><button data-integration="web-search-default-off" data-ready="false" disabled>Clear default preference</button></div>
 </div>
+</article>
+</div>
+</section>
+
+<section class="card page-target" id="rag-panel" data-workspace="rag">
+<div class="section-head"><div><p class="eyebrow">Local knowledge</p><h2>RAG documents and search</h2></div><span id="rag-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
+<p class="muted small">Install the RAG runtime in Docker, choose one or more folders, build the local index, then connect it to OpenCode. Folder contents are mounted read-only and are not uploaded.</p>
+<div class="search-steps rag-steps">
+<article class="search-step">
+<div class="search-step-head"><span class="step-number">1</span><h3>Install RAG in Docker</h3></div>
+<p id="rag-image-status" class="muted small">Checking the RAG image…</p>
+<label for="rag-compute">Embedding device</label><select id="rag-compute"><option value="cpu">CPU · recommended</option><option value="cuda">CUDA 12.8 · NVIDIA</option></select>
+<p class="muted small">Build downloads Python dependencies into a Docker image. The embedding model downloads the first time you build the index and stays cached in the RAG data. CUDA requires Docker NVIDIA GPU support. Changing CPU/CUDA does not require rebuilding the index, but you must reconnect OpenCode afterward.</p>
+<div class="actions"><button type="button" class="primary" data-rag-action="setup">Build / update RAG image</button><button type="button" data-rag-refresh>Refresh status</button></div>
+</article>
+<article class="search-step">
+<div class="search-step-head"><span class="step-number">2</span><h3>Choose source folders</h3></div>
+<label for="rag-sources">Folder paths on this computer</label><input id="rag-sources" placeholder="C:\\Users\\you\\Documents; C:\\Users\\you\\Notes">
+<p class="muted small">Separate paths with semicolons. Use absolute paths. On Linux or WSL, enter paths as seen by the Docker host. Saving a changed list requires a full index rebuild; the current index stays in place until you rebuild.</p>
+<div class="actions"><button type="button" class="primary" data-rag-action="save-sources">Save folder list</button></div><p id="rag-source-feedback" class="muted small" role="status"></p>
+</article>
+<article class="search-step">
+<div class="search-step-head"><span class="step-number">3</span><h3>Build and search the index</h3></div>
+<p id="rag-index-status" class="muted small">No index has been built.</p>
+<div class="actions rag-index-actions"><button type="button" data-rag-action="scan">Scan folders</button><button type="button" data-rag-action="preview">Preview chunks</button><button type="button" class="primary" data-rag-action="ingest">Build / update index</button><button type="button" data-rag-action="rebuild">Rebuild from scratch</button><button type="button" data-rag-action="stats">Index statistics</button></div>
+<label for="rag-query">Search the current index</label><div class="row"><input id="rag-query" placeholder="What should I search for?"><input id="rag-top-k" type="number" min="1" max="50" value="8" aria-label="Number of results"><button type="button" data-rag-action="search">Search</button></div>
+<p id="rag-search-feedback" class="muted small" role="status"></p>
+</article>
+<article class="search-step">
+<div class="search-step-head"><span class="step-number">4</span><h3>Connect to OpenCode</h3></div>
+<p class="muted small">Use the profile selected in the OpenCode section. The index must be built and up to date before connecting. Restart OpenCode after connecting, then check <code>/mcps</code>.</p>
+<div class="actions"><button type="button" class="primary" data-integration="rag" data-ready="false" disabled>Connect / update local RAG</button><button type="button" data-integration="rag-undo" data-ready="false" disabled>Disconnect</button><a class="button" href="#opencode-panel">Choose OpenCode profile</a></div>
 </article>
 </div>
 </section>
@@ -258,6 +291,35 @@ class Dashboard:
             self._websearch_status_cache = {"state": state, "port": port, "url": url, "running": running}
             self._websearch_checked_at = now
             return dict(self._websearch_status_cache)
+
+    def rag_state(self) -> dict[str, Any]:
+        from rag import RagManager
+        rag = RagManager(self.manager)
+        config = rag.load_config()
+        sources = rag.configured_sources(config)
+        paths = rag.refresh_paths(config)
+        manifest_path = paths["index"] / "manifest.json"
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            manifest = {}
+        if not isinstance(manifest, dict):
+            manifest = {}
+        missing = [source for source in sources if not Path(source).expanduser().is_dir()]
+        image = rag.setup_status()["image"]
+        return {
+            "sources": sources,
+            "missing_sources": missing,
+            "workspace": str(paths["workspace"]),
+            "project": str(paths["project"]),
+            "compute_mode": str(config.get("compute_mode", "cpu")),
+            "image_ready": image,
+            "manifest_exists": manifest_path.is_file(),
+            "index_ready": bool(manifest.get("chunks")),
+            "rebuild_required": bool(config.get("rebuild_required")),
+            "files": len(manifest.get("files", {})),
+            "chunks": len(manifest.get("chunks", [])),
+        }
 
     def websearch_profiles(self, *, force: bool = False) -> dict[str, Any]:
         with self.websearch_profiles_lock:
@@ -708,6 +770,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"profiles": reports, "warning": warning})
             return
         if path == "/api/status": self.send_json(self.dashboard.snapshot()); return
+        if path == "/api/rag/state": self.send_json(self.dashboard.rag_state()); return
         if path == "/api/web-search/profiles":
             force = parse_qs(parsed.query).get("refresh", [""])[0] == "1"
             result = self.dashboard.websearch_profiles(force=force)
@@ -759,6 +822,35 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"report": report})
             except (OSError, ValueError) as exc:
                 self.send_json({"error": str(exc)}, 400)
+            return
+        if path == "/api/rag/sources":
+            from rag import RagManager
+            if self.dashboard.operation_snapshot().get("running"):
+                self.send_json({"error": "Wait for the current operation to finish before changing RAG folders."}, 409)
+                return
+            data = self.body()
+            raw_sources = data.get("sources")
+            if not isinstance(raw_sources, list) or any(not isinstance(item, str) for item in raw_sources):
+                self.send_json({"error": "Send a list of folder paths."}, 400)
+                return
+            sources = list(dict.fromkeys(str(Path(item).expanduser().resolve()) for item in raw_sources if item.strip()))
+            missing = [source for source in sources if not Path(source).is_dir()]
+            if missing:
+                self.send_json({"error": "These folders do not exist or are inaccessible: " + "; ".join(missing)}, 400)
+                return
+            rag = RagManager(self.dashboard.manager)
+            config = rag.load_config()
+            prior_sources = rag.configured_sources(config)
+            paths = rag.refresh_paths(config)
+            changing = rag.source_signature(prior_sources) != rag.source_signature(sources)
+            has_index = (paths["index"] / "manifest.json").is_file() or bool(config.get("indexed_sources"))
+            if changing and has_index and data.get("confirmed") is not True:
+                self.send_json({"error": "Changing folders requires a full index rebuild. The current index will stay available until rebuilt.", "confirmation_required": True}, 409)
+                return
+            config["source_dirs"] = sources
+            config["source_dir"] = sources[0] if sources else ""
+            rag.save_config(config)
+            self.send_json({"ok": True, "state": self.dashboard.rag_state()})
             return
         if path != "/api/action": self.send_json({"error": "Not found"}, 404); return
         data = self.body(); action = str(data.get("action", "")).strip()
@@ -834,6 +926,48 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "SearXNG is not running. Start it first."}, 409); return
             operation = action.removeprefix("searxng-")
             start(f"{operation.capitalize()} SearXNG", lambda: self.dashboard.run_websearch_service(operation)); return
+        if action == "rag-setup":
+            mode = str(data.get("mode", "cpu"))
+            if mode not in ("cpu", "cuda"):
+                self.send_json({"error": "Choose CPU or CUDA for RAG embeddings."}, 400); return
+            if mode == "cuda":
+                gpu, gpu_status = manager.nvidia(check_docker=True)
+                if not gpu or gpu_status != "available":
+                    reason = manager.cuda_diagnostics.get("summary", "Docker GPU support is not ready.")
+                    self.send_json({"error": f"CUDA RAG setup is unavailable: {reason} Choose CPU or resolve Docker GPU support first."}, 409); return
+            from rag import RagManager
+            start(f"Building RAG Docker image ({mode.upper()})", lambda: RagManager(manager).setup(torch_mode=mode)); return
+        rag_actions = {"rag-scan": "scan", "rag-preview": "preview", "rag-ingest": "ingest", "rag-rebuild": "rebuild", "rag-search": "search", "rag-stats": "stats"}
+        if action in rag_actions:
+            from rag import RagManager
+            rag = RagManager(manager)
+            config = rag.load_config()
+            sources = rag.configured_sources(config)
+            if not sources:
+                self.send_json({"error": "Save at least one source folder before running RAG."}, 409); return
+            missing = [source for source in sources if not Path(source).expanduser().is_dir()]
+            if missing:
+                self.send_json({"error": "These source folders are unavailable: " + "; ".join(missing)}, 409); return
+            paths = rag.refresh_paths(config)
+            command = rag_actions[action]
+            args: list[str] = []
+            if command == "preview":
+                args = ["--limit", "5"]
+            elif command == "search":
+                query = str(data.get("query", "")).strip()
+                top_k = data.get("top_k", 8)
+                if not query:
+                    self.send_json({"error": "Enter a search phrase first."}, 400); return
+                if not isinstance(top_k, int) or not 1 <= top_k <= 50:
+                    self.send_json({"error": "Search result count must be between 1 and 50."}, 400); return
+                args = ["--query", query, "--top-k", str(top_k)]
+            elif command == "rebuild":
+                if data.get("confirm") != "REBUILD":
+                    self.send_json({"error": "Type REBUILD to confirm replacing the current index."}, 400); return
+                command = "ingest"
+                args = ["--rebuild"]
+            labels = {"scan": "Scanning RAG folders", "preview": "Previewing RAG chunks", "ingest": "Building or updating RAG index", "rebuild": "Rebuilding RAG index", "search": "Searching RAG index", "stats": "Reading RAG index statistics"}
+            start(labels[rag_actions[action]], lambda: rag.pipeline(command, *args, source=sources, paths=paths)); return
         integration_actions = {
             "opencode": ("opencode", False, "Configuring opencode"),
             "opencode-undo": ("opencode", True, "Undoing the OpenCode model library"),
