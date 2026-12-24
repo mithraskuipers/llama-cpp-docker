@@ -404,18 +404,17 @@ class RagManager:
         return None
 
     def _run_wsl(self, script: str, distro: str, user: str | None = None) -> subprocess.CompletedProcess[str]:
-        # Match the proven WSL transport used by the OpenCode and Web Search
-        # setup helpers. Sending a script on stdin through `sh -s` behaves
-        # differently across WSL shell setups and hid stderr from the manager.
+        # Keep the WSL command line short. Encoding the full setup script in
+        # the command arguments can exceed Windows' CreateProcess limit.
         encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
-        wrapper = f"printf %s {encoded} | base64 -d | sh"
+        wrapper = "base64 -d | sh"
 
         def run(shell: str, login: bool) -> subprocess.CompletedProcess[str]:
             args = ["wsl.exe", "--distribution", distro]
             if user:
                 args.extend(["--user", user])
             args.extend(["--exec", shell, "-lc" if login else "-c", wrapper])
-            return subprocess.run(args, cwd=ROOT, text=True, capture_output=True, check=False)
+            return subprocess.run(args, cwd=ROOT, input=encoded, text=True, capture_output=True, check=False)
 
         try:
             result = run("bash", True)
