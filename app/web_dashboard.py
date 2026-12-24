@@ -55,9 +55,9 @@ PAGE = r'''<!doctype html>
     <a href="#llama-chat-panel" data-view="chat"><span aria-hidden="true">&rsaquo;</span>Llama Chat</a>
     <a href="#requirements-panel" data-view="setup"><span aria-hidden="true">◈</span>System setup</a>
     <a href="#model-panel" data-view="models"><span aria-hidden="true">▤</span>Models</a>
-    <a href="#opencode-panel" data-view="opencode"><span aria-hidden="true">⌘</span>OpenCode</a>
     <a href="#web-search-panel" data-view="search"><span aria-hidden="true">◎</span>Web Search</a>
     <a href="#rag-panel" data-view="rag"><span aria-hidden="true">▦</span>Local RAG</a>
+    <a href="#opencode-panel" data-view="opencode"><span aria-hidden="true">⌘</span>OpenCode</a>
     <a href="#context-window-panel" data-view="settings"><span aria-hidden="true">⚙</span>Settings</a>
   </nav>
 </aside>
