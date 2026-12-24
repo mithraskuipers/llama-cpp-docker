@@ -13,6 +13,7 @@ import base64
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -67,6 +68,18 @@ def _wsl_path(win_path: str) -> str:
     if len(p) >= 2 and p[1] == ":":
         p = "/mnt/" + p[0].lower() + p[2:]
     return p
+
+
+def _windows_docker_path_for_wsl(path: str) -> str:
+    """Return a Windows path suitable for docker.exe bind mount sources."""
+    p = str(path).replace("\\", "/")
+    match = re.match(r"^/mnt/([a-z])/(.*)$", p, re.IGNORECASE)
+    if match:
+        return f"{match.group(1).upper()}:/{match.group(2)}"
+    raise ValueError(
+        f"Windows Docker Desktop cannot bind-mount the WSL-only path '{path}'. "
+        "Move the project and source folders to a Windows drive (for example /mnt/c/...) and reconnect."
+    )
 
 
 def _wsl_opencode_config_root_command() -> str:
@@ -289,15 +302,18 @@ class RagManager:
             return self._register_windows(sources, paths, settings_path)
         return self._register_wsl(sources, paths, settings_path, distro=distro, user=user)
 
-    def _server_command(self, sources: list[str], paths: dict[str, Path], *, wsl: bool) -> list[str]:
+    def _server_command(self, sources: list[str], paths: dict[str, Path], *, wsl: bool, docker_exe: str | None = None) -> list[str]:
         project = str(paths["project"].resolve())
         source_paths = [str(Path(source).expanduser().resolve()) for source in sources]
         if wsl:
-            project = _wsl_path(project)
-            source_paths = [_wsl_path(source) for source in source_paths]
+            if not docker_exe:
+                raise RuntimeError("Windows Docker Desktop executable was not found; Local RAG cannot be connected to this WSL profile.")
+            docker_exe = _wsl_path(docker_exe)
+            project = _windows_docker_path_for_wsl(_wsl_path(project))
+            source_paths = [_windows_docker_path_for_wsl(_wsl_path(source)) for source in source_paths]
         project = project.replace("\\", "/")
         source_paths = [source.replace("\\", "/") for source in source_paths]
-        command = ["docker", "run", "--rm", "-i", "--init", "--label", "com.llama-cpp-docker.component=rag", "-v", f"{project}:/rag-data",
+        command = [docker_exe or "docker", "run", "--rm", "-i", "--init", "--label", "com.llama-cpp-docker.component=rag", "-v", f"{project}:/rag-data",
                    "-e", "HF_HOME=/rag-data/model-cache"]
         if not self.windows and not wsl and hasattr(os, "getuid"):
             command[2:2] = ["--user", f"{os.getuid()}:{os.getgid()}"]
@@ -349,13 +365,29 @@ class RagManager:
                 distro, user = selected
         if not distro:
             return False
-        server = self._server_command(sources, paths, wsl=True)
+        docker = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", "$cmd = Get-Command docker -ErrorAction SilentlyContinue; if ($cmd -and $cmd.CommandType -eq 'Application') { $cmd.Source }"],
+            text=True, capture_output=True, check=False,
+        )
+        docker_exe = docker.stdout.strip() if docker.returncode == 0 else ""
+        if not docker_exe or not docker_exe.lower().endswith(".exe"):
+            self.parent.say("Could not find Docker Desktop's Windows docker.exe. Ensure Docker Desktop is installed and available on Windows PATH, then retry.", "red")
+            return False
+        try:
+            server = self._server_command(sources, paths, wsl=True, docker_exe=docker_exe)
+        except (RuntimeError, ValueError) as exc:
+            self.parent.say(str(exc), "red")
+            return False
         entry = json.dumps({"type": "local", "command": server, "environment": {}}, ensure_ascii=False)
         payload_b64 = base64.b64encode(entry.encode("utf-8")).decode("ascii")
         helper = Path(__file__).resolve().parent.parent / "docker" / "set-opencode-mcp-protocol.py"
         helper_b64 = base64.b64encode(helper.read_bytes()).decode("ascii")
+        docker_wsl_path = _wsl_path(docker_exe)
         script = (
             "set -eu\n"
+            "docker_exe=" + shlex.quote(docker_wsl_path) + "\n"
+            "[ -x \"$docker_exe\" ] || { echo 'Docker Desktop docker.exe is not executable from this WSL distro. Check WSL interoperability.' >&2; exit 1; }\n"
+            "\"$docker_exe\" info --format='{{.ServerVersion}}' >/dev/null || { echo 'Docker Desktop is not reachable from this WSL distro; start Docker Desktop and retry.' >&2; exit 1; }\n"
             "config=\"$(" + _wsl_opencode_config_root_command() + ")\"\n"
             "case \"$config\" in /*) ;; *) echo 'OpenCode returned a non-absolute WSL config path; no files were changed.' >&2; exit 2 ;; esac\n"
             "mkdir -p \"$config\"\n"
