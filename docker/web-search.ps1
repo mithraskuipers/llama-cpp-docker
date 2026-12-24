@@ -354,11 +354,20 @@ function Configure-WindowsTarget {
     $null = New-Item -ItemType Directory -Force -Path $configRoot,(Join-Path $configRoot 'commands')
     if (Test-Path -LiteralPath $statePath) {
         $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
-        foreach ($item in $state.ConfigFiles) { $file=Join-Path $configRoot $item.Name; $current=if(Test-Path $file){Get-Hash $file}else{'missing'}; if($current -ne $item.AfterHash){throw 'OpenCode config changed since setup; it was left untouched.'} }
+        if ($state.AppId -ne 'llama-cpp-docker-websearch') { throw 'The Web Search ownership record is invalid. No files were changed.' }
+        $unchangedFiles = @($state.ConfigFiles | Where-Object {
+            $file = Join-Path $configRoot $_.Name
+            (Test-Path -LiteralPath $file) -and (Get-Hash $file) -eq $_.AfterHash
+        })
         if (Test-Path $commandPath) { if ((Get-Hash $commandPath) -ne $state.CommandHash) { throw 'The /llama-search command changed since setup; it was left untouched.' } }
         $replace = Invoke-NativeCapture $python @((Join-Path $root 'docker/set-opencode-mcp-protocol.py'),'--replace-managed',$configRoot,$mcpServer,$dockerCommand.Source,$networkName,$mcpImage,$version)
         if ($replace.ExitCode -ne 0) { throw $replace.Output }
-        foreach ($item in $state.ConfigFiles) { $file=Join-Path $configRoot $item.Name; if (Test-Path $file) { $item.AfterHash=Get-Hash $file } }
+        # Keep the original hash for files with unrelated user edits. Undo
+        # must remove only the managed entry from those files.
+        foreach ($item in $unchangedFiles) {
+            $file = Join-Path $configRoot $item.Name
+            if (Test-Path -LiteralPath $file) { $item.AfterHash = Get-Hash $file }
+        }
         Write-WindowsSearchCommand
         $state.CommandHash = Get-Hash $commandPath
         [System.IO.File]::WriteAllText($statePath,($state | ConvertTo-Json -Depth 8),[System.Text.UTF8Encoding]::new($false))

@@ -128,6 +128,34 @@ def _docker_bind(source: str, target: str, *, read_only: bool = False) -> list[s
     return ["--mount", spec.getvalue()[:-2]]
 
 
+def _rag_docker_probe(server: list[str]) -> list[str]:
+    probe = (
+        "from pathlib import Path; from mcp.server.fastmcp import FastMCP; "
+        "p = Path('/rag-data'); "
+        "assert (p / 'index/manifest.json').is_file(), 'RAG index is missing inside Docker'; "
+        "assert (p / 'config/ingestion.json').is_file(), 'RAG settings are missing inside Docker'"
+    )
+    return [*server[:server.index("/opt/rag/rag_pipeline.py")], "-c", probe]
+
+
+def native_opencode_config(executable: str | None) -> Path:
+    config_base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser()
+    if executable:
+        for args in (["debug", "paths", "config"], ["path", "config"]):
+            try:
+                probe = subprocess.run([executable, *args], capture_output=True, text=True, timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                break
+            lines = probe.stdout.strip().splitlines()
+            if probe.returncode == 0 and lines:
+                candidate = Path(lines[-1])
+                if candidate.is_absolute() and candidate.is_dir():
+                    return candidate
+                if candidate.is_absolute() and candidate.is_file():
+                    return candidate.parent
+    return config_base / "opencode"
+
+
 class RagManager:
     def __init__(self, parent: Any) -> None:
         self.parent = parent  # the Manager instance (say/ask/run/docker)
@@ -350,19 +378,30 @@ class RagManager:
         return command
 
     def _register_windows(self, sources: list[str], paths: dict[str, Path], settings_path: Path) -> bool:
-        config_base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser()
-        config_dir = config_base / "opencode"
-        entry = {
-            "type": "local",
-            "command": self._server_command(sources, paths, wsl=False),
-            "environment": {},
-        }
-        helper = Path(__file__).resolve().parent.parent / "docker" / "set-opencode-mcp-protocol.py"
+        server = self._server_command(sources, paths, wsl=False)
+        entry = {"type": "local", "command": server, "environment": {}}
         try:
-            probe = subprocess.run(["opencode", "--version"], capture_output=True, text=True, timeout=10)
-            version = probe.stdout.strip() if probe.returncode == 0 else ""
-        except (OSError, subprocess.TimeoutExpired):
-            version = ""
+            docker_probe = subprocess.run(
+                _rag_docker_probe(server), cwd=Path.home(), stdin=subprocess.DEVNULL,
+                capture_output=True, text=True, timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            self.parent.say(f"Could not start the Local RAG container: {exc}", "red")
+            return False
+        if docker_probe.returncode:
+            self.parent.say(docker_probe.stderr.strip() or docker_probe.stdout.strip() or
+                            "Docker could not start the Local RAG container.", "red")
+            return False
+        helper = Path(__file__).resolve().parent.parent / "docker" / "set-opencode-mcp-protocol.py"
+        opencode = shutil.which("opencode")
+        config_dir = native_opencode_config(opencode)
+        version = ""
+        if opencode:
+            try:
+                probe = subprocess.run([opencode, "--version"], capture_output=True, text=True, timeout=10)
+                version = probe.stdout.strip() if probe.returncode == 0 else ""
+            except (OSError, subprocess.TimeoutExpired):
+                pass
         result = subprocess.run(
             [sys.executable, str(helper), "--replace-managed-entry", str(config_dir), "localrag", "local/llama-cpp-rag|rag_pipeline.py", "-", version],
             input=json.dumps(entry, ensure_ascii=False), text=True, capture_output=True, check=False,
@@ -376,6 +415,22 @@ class RagManager:
             return False
         profile = "Windows" if self.windows else "Linux"
         self.parent.say(f"Registered 'localrag' MCP server in the {profile} OpenCode global profile.", "green")
+        if opencode:
+            from opencode_diagnostics import check_mcp, mcp_connection
+
+            try:
+                code, output = check_mcp({}, "")
+                connected, line = mcp_connection(output, "localrag")
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                self.parent.say(f"The entry was saved, but OpenCode verification failed: {exc}", "red")
+                return False
+            if code or not connected:
+                self.parent.say("The entry was saved, but OpenCode did not connect Local RAG.", "red")
+                self.parent.say(output or "OpenCode did not report a localrag entry.", "red")
+                return False
+            self.parent.say(line, "green")
+        else:
+            self.parent.say("OpenCode CLI is unavailable. The Docker launch passed. Check /mcps for the live connection.", "yellow")
         self.parent.say("Restart OpenCode, then run /mcps to confirm it is connected.", "cyan")
         return True
 
@@ -416,13 +471,7 @@ class RagManager:
         payload_b64 = base64.b64encode(entry.encode("utf-8")).decode("ascii")
         helper = Path(__file__).resolve().parent.parent / "docker" / "set-opencode-mcp-protocol.py"
         helper_b64 = base64.b64encode(helper.read_bytes()).decode("ascii")
-        probe_code = (
-            "from pathlib import Path; from mcp.server.fastmcp import FastMCP; "
-            "p = Path('/rag-data'); "
-            "assert (p / 'index/manifest.json').is_file(), 'RAG index is missing inside Docker'; "
-            "assert (p / 'config/ingestion.json').is_file(), 'RAG settings are missing inside Docker'"
-        )
-        probe = shlex.join([*server[:server.index("/opt/rag/rag_pipeline.py")], "-c", probe_code])
+        probe = shlex.join(_rag_docker_probe(server))
         self.parent.say(f"Checking Windows Docker and the RAG mounts from WSL: {docker_wsl}", "cyan")
         script = (
             "set -eu\n"
@@ -444,8 +493,9 @@ class RagManager:
         result = self._run_wsl(script, distro, user)
         saved, checked, listing = result.stdout.partition("RAG_MCP_CHECK\n")
         if checked:
-            listing = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", listing)
-            connected = re.search(r"(?m)\blocalrag\s+connected\b", listing)
+            from opencode_diagnostics import mcp_connection
+
+            connected, _ = mcp_connection(listing, "localrag")
             if result.returncode or not connected:
                 self.parent.say(saved.strip(), "gray")
                 self.parent.say((listing.strip() + "\n" + result.stderr.strip()).strip(), "red")
@@ -520,15 +570,15 @@ class RagManager:
 
     def disconnect_opencode(self, *, target: str = "wsl", distro: str | None = None, user: str | None = None) -> bool:
         if target in ("windows", "linux"):
-            config_base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser()
+            config_dir = native_opencode_config(shutil.which("opencode"))
             helper = Path(__file__).resolve().parent.parent / "docker" / "set-opencode-mcp-protocol.py"
             result = subprocess.run(
-                [sys.executable, str(helper), "--remove", str(config_base / "opencode"), "localrag", "local/llama-cpp-rag"],
+                [sys.executable, str(helper), "--remove", str(config_dir), "localrag", "local/llama-cpp-rag"],
                 text=True, capture_output=True, check=False,
             )
             if result.returncode == 0 and "Removed 'localrag'" not in result.stdout:
                 result = subprocess.run(
-                    [sys.executable, str(helper), "--remove", str(config_base / "opencode"), "localrag", "rag_pipeline.py"],
+                    [sys.executable, str(helper), "--remove", str(config_dir), "localrag", "rag_pipeline.py"],
                     text=True, capture_output=True, check=False,
                 )
             if result.stdout.strip():

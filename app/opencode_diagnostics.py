@@ -3,9 +3,10 @@ import base64
 import importlib.util
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from urllib.parse import urlencode, urlsplit
@@ -37,8 +38,11 @@ def roots(profile):
 def files_for(profile):
     llama, search = roots(profile)
     files = {}
-    for key, name in FILES.items():
-        root = llama if key in ("settings", "plugin") else search
+    locations = [(key, name, llama if key in ("settings", "plugin") else search)
+                 for key, name in FILES.items()]
+    if llama != search:
+        locations.extend((f"rag_{key}", FILES[key], llama) for key in ("json", "jsonc"))
+    for key, name, root in locations:
         if not root:
             continue
         if profile.get("Distro"):
@@ -55,12 +59,47 @@ def wsl(profile, script):
             "--exec", "bash", "-lc", "printf %s " + encoded + " | base64 -d | bash"]
 
 
-def run(args, timeout):
-    result = subprocess.run(args, cwd=Path.home(), stdin=subprocess.DEVNULL,
+def run(args, timeout, *, cwd=None):
+    result = subprocess.run(args, cwd=cwd or Path.home(), stdin=subprocess.DEVNULL,
                             capture_output=True, timeout=timeout)
     def decode(data):
         return data.decode("utf-16-le" if b"\x00" in data[:100] else "utf-8", errors="replace")
     return result.returncode, "\n".join(filter(None, (decode(result.stdout), decode(result.stderr)))).strip()
+
+
+def mcp_connection(output, name):
+    """Parse OpenCode's server row, ignoring references in error and log lines."""
+    plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", output)
+    pattern = rf"^[ \t]*(?:[^\s\w]+[ \t]+)?{re.escape(name)}[ \t]+(?P<state>\S.*)$"
+    match = re.search(pattern, plain, re.M)
+    if not match:
+        return False, ""
+    return bool(re.match(r"connected\b", match["state"], re.I)), match[0].strip()
+
+
+def check_mcp(profile, project):
+    if profile.get("Distro"):
+        from rag import _WSL_OPENCODE_DISCOVERY
+
+        if project and not PurePosixPath(project).is_absolute():
+            raise ValueError("Enter an absolute Linux project path as seen from this WSL profile.")
+        directory = shlex.quote(project) if project else '"$HOME"'
+        script = (
+            "set -eu\n"
+            f"cd -- {directory}\n"
+            + _WSL_OPENCODE_DISCOVERY
+            + '[ -n "$opencode_bin" ] || { echo "OpenCode CLI is unavailable in this WSL profile." >&2; exit 127; }\n'
+            + 'exec "$opencode_bin" mcp list\n'
+        )
+        return run(wsl(profile, script), 45)
+
+    directory = Path(project).expanduser() if project else Path.home()
+    if not directory.is_absolute() or not directory.is_dir():
+        raise ValueError("Enter an existing absolute project path for this profile.")
+    executable = shutil.which("opencode")
+    if not executable:
+        return 127, "OpenCode CLI is unavailable. Use /mcps in OpenCode Desktop from the project you want to check."
+    return run([executable, "mcp", "list"], 45, cwd=directory)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -148,7 +187,7 @@ exit 1
     return "Failed", f"No model inventory at {saved}. Start llama.cpp with a model."
 
 
-def inspect_profile(profile, search_port=None, live=False):
+def inspect_profile(profile, search_port=None, live=False, project=""):
     files = files_for(profile)
     checks = []
 
@@ -178,9 +217,10 @@ def inspect_profile(profile, search_port=None, live=False):
     else:
         add("llama.cpp configuration", "Not configured", "No discovery plugin files found.")
 
+    llama_root, search_root = roots(profile)
     servers = {}
     error = None
-    for key in ("json", "jsonc"):
+    for key in ("json", "jsonc", "rag_json", "rag_jsonc"):
         if key not in files:
             continue
         try:
@@ -194,10 +234,13 @@ def inspect_profile(profile, search_port=None, live=False):
                     add("OpenCode context overrides", "Review",
                         f"{files[key].name} contains explicit llama.cpp model limits. Review those settings if OpenCode still shows an old limit.")
             mcp = config.get("mcp", {})
-            servers.update({name: mcp[name] for name in SERVERS.values() if name in mcp})
+            selected = ("localrag",) if key.startswith("rag_") else (
+                ("llama-cpp-web-search",) if llama_root != search_root else SERVERS.values()
+            )
+            servers.update({name: mcp[name] for name in selected if name in mcp})
             nested = mcp.get("servers")
             if isinstance(nested, dict):
-                servers.update(nested)
+                servers.update({name: nested[name] for name in selected if name in nested})
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             error = f"{files[key].name}: {exc}"
     for name, key in SERVERS.items():
@@ -235,26 +278,22 @@ def inspect_profile(profile, search_port=None, live=False):
                 add("SearXNG search API (manager host)", "Failed", str(exc))
         else:
             add("SearXNG search API (manager host)", "Not checked", "Start SearXNG to check its search API.")
-        if profile.get("OpenCode", "").startswith("CLI available"):
-            try:
-                args = ["opencode", "mcp", "list"]
-                if profile.get("Distro"):
-                    path = base64.b64encode(str(ROOT / "docker/web-search-target.sh").encode()).decode()
-                    args = wsl(profile, 'set -eo pipefail; source_path="$(wslpath -u "$(printf %s ' + path
-                               + ' | base64 -d)")"; sed "s/\\r$//" "$source_path" | WEB_SEARCH_TARGET_ACTION=mcp-status bash')
-                code, output = run(args, 45)
-                output = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", output)
+        try:
+            scope = project or "profile home directory"
+            code, output = check_mcp(profile, project)
+            if code == 127:
+                add("OpenCode MCP connection check", "Not checked", output)
+            else:
                 for name, key in SERVERS.items():
-                    line = next((line.strip() for line in output.splitlines()
-                                 if re.search(r"(?<![\w-])" + re.escape(key) + r"(?![\w-])", line)), "")
-                    passed = code == 0 and re.search(r"\bconnected\b", line, re.I) and not re.search(
-                        r"\b(not connected|failed|disconnected|disabled|error)\b", line, re.I)
-                    status = "Passed" if passed else "Failed" if key in servers or code else "Not configured"
-                    add(name + " OpenCode connection", status, line or output or f"No {key} connection reported.")
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                add("OpenCode MCP connection check", "Failed", str(exc))
-        else:
-            add("OpenCode MCP connection check", "Not checked", "CLI unavailable. Check /mcps in OpenCode Desktop.")
+                    connected, line = mcp_connection(output, key)
+                    if code or (line and not connected) or (key in servers and not line):
+                        status = "Failed"
+                    else:
+                        status = "Passed" if connected else "Not configured"
+                    detail = line if status == "Passed" else output or f"No {key} connection reported."
+                    add(name + " OpenCode connection", status, f"Location: {scope}\n{detail}")
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            add("OpenCode MCP connection check", "Failed", str(exc))
     return {"roots": [root for root in dict.fromkeys(roots(profile)) if root],
             "files": [{"key": key, "path": str(path)} for key, path in files.items()], "checks": checks}
 

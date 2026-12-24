@@ -814,6 +814,12 @@ async function scanDiagnostics(force = false) {
       renderDiagnosticReport(report, profile.report);
       const actions = document.createElement('div');
       actions.className = 'actions';
+      const location = document.createElement('label');
+      location.textContent = 'OpenCode project folder (optional) ';
+      const project = document.createElement('input');
+      project.type = 'text';
+      project.placeholder = 'Default: profile home folder';
+      location.append(project);
       const live = document.createElement('button');
       live.textContent = 'Run live checks';
       const feedback = document.createElement('p');
@@ -823,7 +829,7 @@ async function scanDiagnostics(force = false) {
         live.disabled = true;
         feedback.textContent = 'Checking the model API, SearXNG, and OpenCode MCP. This may take up to a minute.';
         try {
-          const result = await post('/api/integration-diagnostics', {profile:profile.id});
+          const result = await post('/api/integration-diagnostics', {profile:profile.id, project:project.value});
           if (result.error) throw new Error(result.error);
           renderDiagnosticReport(report, result.report);
           feedback.textContent = 'Live checks finished. Review each result above.';
@@ -844,7 +850,7 @@ async function scanDiagnostics(force = false) {
         };
         actions.append(open);
       }
-      card.append(title, report, actions, feedback);
+      card.append(title, report, location, actions, feedback);
       list.append(card);
     }
     statusLine.textContent = data.profiles.length ? 'Profile files scanned. Run live checks to verify connectivity.' : 'No OpenCode profiles were found.';

@@ -18,7 +18,6 @@ Commands:
 from __future__ import annotations
 
 import argparse
-import contextlib
 import csv
 import hashlib
 import html
@@ -33,17 +32,10 @@ from collections import Counter
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, TextIO
 
-try:
-    import chromadb
-    import torch
+if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
-    from rank_bm25 import BM25Okapi
-except ImportError as exc:
-    print(f"Missing Python dependency: {exc}", file=sys.stderr)
-    print("Run the manager and use the RAG setup step to install the RAG packages.", file=sys.stderr)
-    raise SystemExit(2)
 
 DEFAULTS: dict[str, Any] = {
     "embedding_model": "BAAI/bge-small-en-v1.5",
@@ -340,6 +332,9 @@ def document_chunks(root: Path, paths: list[Path], settings: dict[str, Any], sou
 
 
 def make_model(settings: dict[str, Any]) -> tuple[SentenceTransformer, str]:
+    import torch
+    from sentence_transformers import SentenceTransformer
+
     device = str(settings.get("device", "auto"))
     if device == "auto":
         device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -359,6 +354,8 @@ def embed_documents(model: SentenceTransformer, texts: list[str], batch_size: in
 
 
 def open_collection(index_dir: Path, name: str):
+    import chromadb
+
     client = chromadb.PersistentClient(path=str(index_dir))
     return client, client.get_or_create_collection(name=name, metadata={"hnsw:space": "cosine"})
 
@@ -500,6 +497,8 @@ def do_ingest(args: argparse.Namespace) -> None:
         target_collection = collection
 
     if changed_docs:
+        import torch
+
         model, device = make_model(settings)
         batch_size = int(settings["batch_size"])
         for start in range(0, len(changed_docs), batch_size):
@@ -571,14 +570,17 @@ def do_ingest(args: argparse.Namespace) -> None:
     print(f"+{'-' * 22}+{'-' * 70}+")
 
 
-def do_search(args: argparse.Namespace) -> None:
+def do_search(args: argparse.Namespace, *, output: TextIO | None = None) -> None:
     index_dir = Path(args.index)
     settings = load_settings(Path(args.settings))
     manifest = load_manifest(index_dir / "manifest.json")
     entries = manifest.get("chunks", [])
     if not entries:
-        print("Index is empty. Run ingestion first.")
+        print("Index is empty. Run ingestion first.", file=output)
         return
+    import torch
+    from rank_bm25 import BM25Okapi
+
     _, collection = open_collection(index_dir, settings["collection_name"])
     query = args.query.strip()
     model, _ = make_model(settings)
@@ -609,20 +611,20 @@ def do_search(args: argparse.Namespace) -> None:
         fused[uid] = fused.get(uid, 0.0) + 1.0 / (rrf_k + rank)
     lookup = {item["id"]: item for item in entries}
     ordered = sorted(fused, key=fused.get, reverse=True)[:args.top_k]
-    print(f"\nQuery: {query}\n")
+    print(f"\nQuery: {query}\n", file=output)
     for number, uid in enumerate(ordered, 1):
         item = lookup.get(uid)
         if not item:
             continue
         meta = item["metadata"]
-        print("=" * 84)
-        print(f"[{number}] {meta.get('source')} | {meta.get('section')} | chunk {meta.get('chunk_index')}")
-        print(f"Score: {fused[uid]:.5f} | Type: {meta.get('file_type')}")
-        print("-" * 84)
+        print("=" * 84, file=output)
+        print(f"[{number}] {meta.get('source')} | {meta.get('section')} | chunk {meta.get('chunk_index')}", file=output)
+        print(f"Score: {fused[uid]:.5f} | Type: {meta.get('file_type')}", file=output)
+        print("-" * 84, file=output)
         text = item["text"]
-        print(text[:max(500, args.max_chars)])
+        print(text[:max(500, args.max_chars)], file=output)
         if len(text) > max(500, args.max_chars):
-            print("\n...[result truncated]")
+            print("\n...[result truncated]", file=output)
     del model
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
@@ -684,8 +686,7 @@ def do_mcp(args: argparse.Namespace) -> None:
             index=args.index, settings=args.settings, query=query,
             top_k=max(1, min(int(top_k), 20)), max_chars=2200,
         )
-        with contextlib.redirect_stdout(output):
-            do_search(search_args)
+        do_search(search_args, output=output)
         result = output.getvalue().strip()
         return result or "No matching notes found."
 

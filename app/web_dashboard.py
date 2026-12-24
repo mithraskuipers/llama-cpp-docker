@@ -78,7 +78,7 @@ PAGE = r'''<!doctype html>
 <section class="card page-target" id="opencode-panel" data-workspace="opencode"><div class="section-head"><div><p class="eyebrow">Connections</p><h2>OpenCode integrations</h2></div><span id="opencode-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><div id="integration-status" class="muted small">No integration operation has run in this session.</div><label for="target">OpenCode profile for model library</label><div class="row"><select id="target" disabled><option>Checking available profiles.</option></select><button id="refresh-opencode-profiles" type="button">Refresh profiles</button></div><div id="opencode-profile-readiness" class="muted small" role="status">Checking Windows, macOS, Linux, and WSL OpenCode profiles.</div><p class="muted small">This profile selector only controls the model library. Local RAG and Web Search have separate profile selectors in their sections. Connect only the integrations you want. Downloaded models and local GGUFs appear in OpenCode's /models menu.</p><div class="actions" style="margin-top:12px"><button data-integration="opencode" data-ready="false" disabled>Connect model library</button><button data-integration="opencode-undo" data-ready="false" disabled>Undo model library</button></div></section>
 <section class="card page-target" id="integration-diagnostics" data-workspace="opencode">
 <div class="section-head"><div><p class="eyebrow">Troubleshooting</p><h2>OpenCode profile diagnostics</h2></div><button id="refresh-diagnostics">Scan profile configs</button></div>
-<p class="muted small">See which integrations are saved for each user. Run live checks for a profile to test its model API and MCP connections. Open a config location to inspect the files yourself.</p>
+<p class="muted small">Run live checks for a profile to test its model API and MCP connections. Enter the folder where you use OpenCode to include that project's MCP settings.</p>
 <p id="diagnostic-status" role="status" class="muted small">Select Scan profile configs to begin.</p>
 <div id="diagnostic-profiles"></div>
 </section>
@@ -860,7 +860,10 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     search = self.dashboard.websearch_status(force=True)
                     port = search.get("port") if search.get("running") else None
-                    report = opencode_diagnostics.inspect_profile(profile, search_port=port, live=True)
+                    project = data.get("project", "")
+                    if not isinstance(project, str) or len(project) > 4096 or any(char in project for char in "\0\r\n"):
+                        raise ValueError("Enter a valid project folder path.")
+                    report = opencode_diagnostics.inspect_profile(profile, search_port=port, live=True, project=project.strip())
                     self.send_json({"report": report})
             except (OSError, ValueError) as exc:
                 self.send_json({"error": str(exc)}, 400)

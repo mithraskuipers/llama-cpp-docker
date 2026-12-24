@@ -123,11 +123,12 @@ class Cleanup:
 
     def remove_rag_connections(self) -> bool:
         """Remove only localrag entries that point back to this project's RAG pipeline."""
+        from rag import native_opencode_config
+
         self.emit("\nRemoving app-managed local RAG connections...")
         updater = ROOT / "docker" / "set-opencode-mcp-protocol.py"
         python = shutil.which("python") or shutil.which("python3") or sys.executable
-        config_base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser()
-        config_dir = config_base / "opencode"
+        config_dir = native_opencode_config(shutil.which("opencode"))
         result = self.command([python, str(updater), "--remove", str(config_dir), "localrag", "local/llama-cpp-rag"])
         legacy = self.command([python, str(updater), "--remove", str(config_dir), "localrag", "rag_pipeline.py"])
         if legacy.stdout:
