@@ -39,7 +39,25 @@ function renderActivity() {
   const filter = $('#activity-filter').value.trim().toLowerCase();
   const matches = filter ? visibleActivityLines.filter(line => line.toLowerCase().includes(filter)) : visibleActivityLines;
   const text = matches.join('\n') || (filter ? 'No matching log lines.' : 'Waiting for activity…');
-  if (activityLog.textContent !== text) activityLog.textContent = text;
+  if (activityLog.textContent !== text) {
+    if (!matches.length) {
+      activityLog.textContent = text;
+    } else {
+      const output = document.createDocumentFragment();
+      matches.forEach((line, index) => {
+        if (index) output.append('\n');
+        if (/^--- \S(?:.*\S)? ---$/.test(line)) {
+          const title = document.createElement('span');
+          title.className = index ? 'activity-operation spaced' : 'activity-operation';
+          title.textContent = line;
+          output.append(title);
+        } else {
+          output.append(line);
+        }
+      });
+      activityLog.replaceChildren(output);
+    }
+  }
   if (activityFollowing && !activityPanel.hidden) activityLog.scrollTop = activityLog.scrollHeight;
   $('#activity-count').textContent = filter ? `${matches.length} of ${visibleActivityLines.length} lines` : `${visibleActivityLines.length} / 600 recent lines`;
   $('#activity-follow').textContent = activityFollowing ? 'Pause' : activityPending ? 'Jump to latest' : 'Resume';

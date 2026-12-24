@@ -84,6 +84,8 @@ main>.card,main>.status-grid{margin:0 0 18px}.card{border-color:var(--line);bord
   border:1px solid var(--line);border-radius:10px;background:#f8fafe;color:var(--text);
   overscroll-behavior:contain;overflow-anchor:none;
 }
+.activity-operation{display:inline-block;max-width:100%;color:var(--blue);font-weight:700}
+.activity-operation.spaced{margin-block-start:.8em}
 .activity-footer{display:flex;justify-content:space-between;align-items:center;gap:6px;min-height:40px;padding:8px 16px;color:var(--muted);font-size:11px}
 .activity-footer [role=status]{text-align:right}
 @media(min-width:1280px){
