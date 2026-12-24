@@ -1,0 +1,17 @@
+services:
+  llama:
+    environment:
+      LLAMA_CHAT_TOOLS: "${LLAMA_CHAT_ACTIVE_TOOLS:-}"
+      LLAMA_ARG_MCP_SERVERS_CONFIG: /llama-chat/mcp.json
+      LLAMA_ARG_ALLOW_UNAUTHENTICATED_TOOLS: "true"
+    volumes:
+      - ../.data/llama-chat/mcp.json:/llama-chat/mcp.json:ro
+      - ./llama-chat-stdio.sh:/llama-chat/stdio.sh:ro
+    networks:
+      - default
+      - llama-chat-tools
+
+networks:
+  llama-chat-tools:
+    external: true
+    name: llama-cpp-docker-chat

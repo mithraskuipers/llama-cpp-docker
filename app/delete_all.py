@@ -279,6 +279,16 @@ class Cleanup:
                 if result.returncode:
                     self.problems.append(f"Could not remove container {name}.")
         if search:
+            result = self.command(["docker", "container", "ls", "-aq", "--filter",
+                                   "name=^/llama-cpp-chat-search$", "--filter", "label=com.llama-cpp-docker.chat-tool=search"])
+            if result.returncode:
+                self.problems.append("Could not check the Llama Chat Web Search connector.")
+            elif result.stdout.strip():
+                result = self.command(["docker", "container", "rm", "--force", *result.stdout.split()])
+                self.show(result)
+                if result.returncode:
+                    self.problems.append("Could not remove the Llama Chat Web Search connector.")
+        if search:
             for image in SEARXNG_IMAGES[1:]:
                 result = self.command([
                     "docker", "container", "ls", "--quiet",
@@ -328,6 +338,7 @@ class Cleanup:
                 self.problems.append(f"Could not remove image {image}; it may be in use.")
         networks = {"llama-cpp-docker-websearch"} if search else set()
         if scope == "all":
+            networks.add("llama-cpp-docker-chat")
             compose_project = self.env_value("COMPOSE_PROJECT_NAME") or os.environ.get("COMPOSE_PROJECT_NAME") or ROOT.name
             networks_result = self.command([
                 "docker", "network", "ls", "--filter", f"label=com.docker.compose.project={compose_project}", "--format", "{{.Name}}",
@@ -342,6 +353,14 @@ class Cleanup:
             if inspect.returncode:
                 self.emit(f"  {network}: not present")
                 continue
+            if network == "llama-cpp-docker-chat":
+                try:
+                    owned = (json.loads(inspect.stdout)[0].get("Labels") or {}).get("com.llama-cpp-docker.chat-tool") == "true"
+                except (ValueError, TypeError, IndexError, AttributeError):
+                    owned = False
+                if not owned:
+                    self.emit(f"  {network}: not owned by this manager")
+                    continue
             result = self.command(["docker", "network", "rm", network])
             self.show(result)
             if result.returncode:
@@ -433,6 +452,7 @@ class Cleanup:
             ".image-mode",
             "cache",
             ".data/searxng",
+            ".data/llama-chat",
             ".rag",
             ".rag-venv",
             "models/downloaded",

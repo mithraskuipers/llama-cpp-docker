@@ -48,6 +48,12 @@ main>.card,main>.status-grid{margin:0 0 18px}.card{border-color:var(--line);bord
 .hero-readout:hover .hero-readout-action{text-decoration:underline}
 .settings-sections{display:grid;gap:18px;margin-bottom:18px}
 .settings-sections>.card{margin:0;min-width:0}
+.hero-copy .actions>a:not(.button){align-self:center;color:var(--blue);font-size:13px;font-weight:650}
+.chat-steps{padding-inline-start:24px;color:var(--muted)}
+.chat-steps li{margin-bottom:6px}
+.chat-steps a{color:var(--blue);font-weight:650}
+.chat-tool-grid{margin-bottom:16px}
+.chat-tool-actions{margin-top:8px}
 .context-profile-choice{margin-block:16px}
 .context-profile-choice p{margin:6px 0 2px}
 .context-profile-choice a{color:var(--blue);font-size:13px;font-weight:650}

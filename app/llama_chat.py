@@ -1,0 +1,183 @@
+"""Llama Chat tool connections kept on Docker networks."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+from typing import Any
+
+from rag import RagManager, _docker_bind
+
+
+ROOT = Path(__file__).resolve().parent.parent
+NETWORK = "llama-cpp-docker-chat"
+SEARCH_NETWORK = "llama-cpp-docker-websearch"
+SEARCH_IMAGE = "isokoliuk/mcp-searxng:2.14.0"
+LABEL = "com.llama-cpp-docker.chat-tool"
+TOOLS = {"rag": "Local RAG", "search": "Web Search"}
+
+
+def requested_tools(env: dict[str, str]) -> set[str]:
+    return {tool for tool in TOOLS if env.get(f"LLAMA_CHAT_{tool.upper()}", "").lower() == "true"}
+
+
+def local_binding(env: dict[str, str]) -> bool:
+    return (env.get("LLAMA_BIND") or "127.0.0.1") == "127.0.0.1"
+
+
+def container_name(tool: str) -> str:
+    return f"llama-cpp-chat-{tool}"
+
+
+class ChatTools:
+    def __init__(self, manager: Any) -> None:
+        self.manager = manager
+
+    def checked(self, *args: str, timeout: int = 20) -> str:
+        result = self.manager.docker(*args, timeout=timeout)
+        if result.returncode:
+            raise RuntimeError((result.stdout or result.stderr or "Docker command failed.").strip())
+        return result.stdout.strip()
+
+    def check_network(self) -> None:
+        result = self.manager.docker("network", "inspect", NETWORK, timeout=10)
+        if result.returncode:
+            self.checked("network", "create", "--internal", "--label", f"{LABEL}=true", NETWORK)
+        else:
+            data = json.loads(result.stdout)[0]
+            if not data.get("Internal") or (data.get("Labels") or {}).get(LABEL) != "true":
+                raise RuntimeError(f"The existing Docker network {NETWORK} is not a private network owned by this manager.")
+
+    def remove(self, tool: str) -> None:
+        # Match the exact name and the ownership label before deleting anything.
+        ids = self.checked("container", "ls", "-aq", "--filter", f"name=^/{container_name(tool)}$",
+                           "--filter", f"label={LABEL}={tool}")
+        if ids:
+            self.checked("container", "rm", "--force", *ids.split())
+
+    def rag_command(self) -> list[str]:
+        rag = RagManager(self.manager)
+        config = rag.load_config()
+        paths = rag.refresh_paths(config)
+        if config.get("rebuild_required") or not (paths["index"] / "manifest.json").is_file():
+            raise RuntimeError("Build or rebuild the Local RAG index first.")
+        if not rag.setup_status()["image"]:
+            raise RuntimeError("Build the Local RAG Docker image first.")
+        rag.ensure_settings(paths)
+        user = ["--user", f"{os.getuid()}:{os.getgid()}"] if not rag.windows else []
+        gpu = ["--gpus", "all"] if config.get("compute_mode") == "cuda" else []
+        return [
+            *user, *gpu, "--label", "com.llama-cpp-docker.component=rag",
+            *_docker_bind(paths["project"].resolve().as_posix(), "/rag-data"),
+            *_docker_bind((ROOT / "docker/llama-chat-rag-relay.py").as_posix(), "/chat-relay.py", read_only=True),
+            "-e", "HF_HOME=/rag-data/model-cache", "-e", "HF_HUB_OFFLINE=1",
+            rag.image_for_mode(str(config.get("compute_mode", "cpu"))),
+            "python", "/chat-relay.py", "python", "/opt/rag/rag_pipeline.py", "mcp",
+            "--source", "/rag-data", "--index", "/rag-data/index", "--reports", "/rag-data/reports",
+            "--settings", "/rag-data/config/ingestion.json",
+        ]
+
+    def search_command(self) -> list[str]:
+        if self.checked("inspect", "--format", "{{.State.Running}}", "llama-cpp-searxng") != "true":
+            raise RuntimeError("Start SearXNG in Web Search first.")
+        result = self.manager.docker("image", "inspect", SEARCH_IMAGE, quiet=True, timeout=10)
+        if result.returncode:
+            self.manager.say("Downloading the Web Search connector image.", "cyan")
+            self.checked("pull", SEARCH_IMAGE, timeout=150)
+            result = self.manager.docker("image", "inspect", SEARCH_IMAGE, timeout=10)
+        config = json.loads(result.stdout)[0]["Config"]
+        invocation = (config.get("Entrypoint") or []) + (config.get("Cmd") or [])
+        if not invocation or not all(isinstance(part, str) for part in invocation):
+            raise RuntimeError("The Web Search image has no usable MCP command.")
+        return [
+            *_docker_bind((ROOT / "docker/llama-chat-search-relay.mjs").as_posix(), "/chat-relay.mjs", read_only=True),
+            "-e", "SEARXNG_URL=http://searxng:8080", "--entrypoint", "node",
+            SEARCH_IMAGE, "/chat-relay.mjs", *invocation,
+        ]
+
+    def launch(self, tool: str) -> None:
+        command = self.rag_command() if tool == "rag" else self.search_command()
+        name = container_name(tool)
+        self.remove(tool)
+        self.checked("run", "-d", "--rm", "--init", "--pull=never", "--name", name,
+                     "--label", f"{LABEL}={tool}", "--network", NETWORK, *command)
+        try:
+            if tool == "search":
+                self.checked("network", "connect", SEARCH_NETWORK, name)
+            probe = (["python", "-c", "import socket; socket.create_connection(('127.0.0.1',8766),1).close()"]
+                     if tool == "rag" else
+                     ["node", "-e", "require('net').connect(8766,'127.0.0.1').on('connect',function(){this.end()})"])
+            for attempt in range(8):
+                result = self.manager.docker("exec", name, *probe, timeout=3)
+                if result.returncode == 0:
+                    return
+                if attempt < 7:
+                    time.sleep(0.35)
+            output = self.manager.docker("logs", "--tail", "15", name, timeout=5).stdout or ""
+            raise RuntimeError(output.strip() or "Its Docker connector did not start.")
+        except Exception:
+            self.remove(tool)
+            raise
+
+    def prepare(self, env: dict[str, str], image: str) -> list[str]:
+        """Return the tools ready to attach to the next service container."""
+        requested = requested_tools(env)
+        permitted = requested if local_binding(env) else set()
+        for tool in TOOLS.keys() - permitted:
+            try:
+                self.remove(tool)
+            except RuntimeError as exc:
+                self.manager.say(f"{TOOLS[tool]} connector could not be removed: {exc}", "yellow")
+        if not requested:
+            return []
+        if not permitted:
+            self.manager.say("Llama Chat tools require local-only access. The chat is starting without them.", "yellow")
+            return []
+        try:
+            help_text = self.checked(
+                "run", "--rm", "--pull=never", "--entrypoint", "/bin/bash", image, "-c",
+                '"${LLAMA_SERVER_BIN:-llama-server}" --help', timeout=20,
+            )
+            if any(flag not in help_text for flag in ("--mcp-servers-config", "--allow-unauthenticated-tools")):
+                raise RuntimeError("The installed llama.cpp image lacks Llama Chat MCP support. Update the server image.")
+            self.check_network()
+        except (RuntimeError, ValueError, OSError) as exc:
+            self.manager.say(f"Llama Chat tools are unavailable: {exc}", "yellow")
+            return []
+        active = []
+        for tool, label in TOOLS.items():
+            try:
+                if tool in permitted:
+                    self.launch(tool)
+                    active.append(tool)
+                    self.manager.say(f"{label} connector is ready for Llama Chat.", "green")
+            except (RuntimeError, ValueError, OSError, KeyError) as exc:
+                self.manager.say(f"{label} could not be prepared for Llama Chat: {exc}", "yellow")
+        if active:
+            path = ROOT / ".data/llama-chat/mcp.json"
+            config = {"mcpServers": {
+                ("localrag" if tool == "rag" else "websearch"): {
+                    "command": "/bin/bash", "args": ["/llama-chat/stdio.sh", container_name(tool)],
+                    "timeout_ms": 110_000,
+                } for tool in active
+            }}
+            temporary = None
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                content = (json.dumps(config, indent=2) + "\n").encode("utf-8")
+                if not path.is_file() or path.read_bytes() != content:
+                    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+                        temporary = Path(handle.name)
+                        handle.write(content)
+                    temporary.chmod(0o644)
+                    temporary.replace(path)
+            except OSError as exc:
+                self.manager.say(f"Could not write the Llama Chat tool settings: {exc}", "yellow")
+                return []
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+        return active

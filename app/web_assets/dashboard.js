@@ -6,7 +6,7 @@ function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&l
 function setReadiness(id,state,label){const node=document.getElementById(id);if(!node)return;node.className='status-chip '+state;const copy=node.querySelector('.status-copy');if(copy)copy.textContent=label}
 function statusCard(href,title,index,state,label,headline,detail,action){return '<a class="card status-card is-'+state+'" href="'+href+'" aria-label="'+esc(title+': '+label+'. '+action)+'"><div class="status-card-top"><span class="status-index">'+index+'</span><span class="status-chip '+state+'"><span class="status-dot"></span>'+esc(label)+'</span></div><h2>'+esc(title)+'</h2><div class="value">'+esc(headline)+'</div><p class="status-detail">'+esc(detail)+'</p><div class="status-foot">'+esc(action)+' &rarr;</div></a>'}
 function renderCudaDiagnostics(d){d=d||{};let category=d.category||'unknown';if(category!==lastCudaCategory){$('#cuda-diagnostics-panel').open=d.state==='blocked';lastCudaCategory=category}$('#cuda-diagnostic-summary').textContent=d.summary||'No detailed CUDA diagnostic is available yet.';$('#cuda-diagnostic-facts').textContent=[d.host_gpus?.length?'Windows NVIDIA GPU: '+d.host_gpus.join(', '):'',d.driver?'Windows NVIDIA driver: '+d.driver:'',d.windows_build?'Windows build: '+d.windows_build:'',d.docker_os?'Docker engine OS type: '+d.docker_os:'',d.docker_server_version?'Docker Engine version: '+d.docker_server_version:'',d.compose_version?'Docker Compose version: '+d.compose_version:'',d.docker_wsl_engine?'Docker Desktop WSL 2 engine setting: '+d.docker_wsl_engine:'',d.wsl_status?'WSL version/status:\n'+d.wsl_status:''].filter(Boolean).join('\n')||'No host GPU details were reported.';$('#cuda-docker-output').textContent=d.docker_output||'No Docker error output is available.';$('#cuda-test-command').textContent=d.test_command||'The GPU test command is unavailable until an NVIDIA GPU is detected.';let steps=$('#cuda-next-steps');steps.replaceChildren();for(const step of d.next_steps||[]){let li=document.createElement('li');li.textContent=step;steps.appendChild(li)}}
-const workspaceTitles = {overview:'Overview', setup:'System setup', models:'Models', opencode:'OpenCode',
+const workspaceTitles = {overview:'Overview', chat:'Llama Chat', setup:'System setup', models:'Models', opencode:'OpenCode',
   search:'Web Search', rag:'Local RAG', settings:'Settings'};
 let activeWorkspace = '';
 const activityPanel = $('#activity-panel');
@@ -356,7 +356,7 @@ function status(s) {
     : ['#service-panel', serviceActive ? 'Manage service' : 'Go to Start service'];
   nextButton.dataset.target = nextTarget;
   nextButton.textContent = nextLabel;
-  $('#overview-detail').textContent = serviceDetail;
+  $('#overview-detail').textContent = serviceRunning && !serviceNeedsRestart ? 'Open Llama Chat to choose a model and start a conversation.' : serviceDetail;
   $('#overview-context').textContent = Number(serviceActive ? s.running_context : s.context).toLocaleString();
   $('#overview-context-note').textContent = contextMismatch ? 'Saved for next restart: ' + Number(s.context).toLocaleString()
     : serviceActive ? 'Configured tokens in the running service' : 'Configured tokens for next start';
@@ -403,7 +403,7 @@ function status(s) {
           : 'Model selected. Start or restart; an uncached model downloads while the service starts.';
   $('[data-action="start"]').textContent = s.service_running ? 'Service already running' : needsImage ? 'Install image first' : needsModel ? 'Choose model first' : 'Start service';
   if (s.router_mode && !needsImage && !modelChoicePending) {
-    $('#model-feedback').textContent = 'Add a model to the shared library, then choose it in OpenCode’s /models menu.';
+    $('#model-feedback').textContent = 'Add a model to the shared library, then choose it in Llama Chat or in OpenCode’s /models menu.';
   }
   $('#model-form button[type=submit]').textContent = s.router_mode ? 'Download to library' : s.service_running ? 'Download & switch model' : 'Download & start';
   renderContextStatus(s);
@@ -420,7 +420,10 @@ function status(s) {
     ? new URL('http://' + host + ':' + Number(s.port)) : null;
   const serviceLinkKey = serviceURL?.href || String(serviceRunning);
   chat.classList.toggle('hidden', !serviceURL);
+  chat.classList.toggle('primary', Boolean(serviceURL));
+  nextButton.classList.toggle('primary', !serviceURL);
   if (serviceURL) chat.href = serviceURL.href;
+  renderChatTools(s, serviceURL);
   if (links.dataset.endpoint !== serviceLinkKey) {
     links.dataset.endpoint = serviceLinkKey;
     links.replaceChildren();
@@ -538,6 +541,57 @@ function finishContextSave(o) {
   else if (applied) checkLiveContext();
   else $('#context-check-result').textContent = o.latest || 'Context saved.';
 }
+function renderChatTools(state, serviceURL) {
+  const {saved = [], attempted = [], loaded = [], local_only = true} = state.chat_tools || {};
+  const chat = $('#llama-chat-open');
+  chat.classList.toggle('hidden', !serviceURL);
+  if (serviceURL) chat.href = serviceURL.href;
+  setReadiness('llama-chat-readiness', serviceURL ? 'ok' : 'neutral', serviceURL ? 'Ready to open' : 'Start llama.cpp first');
+  const note = $('#llama-chat-tools-note');
+  note.textContent = !local_only
+    ? 'Switch the manager to local-only access to use these tools in Llama Chat. Browser chat remains available.'
+    : 'Restart llama.cpp after changing tools. These choices do not change any OpenCode profile.';
+  for (const [tool, label] of [['rag', 'Local RAG'], ['search', 'Web Search']]) {
+    const enabled = saved.includes(tool);
+    const active = Boolean(state.service_running && loaded.includes(tool));
+    const button = $('[data-chat-tool="' + tool + '"]');
+    let message = 'Off in Llama Chat.';
+    if (enabled && active) message = 'Configured in the running server. Check tools to verify.';
+    else if (enabled && !local_only) message = 'Saved. Switch to local-only access to use it.';
+    else if (enabled && !state.service_running) message = 'Saved for the next start.';
+    else if (enabled && attempted.includes(tool)) message = 'Could not load at startup. Review the activity log.';
+    else if (enabled) message = 'Saved. Restart llama.cpp to load it.';
+    else if (active) message = 'Turned off for the next restart. Still configured in this server.';
+    $('#chat-' + tool + '-state').textContent = message;
+    button.textContent = enabled ? 'Disable for Llama Chat' : 'Enable for Llama Chat';
+    button.setAttribute('aria-label', `${enabled ? 'Disable' : 'Enable'} ${label} for Llama Chat`);
+  }
+}
+
+async function verifyChatTools() {
+  const result = $('#chat-verify-result');
+  result.textContent = 'Checking tools reported by llama.cpp…';
+  try {
+    const data = await get('/api/llama-chat/tools');
+    if (data.error) { result.textContent = data.error; return; }
+    const registered = data.registered || [];
+    const names = [['rag', 'Local RAG'], ['search', 'Web Search']];
+    const found = names.filter(([key]) => registered.includes(key)).map(([, name]) => name);
+    const requested = window.currentStatus?.chat_tools?.saved || [];
+    const missing = names.filter(([key]) => requested.includes(key) && !registered.includes(key)).map(([, name]) => name);
+    result.textContent = (found.length ? 'Available in Llama Chat: ' + found.join(', ') + '.' : 'No Local RAG or Web Search tools reported.') +
+      (missing.length ? ' Still missing: ' + missing.join(', ') + '. Review the activity log for startup details.' : '');
+  } catch {
+    result.textContent = 'Could not check Llama Chat tools.';
+  }
+}
+$('#chat-verify').onclick = verifyChatTools;
+$$('[data-chat-tool]').forEach(button => button.onclick = () => {
+  const tool = button.dataset.chatTool;
+  $('#chat-verify-result').textContent = '';
+  action('chat-tool', {tool, enabled:!(window.currentStatus?.chat_tools?.saved || []).includes(tool)});
+});
+
 function selectedContext() {
   const preset = $('#context-preset').value;
   return preset === 'custom' ? $('#context').value : preset;
@@ -584,6 +638,15 @@ function syncActionButtons() {
     if (['copy-log', 'clear-log'].includes(button.id)) continue;
     if (button.id === 'cleanup-confirm') {
       button.disabled = locked || !cleanupRequest || $('#cleanup-phrase').value.trim() !== cleanupPhrase();
+      continue;
+    }
+    if (button.dataset.chatTool) {
+      const state = window.currentStatus?.chat_tools;
+      button.disabled = locked || !state || (!state.local_only && !state.saved.includes(button.dataset.chatTool));
+      continue;
+    }
+    if (button.id === 'chat-verify') {
+      button.disabled = locked || !running;
       continue;
     }
     if (button.dataset.integration) {
@@ -925,6 +988,7 @@ async function action(name, data = {}) {
   actionNotice = '';
   syncActionButtons();
   const labels = {
+    'chat-tool':'Saving Llama Chat tool settings',
     'check-cuda':'Checking CUDA and Docker', install:'Installing server image', model:'Preparing model',
     start:'Starting llama.cpp', stop:'Stopping llama.cpp', restart:'Restarting llama.cpp',
     context:'Saving context window', 'context-apply':'Saving context and restarting llama.cpp',

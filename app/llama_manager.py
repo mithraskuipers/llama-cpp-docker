@@ -861,7 +861,14 @@ class Manager:
         os.environ["LLAMA_BIND"] = env.get("LLAMA_BIND") or "127.0.0.1"
         self.prepare_legacy_cache(quiet=quiet)
         command = self.compose(profile, mode)
+        from llama_chat import ChatTools, requested_tools
+
+        os.environ["LLAMA_CHAT_REQUESTED_TOOLS"] = ",".join(sorted(requested_tools(env)))
         existing = self.inspect()
+        chat_tools = ChatTools(self).prepare(env, self.image_for(profile, mode))
+        if chat_tools:
+            os.environ["LLAMA_CHAT_ACTIVE_TOOLS"] = ",".join(chat_tools)
+            command.extend(("-f", "docker/docker-compose.chat.yml"))
         existing_state = (existing or {}).get("State") or {}
         own_port = int(self.container_port(existing)) if self.container_port(existing).isdigit() and existing_state.get("Running") else None
         published_ports = self.published_host_ports()
@@ -1459,6 +1466,12 @@ class Manager:
             self.say("Applying the saved llama.cpp network access setting.", "cyan")
             force = True
         runtime = self.container_env(container)
+        from llama_chat import requested_tools
+
+        desired_chat_tools = requested_tools(env)
+        if container and (desired_chat_tools != set(filter(None, runtime.get("LLAMA_CHAT_TOOLS", "").split(",")))
+                          or (desired_chat_tools and (restart or not state.get("Running")))):
+            force = True
         if container and (
             runtime.get("LLAMA_CTX", "8192") != env.get("LLAMA_CTX", "8192")
             or runtime.get("LLAMA_ARG_N_PARALLEL") != env.get("LLAMA_PARALLEL", "1")

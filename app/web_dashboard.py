@@ -34,6 +34,7 @@ from llama_manager import Manager, ROOT
 from download import is_hf_model
 import opencode_diagnostics
 import opencode_context
+from llama_chat import TOOLS as CHAT_TOOLS, local_binding, requested_tools
 
 
 PAGE = r'''<!doctype html>
@@ -51,6 +52,7 @@ PAGE = r'''<!doctype html>
   <a class="studio-identity" href="#overview" aria-label="Studio overview"><span class="brand-mark" aria-hidden="true">λ</span><span><strong>llama.cpp</strong><small>Local inference studio</small></span></a>
   <nav class="studio-nav" aria-label="Workspace">
     <a href="#overview" data-view="overview"><span aria-hidden="true">◫</span>Overview</a>
+    <a href="#llama-chat-panel" data-view="chat"><span aria-hidden="true">&rsaquo;</span>Llama Chat</a>
     <a href="#requirements-panel" data-view="setup"><span aria-hidden="true">◈</span>System setup</a>
     <a href="#model-panel" data-view="models"><span aria-hidden="true">▤</span>Models</a>
     <a href="#opencode-panel" data-view="opencode"><span aria-hidden="true">⌘</span>OpenCode</a>
@@ -63,7 +65,7 @@ PAGE = r'''<!doctype html>
 <main id="workspace-main" tabindex="-1">
 <section class="studio-hero page-target" id="overview" data-workspace="overview">
   <div class="hero-copy"><p class="eyebrow">On this machine</p><h2>Your inference workspace</h2><p id="overview-detail">Checking the service and installed models…</p>
-  <div class="actions"><button type="button" class="primary" id="overview-next" data-target="#requirements-panel">Review setup</button><a class="button hidden" id="overview-chat" target="_blank" rel="noopener">Open chat</a></div></div>
+  <div class="actions"><button type="button" class="primary" id="overview-next" data-target="#requirements-panel">Review setup</button><a class="button hidden" id="overview-chat" target="_blank" rel="noopener">Open Llama Chat <span aria-hidden="true">&nearr;</span></a><a href="#llama-chat-panel">Llama Chat setup</a></div></div>
   <a class="hero-readout" href="#context-window-panel">
     <span class="eyebrow">Service context</span><strong id="overview-context">—</strong>
     <span id="overview-context-note" class="small">Checking the active service</span>
@@ -72,6 +74,37 @@ PAGE = r'''<!doctype html>
 </section>
 <article class="card page-target" id="service-panel" data-workspace="overview"><div class="section-head"><div><h2>Service</h2></div><span id="service-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p id="service-context" class="muted small" hidden></p><p class="muted small" id="service-guidance">After Step 1, choose a model in Step 2. Download & start downloads the model and starts the server.</p><div class="actions"><button class="primary" data-action="start" disabled>Checking service status…</button><button data-action="stop" disabled>Stop service</button><button data-action="restart" disabled>Restart service</button></div><div class="links" id="service-links"></div></article>
 <section class="grid page-target status-grid" id="status" data-workspace="overview" aria-label="Setup status and navigation"></section>
+<section class="card page-target" id="llama-chat-panel" data-workspace="chat" aria-labelledby="llama-chat-heading">
+  <div class="section-head"><div><p class="eyebrow">Browser chat</p><h2 id="llama-chat-heading">Llama Chat</h2></div><span id="llama-chat-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
+  <p class="section-intro">Llama Chat is the chat app served by llama.cpp. Use it in your browser without setting up OpenCode.</p>
+  <ol class="chat-steps">
+    <li><a href="#backend-panel">Install the server image</a> and <a href="#model-panel">download a model</a>.</li>
+    <li><a href="#service-panel">Start llama.cpp</a>, then open Llama Chat.</li>
+    <li>Choose a model in the chat and send a message. After enabling a tool below, open a fresh chat and check its tools menu.</li>
+  </ol>
+  <div class="actions">
+    <a class="button primary hidden" id="llama-chat-open" target="_blank" rel="noopener">Open Llama Chat <span aria-hidden="true">&nearr;</span></a>
+    <a class="button" href="#service-panel">Service controls</a>
+  </div>
+</section>
+<section class="card page-target" id="llama-chat-tools" data-workspace="chat" aria-labelledby="llama-chat-tools-heading">
+  <div class="section-head"><h2 id="llama-chat-tools-heading">Tools in Llama Chat</h2></div>
+  <p class="muted small" id="llama-chat-tools-note">Save each tool you want, then restart llama.cpp to apply the changes. Tools need a recent server image and local access.</p>
+  <div class="grid two chat-tool-grid">
+    <article class="search-step">
+      <h3>Local RAG</h3><p class="small muted">Search the documents in your existing Local RAG index.</p>
+      <p class="small" id="chat-rag-state">Checking…</p>
+      <div class="actions"><button type="button" data-chat-tool="rag">Enable for Llama Chat</button><a class="button" href="#rag-panel">RAG setup</a></div>
+    </article>
+    <article class="search-step">
+      <h3>Web Search</h3><p class="small muted">Use the local SearXNG service to look up information on the web.</p>
+      <p class="small" id="chat-search-state">Checking…</p>
+      <div class="actions"><button type="button" data-chat-tool="search">Enable for Llama Chat</button><a class="button" href="#web-search-panel">Web Search setup</a></div>
+    </article>
+  </div>
+  <div class="actions chat-tool-actions"><button type="button" data-action="restart">Restart llama.cpp</button><button type="button" id="chat-verify" disabled>Check tools</button></div>
+  <p id="chat-verify-result" class="muted small" role="status"></p>
+</section>
 <section class="card page-target" id="requirements-panel" data-workspace="setup"><div class="section-head"><div><p class="eyebrow">System</p><h2>Docker and GPU readiness</h2></div><span id="system-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small">Docker Engine must be running Linux containers and Compose v2 must be available. Windows CUDA also requires the Windows WSL 2 feature/kernel and Docker Desktop Settings &gt; General &gt; Use WSL 2 based engine &gt; Apply &amp; restart. You do not need to install a separate Ubuntu/Kali WSL distribution to launch from Windows. The manager checks CUDA access with a test container; CPU mode works without a GPU.</p><div class="grid two"><div class="card"><h3>DOCKER</h3><div id="docker-readiness" class="value">Checking...</div><div class="muted small">Docker status is rechecked before an image build and service action.</div></div><div class="card"><h3>GPU</h3><div id="gpu-readiness" class="value">Checking...</div><div class="muted small">Use the Windows NVIDIA driver. Do not install a Linux NVIDIA driver or CUDA Toolkit in Kali/OpenCode.</div><div class="actions" style="margin-top:10px"><button type="button" id="recheck-cuda">Recheck CUDA</button><button type="button" id="copy-cuda-test">Copy GPU test command</button></div></div></div><details id="cuda-diagnostics-panel" style="margin-top:12px"><summary>GPU diagnostic details and next steps</summary><p id="cuda-diagnostic-summary" class="muted small"></p><div class="muted small">Checks</div><pre id="cuda-diagnostic-facts" class="small" style="white-space:pre-wrap"></pre><div class="muted small">Recommended steps</div><ul id="cuda-next-steps" class="small"></ul><div class="muted small">Exact Docker test</div><pre id="cuda-test-command" class="small" style="white-space:pre-wrap"></pre><div class="muted small">Docker error output</div><pre id="cuda-docker-output" class="small" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details><p id="requirements-guidance" class="muted small" role="status">Checking system readiness...</p></section>
 <section class="card page-target" id="backend-panel" data-workspace="setup"><div class="section-head"><div><p class="eyebrow">Step 1</p><h2>Server image</h2></div><span id="backend-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small" id="image-guidance">The server image is required before a model can be downloaded and started.</p><form id="image-form"><div class="row"><div><label for="profile">Backend</label><select id="profile"><option value="cpu">CPU</option><option value="cuda">CUDA GPU</option></select></div><div><label for="mode">Image</label><select id="mode"><option value="prebuilt">Official prebuilt</option><option value="source">Build from source</option></select></div></div><label class="small"><input id="install-allow-unverified" type="checkbox" style="width:auto;margin-right:8px">Try the install anyway if an image registry or GitHub source cannot be verified</label><div class="muted small">This override only applies to external-source checks. Docker, Compose, Linux containers, and CUDA GPU access remain required for the selected setup.</div><div class="actions" style="margin-top:12px"><button class="primary" type="submit">Install server image</button></div></form><p class="muted small">CUDA is checked before the dashboard opens and checked again before installation.</p></section>
 <article class="card page-target" id="model-panel" data-workspace="models"><div class="section-head"><div><p class="eyebrow">Step 2</p><h2>Model</h2></div><span id="model-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small">Install Step 1 first. Choosing an example only fills the field; Download & start runs after the server image is installed.</p><form id="model-form"><label for="model">Model repository</label><div class="row"><input id="model" placeholder="owner/repository:quantization"><button class="primary" type="submit">Download &amp; start</button></div></form><div class="muted small" style="margin-top:12px">QUICK SELECT - USE AN EXAMPLE TO FILL THE FIELD</div><div id="model-feedback" class="muted small" role="status">Install the server image in Step 1 first. Examples only fill the model field; Download &amp; start downloads and starts.</div><div id="model-examples" class="examples">Loading examples…</div>
@@ -90,7 +123,7 @@ PAGE = r'''<!doctype html>
 </section>
 <section class="card page-target" id="web-search-panel" data-workspace="search">
 <div class="section-head"><div><p class="eyebrow">Optional integration</p><h2>Web search</h2></div><span id="web-search-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
-<p class="muted small">Web search is independent of llama.cpp. Start SearXNG, then install its MCP connection in the OpenCode profile you want. Installing the connection makes the search tools available in <code>/mcps</code> and adds <code>/llama-search</code>; it does not change which tool OpenCode prefers by default. You can set that preference separately below. Windows and WSL profiles share the Windows Docker Desktop service.</p>
+<p class="muted small">Start SearXNG once, then choose where to use Web Search. <a href="#llama-chat-tools">Enable it in Llama Chat</a> for browser chat, or use the OpenCode connection below to add it to <code>/mcps</code>. Both use the same local search service.</p>
 <div class="search-steps">
 <article class="search-step" aria-labelledby="search-service-title">
 <div class="search-step-head"><span class="step-number">1</span><h3 id="search-service-title">Install and start SearXNG</h3></div>
@@ -118,6 +151,7 @@ PAGE = r'''<!doctype html>
 <section class="card page-target" id="rag-panel" data-workspace="rag">
 <div class="section-head"><div><p class="eyebrow">Local knowledge</p><h2>RAG documents and search</h2></div><span id="rag-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
 <p class="muted small">Install the RAG runtime in Docker, choose one or more folders, build the local index, then connect it to OpenCode. Folder contents are mounted read-only and are not uploaded.</p>
+<p class="muted small">After building the index, <a href="#llama-chat-tools">enable Local RAG in Llama Chat</a> or connect an OpenCode profile below. Both use the same index.</p>
 <div class="search-steps rag-steps">
 <article class="search-step">
 <div class="search-step-head"><span class="step-number">1</span><h3>Install RAG in Docker</h3></div>
@@ -536,6 +570,27 @@ class Dashboard:
             "details": details or "The running model's context could not be read from llama.cpp.",
         }
 
+    def llama_chat_tools_report(self) -> dict[str, Any]:
+        container = self.manager.inspect()
+        port = self.manager.container_port(container)
+        if not (container or {}).get("State", {}).get("Running") or not str(port).isdigit():
+            return {"error": "Start llama.cpp before checking its Llama Chat tools."}
+        try:
+            data = opencode_diagnostics.get_json(f"http://127.0.0.1:{port}/tools")
+            rows = data.get("tools") if isinstance(data, dict) else data
+            if not isinstance(rows, list):
+                raise ValueError("Unexpected llama.cpp tool registry.")
+            registered = {row.get("mcp_server") for row in rows if isinstance(row, dict) and row.get("type") == "mcp"}
+        except (OSError, ValueError):
+            return {"error": "Could not read the Llama Chat tool registry. Check the activity log and the installed server image."}
+        available = []
+        for tool, name in (("rag", "localrag"), ("search", "websearch")):
+            if name in registered:
+                state = self.manager.docker("inspect", "--format", "{{.State.Running}}", f"llama-cpp-chat-{tool}", timeout=5)
+                if state.returncode == 0 and state.stdout.strip() == "true":
+                    available.append(tool)
+        return {"registered": available}
+
     def update_context_profile(self, profile: dict[str, Any], tokens: int) -> None:
         from rag import RagManager
 
@@ -645,6 +700,12 @@ class Dashboard:
             "compose_issue": self.manager.startup_compose_issue,
             "integrations": dict(self.integration_state),
             "searxng": self.websearch_status(),
+            "chat_tools": {
+                "saved": sorted(requested_tools(env)),
+                "attempted": list(filter(None, self.manager.container_env(container).get("LLAMA_CHAT_REQUESTED_TOOLS", "").split(","))),
+                "loaded": list(filter(None, self.manager.container_env(container).get("LLAMA_CHAT_TOOLS", "").split(","))),
+                "local_only": local_binding(env),
+            },
         }
 
     def download_checkpoints(self) -> list[str]:
@@ -1018,6 +1079,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"profiles": reports, "warning": warning})
             return
         if path == "/api/status": self.send_json(self.dashboard.snapshot()); return
+        if path == "/api/llama-chat/tools": self.send_json(self.dashboard.llama_chat_tools_report()); return
         if path == "/api/context-window": self.send_json(self.dashboard.context_report()); return
         if path == "/api/rag/state": self.send_json(self.dashboard.rag_state()); return
         if path == "/api/web-search/profiles":
@@ -1189,6 +1251,20 @@ class Handler(BaseHTTPRequestHandler):
             allow_unverified = bool(data.get("allow_unverified"))
             start("Installing server image", lambda: manager.install(profile, mode, allow_unverified=allow_unverified)); return
         if action == "uninstall": start("Removing server image", lambda: manager.uninstall(confirmed=True)); return
+        if action == "chat-tool":
+            tool, enabled = data.get("tool"), data.get("enabled")
+            if not isinstance(tool, str) or tool not in CHAT_TOOLS or not isinstance(enabled, bool):
+                self.send_json({"error": "Choose Local RAG or Web Search for Llama Chat."}, 400)
+                return
+            if enabled and not local_binding(manager.env()):
+                self.send_json({"error": "Switch to local-only access before enabling Llama Chat tools."}, 409)
+                return
+            def save_chat_tool() -> bool:
+                manager.set_env({f"LLAMA_CHAT_{tool.upper()}": str(enabled).lower()})
+                self.dashboard.log(f"{CHAT_TOOLS[tool]} {'enabled' if enabled else 'disabled'} for the next llama.cpp start. OpenCode profiles were not changed.")
+                return True
+            start(f"Saving {CHAT_TOOLS[tool]} for Llama Chat", save_chat_tool)
+            return
         if action == "model":
             model = str(data.get("model", "")).strip()
             if not re.fullmatch(r"[^/\s]+/[^/\s]+(?::[^/\s]+)?", model): self.send_json({"error": "Use owner/repository or owner/repository:quantization."}, 400); return
@@ -1267,6 +1343,9 @@ class Handler(BaseHTTPRequestHandler):
                 from delete_all import Cleanup
 
                 result = Cleanup(output=manager.say).run_component(scope)
+                if result == 0 and scope in requested_tools(manager.env()):
+                    manager.set_env({f"LLAMA_CHAT_{scope.upper()}": "false"})
+                    manager.say("Restart llama.cpp to remove this tool from Llama Chat.", "cyan")
                 with self.dashboard.websearch_lock:
                     self.dashboard._websearch_checked_at = 0.0
                 with self.dashboard.websearch_profiles_lock:
