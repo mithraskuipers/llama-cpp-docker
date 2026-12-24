@@ -76,7 +76,7 @@ class RagManager:
 
     # ---- paths / config ----------------------------------------------------
     def load_config(self) -> dict[str, Any]:
-        config = {"source_dir": "", "source_dirs": [], "workspace_root": str(WORKSPACE_ROOT_DEFAULT), "compute_mode": "cpu"}
+        config = {"source_dir": "", "source_dirs": [], "workspace_root": str(WORKSPACE_ROOT_DEFAULT), "compute_mode": "cpu", "include_subdirs": True}
         if CONFIG_FILE.exists():
             try:
                 loaded = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
@@ -91,7 +91,15 @@ class RagManager:
         previous_sources = self.source_signature(self.configured_sources(prior))
         current_sources = self.source_signature(self.configured_sources(config))
         prior_index = self.refresh_paths(prior)["index"] / "manifest.json"
-        if previous_sources != current_sources and (prior.get("indexed_sources") or prior_index.is_file()):
+        has_index = bool(prior.get("indexed_sources") or prior_index.is_file())
+        previous_recursive = bool(prior.get("indexed_include_subdirs", prior.get("include_subdirs", True)))
+        current_recursive = bool(config.get("include_subdirs", True))
+        indexed_sources = config.get("indexed_sources", prior.get("indexed_sources"))
+        indexed_recursive = bool(config.get("indexed_include_subdirs", prior.get("indexed_include_subdirs", True)))
+        matches_index = bool(indexed_sources) and current_sources == indexed_sources and current_recursive == indexed_recursive
+        if matches_index:
+            config.pop("rebuild_required", None)
+        elif has_index and (previous_sources != current_sources or previous_recursive != current_recursive):
             config["rebuild_required"] = True
         if not config.get("project_name"):
             anchor = (self.configured_sources(prior) or self.configured_sources(config) or [""])[0]
@@ -212,6 +220,8 @@ class RagManager:
         if config.get("compute_mode") == "cuda":
             cmd.extend(["--gpus", "all"])
         cmd.extend([self.image_for_mode(str(config.get("compute_mode", "cpu"))), "python", "/opt/rag/rag_pipeline.py", command])
+        if not config.get("include_subdirs", True):
+            cmd.append("--no-recursive")
         for i, folder in enumerate(sources):
             cmd.extend(["--source", f"/sources/{i}", "--source-name", f"{i + 1:02d}-{Path(folder).name or 'source'}"])
         cmd.extend(["--index", "/rag-data/index", "--reports", "/rag-data/reports",
@@ -221,6 +231,7 @@ class RagManager:
             if "--rebuild" in args:
                 config["rebuild_required"] = False
             config["indexed_sources"] = self.source_signature(sources)
+            config["indexed_include_subdirs"] = bool(config.get("include_subdirs", True))
             self.save_config(config)
         return result.returncode
 
@@ -270,6 +281,8 @@ class RagManager:
         command.extend([self.image_for_mode(str(config.get("compute_mode", "cpu"))), "python", "/opt/rag/rag_pipeline.py", "mcp"])
         for i, source in enumerate(source_paths):
             command.extend(["--source", f"/sources/{i}", "--source-name", f"{i + 1:02d}-{Path(sources[i]).name or 'source'}"])
+        if not config.get("include_subdirs", True):
+            command.append("--no-recursive")
         command.extend(["--index", "/rag-data/index", "--reports", "/rag-data/reports",
                         "--settings", "/rag-data/config/ingestion.json"])
         return command

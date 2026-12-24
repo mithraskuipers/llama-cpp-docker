@@ -121,9 +121,11 @@ PAGE = r'''<!doctype html>
 </article>
 <article class="search-step">
 <div class="search-step-head"><span class="step-number">2</span><h3>Choose source folders</h3></div>
-<label for="rag-sources">Folder paths on this computer</label><input id="rag-sources" placeholder="C:\\Users\\you\\Documents; C:\\Users\\you\\Notes">
-<p class="muted small">Separate paths with semicolons. Use absolute paths. On Linux or WSL, enter paths as seen by the Docker host. Saving a changed list requires a full index rebuild; the current index stays in place until you rebuild.</p>
-<div class="actions"><button type="button" class="primary" data-rag-action="save-sources">Save folder list</button></div><p id="rag-source-feedback" class="muted small" role="status"></p>
+<label for="rag-sources">Source folders</label><div class="row rag-folder-picker"><input id="rag-sources" placeholder="Choose a folder or paste its absolute path"><button id="rag-browse-folder" type="button">Browse folders…</button></div>
+<p class="muted small">Browse opens this computer’s native folder picker and adds one folder at a time; repeat to include more. You can also paste absolute folder paths separated by semicolons. On Linux or WSL, use paths visible to the Docker host.</p>
+<label class="rag-recursive-option"><input id="rag-include-subdirs" type="checkbox" checked> Include files in subfolders</label>
+<p class="muted small">Saving a changed folder list or subfolder option requires a full index rebuild. The current index stays available until you rebuild.</p>
+<div class="actions"><button type="button" class="primary" data-rag-action="save-sources">Save folders and options</button></div><p id="rag-source-feedback" class="muted small" role="status"></p>
 </article>
 <article class="search-step">
 <div class="search-step-head"><span class="step-number">3</span><h3>Build and search the index</h3></div>
@@ -313,6 +315,7 @@ class Dashboard:
             "workspace": str(paths["workspace"]),
             "project": str(paths["project"]),
             "compute_mode": str(config.get("compute_mode", "cpu")),
+            "include_subdirs": bool(config.get("include_subdirs", True)),
             "image_ready": image,
             "manifest_exists": manifest_path.is_file(),
             "index_ready": bool(manifest.get("chunks")),
@@ -823,6 +826,39 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError) as exc:
                 self.send_json({"error": str(exc)}, 400)
             return
+        if path == "/api/rag/browse":
+            if not self._diagnostics_local():
+                self.send_json({"error": "Open the manager in a browser on the local computer to browse folders."}, 403)
+                return
+            data = self.body()
+            initial = str(data.get("initial", "")).strip()
+            root = None
+            selected = ""
+            picker_error = ""
+            try:
+                import tkinter as tk
+                from tkinter import filedialog
+                root = tk.Tk()
+                root.withdraw()
+                root.attributes("-topmost", True)
+                root.update_idletasks()
+                options = {"parent": root, "title": "Choose a Local RAG source folder", "mustexist": True}
+                if initial and Path(initial).expanduser().is_dir():
+                    options["initialdir"] = str(Path(initial).expanduser())
+                selected = filedialog.askdirectory(**options)
+            except Exception as exc:
+                picker_error = f"Could not open the native folder picker: {exc}"
+            finally:
+                if root is not None:
+                    try:
+                        root.destroy()
+                    except Exception:
+                        pass
+            if picker_error:
+                self.send_json({"error": picker_error}, 500)
+            else:
+                self.send_json({"path": str(Path(selected).resolve()) if selected else ""})
+            return
         if path == "/api/rag/sources":
             from rag import RagManager
             if self.dashboard.operation_snapshot().get("running"):
@@ -841,14 +877,27 @@ class Handler(BaseHTTPRequestHandler):
             rag = RagManager(self.dashboard.manager)
             config = rag.load_config()
             prior_sources = rag.configured_sources(config)
+            include_subdirs = data.get("include_subdirs", config.get("include_subdirs", True))
+            if not isinstance(include_subdirs, bool):
+                self.send_json({"error": "Choose whether subfolders should be included."}, 400)
+                return
             paths = rag.refresh_paths(config)
             changing = rag.source_signature(prior_sources) != rag.source_signature(sources)
+            recursive_changed = bool(config.get("include_subdirs", True)) != include_subdirs
             has_index = (paths["index"] / "manifest.json").is_file() or bool(config.get("indexed_sources"))
-            if changing and has_index and data.get("confirmed") is not True:
-                self.send_json({"error": "Changing folders requires a full index rebuild. The current index will stay available until rebuilt.", "confirmation_required": True}, 409)
+            indexed_sources = config.get("indexed_sources")
+            if indexed_sources:
+                settings_match_index = (rag.source_signature(sources) == indexed_sources and
+                                        include_subdirs == bool(config.get("indexed_include_subdirs", True)))
+                needs_rebuild = not settings_match_index
+            else:
+                needs_rebuild = changing or recursive_changed
+            if needs_rebuild and has_index and data.get("confirmed") is not True:
+                self.send_json({"error": "Changing folders or subfolder inclusion requires a full index rebuild. The current index will stay available until rebuilt.", "confirmation_required": True}, 409)
                 return
             config["source_dirs"] = sources
             config["source_dir"] = sources[0] if sources else ""
+            config["include_subdirs"] = include_subdirs
             rag.save_config(config)
             self.send_json({"ok": True, "state": self.dashboard.rag_state()})
             return

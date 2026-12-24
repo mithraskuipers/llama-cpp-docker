@@ -1,4 +1,4 @@
-const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)]; let busy=false, actionPending=false, refreshing=false, imageChoiceInitialized=false, contextChoiceInitialized=false, backendChoicePending=false, modelChoicePending=false, lastModelRefresh=0, lastRagRefresh=0, ragState=null, suggestionsLoaded=false, actionNotice='', actionNoticeUntil=0, lastCudaCategory=null, searchProfiles=[], searchProfilesError='', openCodeProfiles=[], openCodeProfilesError='';
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)]; let busy=false, actionPending=false, refreshing=false, ragSettingsSaving=false, imageChoiceInitialized=false, contextChoiceInitialized=false, backendChoicePending=false, modelChoicePending=false, lastModelRefresh=0, lastRagRefresh=0, ragState=null, suggestionsLoaded=false, actionNotice='', actionNoticeUntil=0, lastCudaCategory=null, searchProfiles=[], searchProfilesError='', openCodeProfiles=[], openCodeProfilesError='';
 let searchProfilesRequest = 0, searchProfilesLoading = false;
 let contextSave = null, savedContextThisSession = null, expectedOperation = null;
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -64,6 +64,7 @@ function renderRagState(state){
   ragState=state||{};
   if(document.activeElement!==$('#rag-sources'))$('#rag-sources').value=(ragState.sources||[]).join('; ');
   if(document.activeElement!==$('#rag-compute'))$('#rag-compute').value=ragState.compute_mode||'cpu';
+  if(document.activeElement!==$('#rag-include-subdirs'))$('#rag-include-subdirs').checked=ragState.include_subdirs!==false;
   const missing=ragState.missing_sources||[], mode=(ragState.compute_mode||'cpu').toUpperCase();
   const rebuild=Boolean(ragState.rebuild_required);
   const label=missing.length?'Folder unavailable':rebuild?'Rebuild required':ragState.index_ready?'Index ready':ragState.image_ready?'Choose folders':'Needs setup';
@@ -71,7 +72,7 @@ function renderRagState(state){
   $('#rag-image-status').textContent=ragState.image_ready?`${mode} RAG image is installed. Embedding and retrieval run in the container.`:`${mode} RAG image is not installed yet. Build it here before scanning or indexing.`;
   const folderLine=(ragState.sources||[]).length?`Sources: ${(ragState.sources||[]).join('; ')}`:'No source folders selected.';
   const countLine=ragState.manifest_exists?`Index: ${ragState.files||0} files · ${ragState.chunks||0} chunks.`:'No index has been built.';
-  $('#rag-index-status').textContent=[folderLine,countLine,missing.length?`Unavailable: ${missing.join('; ')}`:'',rebuild?'The folder list changed. Rebuild before searching or connecting OpenCode.':''].filter(Boolean).join(' ');
+  $('#rag-index-status').textContent=[folderLine,ragState.include_subdirs===false?'Subfolders excluded.':'Subfolders included.',countLine,missing.length?`Unavailable: ${missing.join('; ')}`:'',rebuild?'Folder settings changed. Rebuild before searching or connecting OpenCode.':''].filter(Boolean).join(' ');
   updateRagIntegrationButtons();
 }
 async function loadRagState(force=false){
@@ -375,7 +376,7 @@ function updatePrimaryStep() {
 function syncActionButtons() {
   const running = Boolean(window.currentStatus?.service_running);
   const search = window.currentStatus?.searxng || {};
-  const locked = busy || actionPending;
+  const locked = busy || actionPending || ragSettingsSaving;
   for (const button of $$('button')) {
     if (['copy-log', 'clear-log'].includes(button.id)) continue;
     if (button.dataset.integration) {
@@ -407,6 +408,8 @@ function syncActionButtons() {
   }
   $('#rag-compute').disabled=locked;
   $('#rag-sources').disabled=locked;
+  $('#rag-include-subdirs').disabled=locked;
+  $('#rag-browse-folder').disabled=locked;
 }
 function updateSearchProfileReadiness() {
   const select = $('#search-target');
@@ -651,19 +654,23 @@ $('#clear-cache').onclick=()=>{if(confirm('Remove downloaded model files? Manual
 $('#copy-log').onclick=async()=>{let text=$('#log').textContent||'';try{await navigator.clipboard.writeText(text);alert('The complete activity log was copied.')}catch(e){let area=document.createElement('textarea');area.value=text;document.body.appendChild(area);area.select();document.execCommand('copy');area.remove();alert('The complete activity log was copied.')}};
 $$('[data-integration]').forEach(b=>b.onclick=()=>action(b.dataset.integration,{target:b.dataset.integration.startsWith('web-search-')?$('#search-target').value.trim():$('#target').value.trim()}));
 async function saveRagSources(){
+  if(ragSettingsSaving)return;
+  ragSettingsSaving=true;syncActionButtons();
   const sources=[...new Set($('#rag-sources').value.split(';').map(value=>value.trim().replace(/^"|"$/g,'')).filter(Boolean))];
   const feedback=$('#rag-source-feedback');feedback.textContent='Saving folder list...';
   try{
-    let result=await post('/api/rag/sources',{sources});
+    const include_subdirs=$('#rag-include-subdirs').checked;
+    let result=await post('/api/rag/sources',{sources,include_subdirs});
     if(result.confirmation_required){
-      const approved=confirm('Changing the RAG folders requires a full index rebuild. The current index will remain until you rebuild it. Save these folders?');
-      if(!approved){feedback.textContent='Folder list unchanged.';return}
-      result=await post('/api/rag/sources',{sources,confirmed:true});
+      const approved=confirm('Changing folders or subfolder inclusion requires a full index rebuild. The current index will remain available until you rebuild it. Save these settings?');
+      if(!approved){feedback.textContent='Settings were not saved.';return}
+      result=await post('/api/rag/sources',{sources,include_subdirs,confirmed:true});
     }
     if(result.error){feedback.textContent=result.error;return}
     feedback.textContent='Folder list saved. '+(result.state?.rebuild_required?'Rebuild the index before searching or connecting OpenCode.':'');
     renderRagState(result.state);lastRagRefresh=Date.now();
   }catch(error){feedback.textContent='Could not save the folder list. Check the paths and try again.'}
+  finally{ragSettingsSaving=false;syncActionButtons()}
 }
 $$('[data-rag-action]').forEach(button=>button.onclick=()=>{
   const op=button.dataset.ragAction;
@@ -683,6 +690,22 @@ $$('[data-rag-action]').forEach(button=>button.onclick=()=>{
   action('rag-'+op);
 });
 $$('[data-rag-refresh]').forEach(button=>button.onclick=()=>loadRagState(true));
+$('#rag-browse-folder').onclick=async()=>{
+  if(busy||actionPending||ragSettingsSaving)return;
+  ragSettingsSaving=true;syncActionButtons();
+  const initial=$('#rag-sources').value.split(';').map(value=>value.trim()).filter(Boolean).at(-1)||'';
+  $('#rag-source-feedback').textContent='Opening the system folder picker...';
+  try{
+    const result=await post('/api/rag/browse',{initial});
+    if(result.error){$('#rag-source-feedback').textContent=result.error;return}
+    if(!result.path){$('#rag-source-feedback').textContent='Folder selection cancelled.';return}
+    const sources=$('#rag-sources').value.split(';').map(value=>value.trim()).filter(Boolean);
+    if(!sources.some(source=>source.toLowerCase()===result.path.toLowerCase()))sources.push(result.path);
+    $('#rag-sources').value=sources.join('; ');
+    $('#rag-source-feedback').textContent='Folder added. Choose more folders or save the list.';
+  }catch(error){$('#rag-source-feedback').textContent='Could not open the system folder picker. You can enter an absolute path instead.'}
+  finally{ragSettingsSaving=false;syncActionButtons()}
+};
 $('#search-target').onchange=()=>{updateSearchProfileReadiness();if(window.currentStatus)status(window.currentStatus)};$('#refresh-search-profiles').onclick=()=>loadSearchProfiles(true);$('#target').onchange=updateOpenCodeProfileReadiness;$('#refresh-opencode-profiles').onclick=()=>loadOpenCodeProfiles(true);
 function renderDiagnosticReport(container, report) {
   container.innerHTML = '';

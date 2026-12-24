@@ -112,11 +112,12 @@ def excluded(path: Path, root: Path, settings: dict[str, Any]) -> bool:
     return False
 
 
-def discover(root: Path, settings: dict[str, Any]) -> list[Path]:
+def discover(root: Path, settings: dict[str, Any], recursive: bool = True) -> list[Path]:
     allowed = {str(x).lower() if str(x).startswith(".") else "." + str(x).lower()
                for x in settings["extensions"]}
     files: list[Path] = []
-    for path in root.rglob("*"):
+    candidates = root.rglob("*") if recursive else root.iterdir()
+    for path in candidates:
         try:
             if not path.is_file() or excluded(path, root, settings):
                 continue
@@ -401,7 +402,7 @@ def source_roots(args: argparse.Namespace) -> list[tuple[str, Path]]:
 
 
 def discover_sources(args: argparse.Namespace, settings: dict[str, Any]) -> list[tuple[str, Path, list[Path]]]:
-    return [(name, root, discover(root, settings)) for name, root in source_roots(args)]
+    return [(name, root, discover(root, settings, recursive=not args.no_recursive)) for name, root in source_roots(args)]
 
 
 def do_scan(args: argparse.Namespace) -> None:
@@ -696,6 +697,7 @@ def main() -> None:
     parser.add_argument("command", choices=["scan", "preview", "ingest", "search", "stats", "mcp"])
     parser.add_argument("--source", action="append", required=True)
     parser.add_argument("--source-name", action="append", default=[])
+    parser.add_argument("--no-recursive", action="store_true", help="Only include files directly inside each source folder")
     parser.add_argument("--index", required=True)
     parser.add_argument("--reports", required=True)
     parser.add_argument("--settings", required=True)
