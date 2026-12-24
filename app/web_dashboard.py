@@ -14,6 +14,7 @@ import json
 import base64
 import secrets
 import re
+import shlex
 import socket
 import shutil
 import subprocess
@@ -23,6 +24,7 @@ import time
 import tempfile
 import webbrowser
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
@@ -31,6 +33,7 @@ from urllib.parse import parse_qs, urlparse
 from llama_manager import Manager, ROOT
 from download import is_hf_model
 import opencode_diagnostics
+import opencode_context
 
 
 PAGE = r'''<!doctype html>
@@ -162,13 +165,19 @@ PAGE = r'''<!doctype html>
         <option value="65536">65,536 tokens</option><option value="custom">Custom value</option>
       </select>
       <input id="context" class="hidden" type="number" min="512" max="1048576" step="1" disabled aria-label="Custom context size in tokens" placeholder="512–1,048,576">
-      <button type="submit" class="primary" id="context-save">Save context</button>
     </div>
+    <div class="context-profile-choice">
+      <label for="context-profile">Also update an OpenCode profile</label>
+      <select id="context-profile" aria-describedby="context-profile-note"><option value="">llama.cpp only</option></select>
+      <p class="muted small" id="context-profile-note">Checking OpenCode profiles. You can save the llama.cpp setting now.</p>
+      <a href="#opencode-panel">Manage OpenCode connections</a>
+    </div>
+    <div class="actions context-save-actions"><button type="submit" class="primary" id="context-save">Save context</button></div>
   </form>
   <p id="context-next-step" class="muted small" role="status"></p>
   <div class="actions"><button id="context-go-to-service" type="button" class="hidden">Go to next step</button><button type="button" id="context-check">Check live model context</button></div>
   <p id="context-check-result" class="muted small" role="status"></p>
-  <p class="muted small">Saving updates the managed Windows OpenCode profile. If llama.cpp is running, applying a changed context restarts it and interrupts active requests. Each chat uses the live limit of its loaded model.</p>
+  <p class="muted small">If llama.cpp is running, applying a changed context restarts it and interrupts active requests. Each chat uses the live limit of its loaded model.</p>
 </section>
 <section class="card page-target maintenance-card" id="uninstall-panel" data-workspace="settings" aria-labelledby="cleanup-heading">
   <div class="section-head"><div><h2 id="cleanup-heading">Cleanup</h2><p class="muted small">Choose what to remove. Deletions require confirmation.</p></div></div>
@@ -240,6 +249,11 @@ MODEL_FOLDERS = {
     "Legacy cache": ROOT / "cache",
 }
 MODEL_REPOSITORY_FOLDER = re.compile(r"(?:llama\.cpp|huggingface/hub)/models--[A-Za-z0-9._-]+--[A-Za-z0-9._-]+")
+
+
+@dataclass(frozen=True)
+class OperationWarning:
+    message: str
 
 
 
@@ -522,6 +536,38 @@ class Dashboard:
             "details": details or "The running model's context could not be read from llama.cpp.",
         }
 
+    def update_context_profile(self, profile: dict[str, Any], tokens: int) -> None:
+        from rag import RagManager
+
+        if not profile.get("Configured"):
+            raise ValueError("Connect its model library under OpenCode before updating this profile.")
+        env = self.manager.env()
+        parallel = int(env.get("LLAMA_PARALLEL", "1"))
+        port = int(self.manager.container_port(self.manager.inspect()) or env.get("LLAMA_PORT") or "8080")
+        context = max(512, tokens // max(1, parallel))
+        router = self.manager.router_enabled(env)
+        config = str(profile.get("ConfigRoot") or "")
+        plugin = (ROOT / "docker/opencode-plugin/index.ts").read_bytes()
+        distro, user = profile.get("Distro"), profile.get("User")
+        if distro:
+            if not user:
+                raise ValueError("Refresh profiles and select the WSL user to update.")
+            helper = Path(opencode_context.__file__).read_bytes()
+            payload = base64.b64encode(plugin).decode("ascii")
+            source = base64.b64encode(helper).decode("ascii")
+            args = shlex.join([config, str(context), str(port), str(router).lower()])
+            script = (
+                "set -eu\n"
+                "command -v python3 >/dev/null || { echo 'Python 3 is required in the selected WSL profile.' >&2; exit 1; }\n"
+                f'printf %s {payload} | python3 -c "$(printf %s {source} | base64 -d)" {args}\n'
+            )
+            result = RagManager(self.manager)._run_wsl(script, str(distro), str(user))
+            if result.returncode:
+                output = (result.stdout + "\n" + result.stderr).replace("\x00", "").strip()
+                raise ValueError(output or "Could not update the selected WSL profile.")
+        else:
+            opencode_context.update_profile(Path(config), context, port, router, plugin)
+
     def snapshot(self) -> dict[str, Any]:
         container = self.manager.inspect()
         state = (container or {}).get("State", {})
@@ -781,9 +827,13 @@ class Dashboard:
         def worker() -> None:
             self.log(f"--- {name} ---")
             blocked_reason = ""
+            warning = ""
             try:
                 result = fn()
-                if isinstance(result, bool):
+                if isinstance(result, OperationWarning):
+                    success = True
+                    warning = result.message
+                elif isinstance(result, bool):
                     success = result
                 elif isinstance(result, int):
                     success = result == 0
@@ -793,19 +843,21 @@ class Dashboard:
                     blocked_reason = self.manager.last_install_blocked_reason
                 if blocked_reason:
                     self.log(f"{name}: not started. {blocked_reason}", update_operation=False)
+                elif warning:
+                    self.log(f"{name}: {warning}", update_operation=False)
                 else:
                     self.log(f"{name}: {'completed successfully' if success else 'failed'}", update_operation=False)
             except Exception as exc:  # Keep the web server alive and show the actual error.
                 success = False
                 self.log(f"{name}: {type(exc).__name__}: {exc}")
             with self.operation_lock:
-                status = "blocked" if blocked_reason else "completed" if success else "failed"
+                status = "blocked" if blocked_reason else "warning" if warning else "completed" if success else "failed"
                 self.operation = {
                     "running": False,
                     "name": name,
                     "status": status,
                     "success": None if blocked_reason else success,
-                    "latest": blocked_reason or self.operation.get("latest", ""),
+                    "latest": blocked_reason or warning or self.operation.get("latest", ""),
                     "started": started,
                     "finished": time.monotonic(),
                 }
@@ -1151,27 +1203,46 @@ class Handler(BaseHTTPRequestHandler):
         if action in ("context", "context-apply"):
             value = str(data.get("context", ""))
             if not re.fullmatch(r"[0-9]{3,7}", value) or not 512 <= int(value) <= 1048576: self.send_json({"error": "Context must be between 512 and 1,048,576."}, 400); return
-            def save_context() -> bool:
-                manager.set_env({"LLAMA_CTX": str(int(value))})
+            selected = str(data.get("context_profile") or "")
+            profile = None
+            if selected:
+                profiles = self.dashboard.opencode_profiles()["profiles"]
+                profile = next((profile for profile in profiles if profile.get("Id") == selected), None)
+                if profile is None:
+                    self.send_json({"error": "That OpenCode profile is unavailable. Refresh profiles or choose llama.cpp only."}, 404)
+                    return
+
+            def save_context() -> bool | OperationWarning:
+                tokens = int(value)
+                manager.set_env({"LLAMA_CTX": str(tokens)})
+                saved = f"Saved {tokens:,} tokens for llama.cpp."
+                self.dashboard.log(saved)
                 container = manager.inspect()
                 running = bool(((container or {}).get("State") or {}).get("Running"))
+                warnings = []
                 if action == "context-apply" and running:
                     needs_restart = manager.container_env(container).get("LLAMA_CTX") != str(int(value))
-                    ready = True
-                    if needs_restart:
-                        self.dashboard.log(f"Saved {int(value):,} tokens. Restarting llama.cpp to apply the new context.")
-                        ready = manager.start_service(restart=True, force=True, sync_opencode=False)
-                    synced = manager.sync_windows_opencode_context(require_profile=True)
-                    if not ready:
-                        return False
-                    report = self.dashboard.context_report()
-                    if report["running"] != str(int(value)):
-                        self.dashboard.log("The new setting was saved, but the running container did not report it. Check the service settings and retry.")
-                        return False
-                    self.dashboard.log(report["details"])
-                    return synced
-                self.dashboard.log(f"Saved {int(value):,} tokens. llama.cpp will use the setting on its next start.")
-                return manager.sync_windows_opencode_context(require_profile=True)
+                    if needs_restart and not manager.start_service(restart=True, force=True):
+                        warnings.append("llama.cpp could not restart. See the activity log.")
+                    else:
+                        report = self.dashboard.context_report()
+                        if report["running"] != str(tokens):
+                            warnings.append("The running llama.cpp container did not pick up the new context.")
+                        self.dashboard.log(report["details"])
+                else:
+                    self.dashboard.log("llama.cpp will use the saved setting on its next start.")
+                if profile:
+                    label = profile.get("Label") or selected
+                    try:
+                        self.dashboard.update_context_profile(profile, tokens)
+                        self.dashboard.log(f"Updated OpenCode model discovery for {label}.")
+                    except (OSError, ValueError) as exc:
+                        self.dashboard.log(f"Could not update {label}: {exc}")
+                        warnings.append(f"Could not update {label}. See the activity log.")
+                else:
+                    self.dashboard.log("OpenCode profile settings were left as they were.")
+                return OperationWarning(" ".join([saved, *warnings])) if warnings else True
+
             start("Applying context window" if action == "context-apply" else "Saving context window", save_context)
             return
         if action == "clear-cache":

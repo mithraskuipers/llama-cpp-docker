@@ -1,10 +1,9 @@
 param(
     [switch]$UndoAll,
     [switch]$ListTargetsJson,
-    [ValidateSet('configure','undo','reset-profile','sync-context')][string]$Action,
+    [ValidateSet('configure','undo','reset-profile')][string]$Action,
     [string]$Target,
     [switch]$ConfirmReset,
-    [switch]$RequireWindowsProfile,
     [ValidateSet('current','router')][string]$DiscoveryMode
 )
 
@@ -302,31 +301,6 @@ $desktopCandidates = @(
 )
 $windowsDesktop = $desktopCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 $windowsPluginDirectory = Join-Path $windowsConfig 'plugins'
-if ($Action -eq 'sync-context') {
-    $settingsPath = Join-Path $windowsPluginDirectory 'llama-cpp-discovery.settings.json'
-    $pluginPath = Join-Path $windowsPluginDirectory 'llama-cpp-discovery.ts'
-    $manifestPath = Join-Path $windowsPluginDirectory 'llama-cpp-docker.manifest'
-    if (-not (Test-Path -LiteralPath $settingsPath) -or -not (Test-Path -LiteralPath $manifestPath)) {
-        if ($RequireWindowsProfile) {
-            Write-Host "Connect the Windows model library under OpenCode to install the managed discovery settings in $windowsConfig."
-            exit 1
-        }
-        exit 0
-    }
-    if (-not (Test-ManagedFiles $windowsPluginDirectory)) {
-        Write-Host 'Windows OpenCode discovery files were customized. Review the Windows profile before updating its context settings.'
-        exit 1
-    }
-    $settings = Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
-    $baseURL = "http://127.0.0.1:$port"
-    $bundledPlugin = Join-Path $root 'docker/opencode-plugin/index.ts'
-    if ($settings.context -eq $contextPerRequest -and $settings.baseURL -eq $baseURL -and
-        $settings.routerMode -eq $routerMode -and (Test-Path -LiteralPath $pluginPath) -and
-        (Get-FileHashHex $pluginPath) -eq (Get-FileHashHex $bundledPlugin)) { exit 0 }
-    Install-WindowsPlugin $baseURL $contextPerRequest $routerMode
-    Write-Host "Saved $contextPerRequest tokens per request for Windows OpenCode model discovery. OpenCode uses the loaded model's live limit when available."
-    exit 0
-}
 $windowsPluginPresent = (Test-Path (Join-Path $windowsPluginDirectory 'llama-cpp-docker.manifest')) -or (Test-Path (Join-Path $windowsPluginDirectory 'llama-cpp-discovery.ts'))
 $windowsAvailable = [bool]$windowsCommand -or [bool]$windowsDesktop -or (Test-Path -LiteralPath $windowsConfig)
 $script:wslCommand = Get-Command wsl.exe -ErrorAction SilentlyContinue
@@ -614,7 +588,7 @@ if ($installWindows) {
 }
 foreach ($profile in $installWslProfiles) {
     Write-Host "Installing the OpenCode model discovery files in '$($profile.Distro)' for user '$($profile.User)'..." -ForegroundColor Cyan
-    Install-WslPlugin $profile.BaseURL $context $enableRouter $profile.Distro $profile.User
+    Install-WslPlugin $profile.BaseURL $contextPerRequest $enableRouter $profile.Distro $profile.User
     Add-SetupTarget $state $profile.Id
     Write-SetupState $state
     if ($enableRouter -ne $routerMode) { Set-EnvValue 'LLAMA_ROUTER_MODE' $(if ($enableRouter) { 'true' } else { 'false' }); Write-Host 'Saved the llama.cpp model discovery mode in .env.' -ForegroundColor Green }

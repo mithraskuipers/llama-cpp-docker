@@ -48,6 +48,10 @@ main>.card,main>.status-grid{margin:0 0 18px}.card{border-color:var(--line);bord
 .hero-readout:hover .hero-readout-action{text-decoration:underline}
 .settings-sections{display:grid;gap:18px;margin-bottom:18px}
 .settings-sections>.card{margin:0;min-width:0}
+.context-profile-choice{margin-block:16px}
+.context-profile-choice p{margin:6px 0 2px}
+.context-profile-choice a{color:var(--blue);font-size:13px;font-weight:650}
+.context-save-actions{margin-top:16px}
 .status-grid{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}.status-card{min-height:132px;padding:15px 16px}
 .status-card .status-index{display:none}.status-card-top{justify-content:flex-start}.status-card h2{margin-top:8px}.status-card:hover{transform:translateY(-1px)}
 .section-head{align-items:flex-start}.section-head h2{font-size:23px}.eyebrow{color:#65758a}

@@ -534,7 +534,8 @@ function finishContextSave(o) {
   const applied = contextSave.applied;
   contextSave = null;
   renderContextStatus(s);
-  if (applied) checkLiveContext();
+  if (o.status === 'warning') $('#context-check-result').textContent = o.latest;
+  else if (applied) checkLiveContext();
   else $('#context-check-result').textContent = o.latest || 'Context saved.';
 }
 function selectedContext() {
@@ -616,6 +617,7 @@ function syncActionButtons() {
   $('#rag-sources').disabled=locked;
   $('#rag-include-subdirs').disabled=locked;
   $('#rag-browse-folder').disabled=locked;
+  $('#context-profile').disabled = locked;
 }
 function updateSearchProfileReadiness() {
   const select = $('#search-target');
@@ -730,7 +732,55 @@ function updateOpenCodeProfileReadiness() {
   updateRagIntegrationButtons();
   syncActionButtons();
 }
-async function loadOpenCodeProfiles(force=false){const select=$('#target'),readiness=$('#opencode-profile-readiness');readiness.textContent='Checking Windows, macOS, Linux, and WSL OpenCode profiles…';select.disabled=true;try{const data=await get('/api/opencode/profiles'+(force?'?refresh=1':''));openCodeProfilesError=data.error||'';openCodeProfiles=Array.isArray(data.profiles)?data.profiles:[];const previous=select.value;select.replaceChildren();for(const profile of openCodeProfiles){const option=document.createElement('option');option.value=profile.Id;option.textContent=profile.Label+' · '+(profile.OpenCode||'OpenCode profile')+(profile.Configured?' · llama.cpp connected':'');select.appendChild(option)}if(openCodeProfiles.some(item=>item.Id===previous))select.value=previous;select.disabled=!openCodeProfiles.length;updateOpenCodeProfileReadiness()}catch(e){openCodeProfilesError='Could not check OpenCode profiles. Use Refresh profiles to try again.';openCodeProfiles=[];updateOpenCodeProfileReadiness()}}
+function updateContextProfileNote() {
+  const selected = openCodeProfiles.find(profile => profile.Id === $('#context-profile').value);
+  let note = 'Saves the server setting without changing any OpenCode profile files.';
+  if (selected) {
+    note = selected.Configured
+      ? 'Updates only the selected profile. OpenCode uses the running model’s live limit when available.'
+      : 'Connect this profile under OpenCode before its discovery settings can be updated.';
+  } else if (openCodeProfilesError) {
+    note = 'Could not load OpenCode profiles. You can still save the llama.cpp setting.';
+  } else if (!openCodeProfiles.length) {
+    note = 'No OpenCode profiles detected. You can still save the llama.cpp setting.';
+  }
+  $('#context-profile-note').textContent = note;
+}
+function renderContextProfiles() {
+  const select = $('#context-profile');
+  const previous = select.value;
+  select.replaceChildren(new Option('llama.cpp only', ''));
+  for (const profile of openCodeProfiles) {
+    select.add(new Option(profile.Label + (profile.Configured ? '' : ' · model library not connected'), profile.Id));
+  }
+  if (openCodeProfiles.some(profile => profile.Id === previous)) select.value = previous;
+  updateContextProfileNote();
+}
+$('#context-profile').onchange = updateContextProfileNote;
+async function loadOpenCodeProfiles(force = false) {
+  const select = $('#target');
+  $('#opencode-profile-readiness').textContent = 'Checking Windows, macOS, Linux, and WSL OpenCode profiles…';
+  select.disabled = true;
+  try {
+    const data = await get('/api/opencode/profiles' + (force ? '?refresh=1' : ''));
+    openCodeProfilesError = data.error || '';
+    openCodeProfiles = Array.isArray(data.profiles) ? data.profiles : [];
+    const previous = select.value;
+    select.replaceChildren();
+    for (const profile of openCodeProfiles) {
+      select.add(new Option(profile.Label + ' · ' + (profile.OpenCode || 'OpenCode profile') +
+        (profile.Configured ? ' · llama.cpp connected' : ''), profile.Id));
+    }
+    if (openCodeProfiles.some(profile => profile.Id === previous)) select.value = previous;
+    select.disabled = !openCodeProfiles.length;
+  } catch {
+    openCodeProfilesError = 'Could not check OpenCode profiles. Use Refresh profiles to try again.';
+    openCodeProfiles = [];
+  } finally {
+    updateOpenCodeProfileReadiness();
+    renderContextProfiles();
+  }
+}
 function backendSelectionChanged() {
   const s = window.currentStatus || {};
   backendChoicePending = !s.backend_profile || $('#profile').value !== s.backend_profile || $('#mode').value !== s.image_mode;
@@ -751,6 +801,7 @@ document.addEventListener('click', event => {
 let diagnosticOperation = null;
 function operation(result) {
   const blocked = result.status === 'blocked';
+  const warning = result.status === 'warning';
   busy = Boolean(result.running);
   if (actionPending && expectedOperation !== null && result.started >= expectedOperation) {
     actionPending = false;
@@ -760,7 +811,7 @@ function operation(result) {
   const led = $('#activity-led');
   // A poll issued before the POST completed cannot replace the pending state.
   if (!actionPending) {
-    const tone = result.running ? 'running' : blocked ? 'blocked' : result.success === true
+    const tone = result.running ? 'running' : blocked || warning ? 'blocked' : result.success === true
       ? 'done' : result.success === false ? 'failed' : '';
     let message = result.name || 'Ready.';
     const detail = result.latest && result.latest !== 'Starting' ? result.latest : '';
@@ -771,7 +822,7 @@ function operation(result) {
     const noticeIsCurrent = actionNotice && Date.now() < actionNoticeUntil;
     if (!noticeIsCurrent) actionNotice = '';
     banner.className = 'op ' + (noticeIsCurrent ? 'failed' : tone);
-    banner.style.color = blocked && !noticeIsCurrent ? 'var(--amber)' : '';
+    banner.style.color = (blocked || warning) && !noticeIsCurrent ? 'var(--amber)' : '';
     banner.title = detail;
     banner.textContent = noticeIsCurrent ? actionNotice : message;
     led.className = 'activity-led ' + (noticeIsCurrent ? 'failed' : tone);
@@ -956,7 +1007,9 @@ $('#settings-form').onsubmit = event => {
     $('#context').focus();
     return;
   }
-  action(window.currentStatus?.service_running ? 'context-apply' : 'context', {context});
+  action(window.currentStatus?.service_running ? 'context-apply' : 'context', {
+    context, context_profile:$('#context-profile').value
+  });
 };
 const cleanupReviews = {
   'delete-model': {title:'Delete this model file?', phrase:'DELETE MODEL', button:'Delete model file'},
