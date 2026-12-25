@@ -1,6 +1,9 @@
-"""Exercise the browser chat connection against a key-protected HTTP server."""
+"""Exercise the dashboard's chat and search routes using HTTP fixtures."""
 
+import gzip
+import json
 import socket
+import subprocess
 import sys
 import threading
 import unittest
@@ -33,8 +36,16 @@ class LlamaServer(BaseHTTPRequestHandler):
         if self.headers.get("Authorization") != "Bearer running-key":
             self.send_error(401)
             return
+        asset = self.path in ("/", "/_app/immutable/chat.js")
         body = b"<title>Llama Chat</title>" if self.path == "/" else b'{"tools":["websearch","localrag"]}'
+        if asset:
+            if self.headers.get("Accept-Encoding") != "gzip":
+                self.send_error(415, "gzip is not supported by this browser")
+                return
+            body = gzip.compress(body)
         self.send_response(200)
+        if asset:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -92,6 +103,18 @@ class BrowserChatTests(unittest.TestCase):
                     self.assertEqual(status, 200)
                     self.assertEqual(headers["Content-Type"], "text/event-stream")
                     self.assertIn(b"[DONE]", body)
+                    status, headers, body = self.request(manager, "/llama-chat/_app/immutable/chat.js", headers={
+                        **browser, "Accept-Encoding": "gzip, deflate, br",
+                    })
+                    self.assertEqual(status, 200)
+                    self.assertEqual(headers["Content-Encoding"], "gzip")
+                    self.assertIn(b"localrag", gzip.decompress(body))
+                    status, headers, body = self.request(manager, "/llama-chat/_app/immutable/chat.js", headers={
+                        **browser, "Accept-Encoding": "gzip;q=0, *;q=1",
+                    })
+                    self.assertEqual(status, 200)
+                    self.assertNotIn("Content-Encoding", headers)
+                    self.assertIn(b"localrag", body)
                     self.assertEqual(self.request(manager, "/api/status", headers=browser)[0], 401)
                     rejected = {**browser, "Origin": "http://other.example"}
                     self.assertEqual(self.request(manager, "/tools", headers=rejected, body=b"{}")[0], 403)
@@ -102,6 +125,70 @@ class BrowserChatTests(unittest.TestCase):
             dashboard.manager.lan_chat_key = "opted-in"
             self.assertEqual(self.request(manager, "/llama-chat/tools", headers={"Host": lan_host})[0], 200)
             self.assertEqual(self.request(manager, "/llama-chat/props", headers={"Host": "other.example"})[0], 403)
+
+    def test_lan_search_uses_container_port_and_preserves_prefix_and_preferences(self):
+        dashboard = Dashboard(network=True)
+        login = NetworkLogin("llama", "dashboard-password")
+        handler = type("SearchDashboard", (Handler,), {"dashboard": dashboard, "network_login": login})
+        with serve(SearchServer) as upstream, serve(handler) as manager:
+            container = {"State": {"Running": True, "Status": "running"},
+                         "NetworkSettings": {"Ports": {"8080/tcp": [{"HostPort": str(upstream)}]}}}
+            dashboard.manager.env = lambda: {"SEARXNG_PORT": "8888"}
+            dashboard.manager.docker = lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, json.dumps([container]))
+            lan_host = f"{socket.gethostname()}:{manager}"
+            self.assertEqual(self.request(manager, "/searxng/", headers={"Host": lan_host})[0], 401)
+            browser = {"Host": lan_host, "Authorization": "Basic " + login.token().decode("ascii"),
+                       "Cookie": "llama_chat_session=private"}
+            status, _, page = self.request(manager, "/searxng/", headers=browser)
+            self.assertEqual(status, 200)
+            self.assertIn(b'action="/searxng/search"', page)
+            self.assertEqual(self.request(manager, "/searxng/static/theme.css", headers=browser)[0], 200)
+            status, _, results = self.request(manager, "/searxng/search?q=llama", headers=browser)
+            self.assertEqual(status, 200)
+            self.assertIn(b"Results for q=llama", results)
+            status, headers, _ = self.request(manager, "/searxng/preferences", headers=browser, body=b"language=en")
+            self.assertEqual(status, 302)
+            self.assertEqual(headers["Location"], "/searxng/")
+            self.assertEqual(headers["Set-Cookie"], "language=en; Path=/searxng/")
+            self.assertEqual(self.request(manager, "/searxng/search", body=b"q=llama", headers={
+                **browser, "Origin": "http://other.example",
+            })[0], 403)
+
+
+class SearchServer(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        prefix = self.headers.get("X-Script-Name")
+        if prefix != "/searxng" or self.headers.get("Authorization") or "private" in self.headers.get("Cookie", ""):
+            self.send_error(400)
+            return
+        if self.path == "/":
+            body = f'<form action="{prefix}/search"><input name="q"><button>Search</button></form>'.encode()
+            content_type = "text/html"
+        elif self.path.startswith("/search?"):
+            body = ("Results for " + self.path.split("?", 1)[1]).encode()
+            content_type = "text/plain"
+        else:
+            body = b"form { display: block; }"
+            content_type = "text/css"
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path != "/preferences" or body != b"language=en":
+            self.send_error(400)
+            return
+        self.send_response(302)
+        self.send_header("Location", "http://" + self.headers["X-Forwarded-Host"] + "/searxng/")
+        self.send_header("Set-Cookie", "language=en; Path=/")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
 
 if __name__ == "__main__":

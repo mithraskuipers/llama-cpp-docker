@@ -9,6 +9,7 @@ settings; the browser is another presentation of the same workflow.
 from __future__ import annotations
 
 import html
+import gzip
 import errno
 import ipaddress
 import io
@@ -29,12 +30,12 @@ import webbrowser
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from getpass import getpass
-from http.client import HTTPConnection, HTTPException
+from http.client import HTTPConnection, HTTPException, HTTPResponse
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import ParseResult, parse_qs, unquote, urlparse
+from urllib.parse import ParseResult, parse_qs, unquote, urljoin, urlparse
 
 from llama_manager import Manager, ROOT
 from download import is_hf_model
@@ -305,7 +306,7 @@ PAGE = r'''<!doctype html>
       <div class="actions"><button class="primary" data-action="searxng-start" disabled>Start SearXNG</button><button data-action="searxng-restart" disabled>Restart SearXNG</button><button data-action="searxng-stop" disabled>Stop SearXNG</button><a id="search-system-link" class="button hidden" href="#requirements-panel">Review Docker setup</a></div>
       <p id="search-action-feedback" class="action-feedback" role="status" hidden></p>
     </li>
-    <li><h3>Try a search</h3><p id="searxng-address" class="muted small">Start SearXNG to open the local search page.</p></li>
+    <li><h3>Try a search</h3><p id="searxng-address" class="muted small">Start SearXNG to open the search page.</p></li>
     <li><h3>Connect to an app</h3><div class="actions"><a class="button" href="#chat-search-tool">Use in Llama Chat</a><a class="button" href="#opencode-web-search">Connect to OpenCode</a></div></li>
   </ol>
 <div class="feature-maintenance">
@@ -648,7 +649,8 @@ class Dashboard:
         self.operation_lock = threading.Lock()
         self.websearch_lock = threading.Lock()
         self._websearch_checked_at = 0.0
-        self._websearch_status_cache: dict[str, Any] = {"state": "checking", "port": "8888", "url": "", "running": False}
+        self._websearch_status_cache: dict[str, Any] = {"state": "checking", "port": "8888", "published_port": "",
+                                                        "url": "", "running": False}
         self.websearch_profiles_lock = threading.Lock()
         self._websearch_profiles_checked_at = 0.0
         self.opencode_profiles_lock = threading.Lock()
@@ -709,6 +711,7 @@ class Dashboard:
             env_port = str(self.manager.env().get("SEARXNG_PORT", "8888"))
             state = "unavailable"
             port = env_port if env_port.isdigit() else "8888"
+            published_port = ""
             running = False
             if result.returncode == 0:
                 try:
@@ -718,7 +721,7 @@ class Dashboard:
                     running = bool((container.get("State") or {}).get("Running"))
                     bindings = ((container.get("NetworkSettings") or {}).get("Ports") or {}).get("8080/tcp") or []
                     if bindings and str(bindings[0].get("HostPort", "")).isdigit():
-                        port = str(bindings[0]["HostPort"])
+                        published_port = port = str(bindings[0]["HostPort"])
                 except (json.JSONDecodeError, TypeError, IndexError, AttributeError):
                     state = "unavailable"
             elif self.manager.docker("info", quiet=True, timeout=5).returncode != 0:
@@ -726,7 +729,8 @@ class Dashboard:
             else:
                 state = "not installed"
             url = f"http://localhost:{port}" if running else ""
-            self._websearch_status_cache = {"state": state, "port": port, "url": url, "running": running}
+            self._websearch_status_cache = {"state": state, "port": port, "published_port": published_port,
+                                            "url": url, "running": running}
             self._websearch_checked_at = now
             return dict(self._websearch_status_cache)
 
@@ -1476,6 +1480,7 @@ class Handler(BaseHTTPRequestHandler):
     dashboard: Dashboard
     network_login: NetworkLogin | None = None
     chat_path = "/llama-chat/"
+    search_path = "/searxng/"
     chat_get = frozenset({"/", "/index.html", "/config.json", "/health", "/v1/health", "/props",
                           "/models", "/models/sse", "/v1/models", "/tools", "/slots", "/storage/settings"})
     chat_post = frozenset({"/tools", "/v1/chat/completions", "/completion", "/tokenize", "/detokenize",
@@ -1534,7 +1539,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path
-        if self.serve_chat(parsed):
+        if self.serve_chat(parsed) or self.serve_search(parsed):
             return
         if not self._authorized(): return
         if path == "/":
@@ -1628,24 +1633,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": "Chat route unavailable."}, 404)
             return True
 
-        # An unprotected LAN dashboard is reachable on the actual listener
-        # address. Do not vouch for a chat request addressed to a third-party host.
-        host_header = self.headers.get("Host", "")
-        try:
-            host = urlparse("//" + host_header).hostname
-        except ValueError:
-            host = None
-        listener = self.connection.getsockname()[0]
-        if not host or (host not in (listener, socket.gethostname().lower()) and not self._diagnostics_local()):
-            self.send_json({"error": "Open Llama Chat from the dashboard's local or LAN address."}, 403)
-            return True
-        origin = self.headers.get("Origin")
-        if self.headers.get("Sec-Fetch-Site") == "cross-site" or (
-            origin and origin.lower() not in ("http://" + host_header.lower(), "https://" + host_header.lower())
-        ):
-            self.send_json({"error": "Open Llama Chat from the dashboard."}, 403)
-            return True
-        if not self.chat_authorized():
+        if not self.ui_request_allowed() or not self.chat_authorized():
             return True
 
         manager = self.dashboard.manager
@@ -1656,12 +1644,53 @@ class Handler(BaseHTTPRequestHandler):
             not self.dashboard.network or manager.container_bind(container) != "0.0.0.0"
             or (key and not manager.lan_chat_key)
         ):
-            self.chat_error(path, 403, "Open the dashboard on the host, or enable network access and apply it in Service.")
+            self.ui_error(path, 403, "Open the dashboard on the host, or enable network access and apply it in Service.")
         elif not port.isdecimal() or not 1 <= int(port) <= 65535 or int(port) == self.server.server_port:
-            self.chat_error(path, 503, "Start llama.cpp in Service, then open Llama Chat again.")
+            self.ui_error(path, 503, "Start llama.cpp in Service, then open Llama Chat again.")
         else:
             upstream = parsed.path[len(self.chat_path) - 1:] if prefixed else parsed.path
-            self.forward_chat(path, upstream + ("?" + parsed.query if parsed.query else ""), int(port), key)
+            self.forward_ui(path, upstream + ("?" + parsed.query if parsed.query else ""), int(port), key=key)
+        return True
+
+    def ui_request_allowed(self) -> bool:
+        # Browser proxies are only served on the dashboard's own addresses.
+        host_header = self.headers.get("Host", "")
+        try:
+            host = urlparse("//" + host_header).hostname
+        except ValueError:
+            host = None
+        listener = self.connection.getsockname()[0]
+        if not re.fullmatch(r"[a-zA-Z0-9_.:\[\]-]+", host_header) or not host or (
+            host not in (listener, socket.gethostname().lower()) and not self._diagnostics_local()
+        ):
+            self.send_json({"error": "Use the dashboard's local or LAN address."}, 403)
+            return False
+        origin = self.headers.get("Origin")
+        if self.headers.get("Sec-Fetch-Site") == "cross-site" or (
+            origin and origin.lower() not in ("http://" + host_header.lower(), "https://" + host_header.lower())
+        ):
+            self.send_json({"error": "Open this page from the dashboard."}, 403)
+            return False
+        return True
+
+    def serve_search(self, parsed: ParseResult) -> bool:
+        if not parsed.path.startswith(self.search_path):
+            return False
+        if not self.ui_request_allowed() or not self._authorized():
+            return True
+        upstream = parsed.path[len(self.search_path) - 1:]
+        path = unquote(upstream)
+        if not re.fullmatch(r"/[a-zA-Z0-9_./@+-]*", path) or "//" in path or any(
+            segment in (".", "..") for segment in path.split("/")
+        ):
+            self.send_json({"error": "Search route unavailable."}, 404)
+            return True
+        status = self.dashboard.websearch_status()
+        port = status.get("published_port", "")
+        if not status["running"] or not port.isdecimal() or not 1 <= int(port) <= 65535 or int(port) == self.server.server_port:
+            self.ui_error(path, 503, "Start SearXNG in Web Search and try again.", search=True)
+            return True
+        self.forward_ui(path, upstream + ("?" + parsed.query if parsed.query else ""), int(port), search=True)
         return True
 
     def chat_authorized(self) -> bool:
@@ -1678,13 +1707,15 @@ class Handler(BaseHTTPRequestHandler):
                 pass
         return self._authorized()
 
-    def chat_error(self, path: str, code: int, message: str) -> None:
+    def ui_error(self, path: str, code: int, message: str, *, search: bool = False) -> None:
         if path != "/":
             self.send_json({"error": {"message": message}}, code, no_store=True)
             return
-        raw = (f'<!doctype html><meta charset="utf-8"><title>Llama Chat</title>'
-               f'<h1>Could not open Llama Chat</h1><p>{html.escape(message)}</p>'
-               '<p><a href="/#service-panel">Open service controls</a></p>').encode("utf-8")
+        title = "SearXNG" if search else "Llama Chat"
+        panel = "web-search-panel" if search else "service-panel"
+        raw = (f'<!doctype html><meta charset="utf-8"><title>{title}</title>'
+               f'<h1>Could not open {title}</h1><p>{html.escape(message)}</p>'
+               f'<p><a href="/#{panel}">Back to dashboard</a></p>').encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -1692,10 +1723,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def forward_chat(self, path: str, target: str, port: int, key: str) -> None:
-        headers = {"Accept-Encoding": "identity"}
+    def forward_ui(self, path: str, target: str, port: int, *, key: str = "", search: bool = False) -> None:
+        # Some llama.cpp builds ship only gzip-compressed UI assets and reject
+        # identity requests for them. Keep API/SSE responses uncompressed.
+        chat_asset = not search and self.command == "GET" and (
+            path in ("/", "/index.html") or self.chat_assets.fullmatch(path)
+        )
+        headers = {"Accept-Encoding": "gzip" if chat_asset else "identity"}
         if key:
             headers["Authorization"] = "Bearer " + key
+        if search:
+            headers.update(self.search_proxy_headers())
         body = None
         if self.command == "POST":
             try:
@@ -1703,7 +1741,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 length = -1
             if not 0 <= length <= 64 * 1024 * 1024 or self.headers.get("Transfer-Encoding"):
-                self.chat_error(path, 413, "The chat request is too large or could not be read.")
+                self.ui_error(path, 413, "The request is too large or could not be read.", search=search)
                 return
             headers["Content-Type"] = self.headers.get("Content-Type", "application/json")
             body = self.rfile.read(length)
@@ -1717,19 +1755,26 @@ class Handler(BaseHTTPRequestHandler):
                 connection.request(self.command, target, body=body, headers=headers)
                 response = connection.getresponse()
             except (OSError, HTTPException, ValueError):
-                self.chat_error(path, 502, "The manager could not reach llama.cpp. Check Service and the activity log.")
+                message = ("The manager could not reach SearXNG. Check Web Search and the activity log." if search else
+                           "The manager could not reach llama.cpp. Check Service and the activity log.")
+                self.ui_error(path, 502, message, search=search)
                 return
-            if response.status == 401 or 300 <= response.status < 400:
-                self.chat_error(path, 502, "llama.cpp rejected the manager connection. Restart it from Service and try again.")
+            if not search and (response.status == 401 or 300 <= response.status < 400):
+                self.ui_error(path, 502, "llama.cpp rejected the manager connection. Restart it from Service and try again.")
                 return
+            decode = response.getheader("Content-Encoding", "").lower() == "gzip" and not self.accepts_gzip()
+            content = gzip.GzipFile(fileobj=response) if decode else response
             self.send_response(response.status)
-            for name in ("Content-Type", "Content-Length", "Content-Encoding", "Cross-Origin-Opener-Policy",
-                         "Cross-Origin-Embedder-Policy", "Cross-Origin-Resource-Policy"):
+            for name in ("Content-Type", "Content-Length", "Content-Encoding", "Content-Disposition",
+                         "Cross-Origin-Opener-Policy", "Cross-Origin-Embedder-Policy", "Cross-Origin-Resource-Policy",
+                         "Content-Security-Policy", "Referrer-Policy", "X-Content-Type-Options", "X-Robots-Tag"):
                 value = response.getheader(name)
-                if value:
+                if value and not (decode and name in ("Content-Length", "Content-Encoding")):
                     self.send_header(name, value)
             self.send_header("Cache-Control", "no-store")
-            if path in ("/", "/index.html") and self.network_login is not None and response.status == 200:
+            if search:
+                self.send_search_response_headers(response, target, port)
+            elif path in ("/", "/index.html") and self.network_login is not None and response.status == 200:
                 session = self.dashboard.chat_session
                 self.send_header("Set-Cookie", f"llama_chat_session={session}; Path=/; HttpOnly; SameSite=Strict")
             if path == "/service-worker.js":
@@ -1737,20 +1782,76 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             # Preserve incremental delivery of completion and model events.
             try:
-                while chunk := response.read1(65536):
+                while chunk := content.read1(65536):
                     self.wfile.write(chunk)
                     self.wfile.flush()
-            except (OSError, HTTPException):
+            except (OSError, EOFError, HTTPException):
                 self.close_connection = True
         finally:
             connection.close()
+
+    def accepts_gzip(self) -> bool:
+        qualities = {}
+        for value in self.headers.get("Accept-Encoding", "").lower().split(","):
+            coding, _, params = value.partition(";")
+            try:
+                qualities[coding.strip()] = float(params.strip().removeprefix("q=")) if params else 1.0
+            except ValueError:
+                continue
+        return qualities.get("gzip", qualities.get("*", 0)) > 0
+
+    def search_proxy_headers(self) -> dict[str, str]:
+        cookies = SimpleCookie()
+        try:
+            cookies.load(self.headers.get("Cookie", ""))
+        except CookieError:
+            cookies.clear()
+        cookies.pop("llama_chat_session", None)
+        headers = {"X-Script-Name": self.search_path.rstrip("/"), "X-Forwarded-Proto": "http",
+                   "X-Forwarded-Host": self.headers["Host"], "X-Forwarded-For": self.client_address[0]}
+        if cookies:
+            headers["Cookie"] = cookies.output(header="", sep=";").strip()
+        for name in ("Accept", "Accept-Language", "User-Agent"):
+            if self.headers.get(name):
+                headers[name] = self.headers[name]
+        return headers
+
+    def send_search_response_headers(self, response: HTTPResponse, target: str, port: int) -> None:
+        location = response.getheader("Location")
+        if location:
+            try:
+                browser_host = self.headers["Host"]
+                result = urlparse(urljoin(f"http://{browser_host}{self.search_path.rstrip('/')}{target}", location))
+                local_hosts = (browser_host.lower(), f"127.0.0.1:{port}", f"localhost:{port}")
+                if result.scheme in ("http", "https") and result.netloc.lower() in local_hosts:
+                    path = result.path or "/"
+                    if path == self.search_path.rstrip("/"):
+                        path = self.search_path
+                    elif not path.startswith(self.search_path):
+                        path = self.search_path.rstrip("/") + path
+                    self.send_header("Location", result._replace(scheme="", netloc="", path=path).geturl())
+                elif result.scheme in ("http", "https"):
+                    self.send_header("Location", result.geturl())
+            except ValueError:
+                pass
+        for value in response.headers.get_all("Set-Cookie", []):
+            cookies = SimpleCookie()
+            try:
+                cookies.load(value)
+            except CookieError:
+                continue
+            cookies.pop("llama_chat_session", None)
+            for cookie in cookies.values():
+                cookie["path"] = self.search_path
+                cookie["domain"] = ""
+                self.send_header("Set-Cookie", cookie.OutputString())
 
     def do_POST(self) -> None:  # noqa: N802
         origin = self.headers.get("Origin")
         if origin and urlparse(origin).netloc.lower() != self.headers.get("Host", "").lower():
             self.send_json({"error": "Cross-origin requests are not allowed."}, 403); return
         parsed = urlparse(self.path)
-        if self.serve_chat(parsed):
+        if self.serve_chat(parsed) or self.serve_search(parsed):
             return
         if not self._authorized(): return
         path = parsed.path

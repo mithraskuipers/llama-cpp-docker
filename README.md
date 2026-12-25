@@ -68,7 +68,7 @@ The **CONFIGURATION** section reports detected system RAM and NVIDIA GPU memory,
 
 ## Remove the project setup
 
-**Refresh the SearXNG runtime** replaces the container with the refreshed Docker image and preserves its data, settings and connections. In **Local RAG**, CUDA is recommended for a new setup when Docker can use the GPU. You can select CPU instead. **Try a search** displays matching document passages on the page.
+**Refresh the SearXNG runtime** replaces the container with the refreshed Docker image and preserves its data, settings and connections. **Open SearXNG** on the Web Search page uses the dashboard address and its login if you set one. In network mode the same link works on LAN devices, while Docker keeps the SearXNG port on the host. In **Local RAG**, CUDA is recommended for a new setup when Docker can use the GPU. You can select CPU instead. **Try a search** displays matching document passages on the page.
 
 In the browser, **Web Search** and **Local RAG** each have a Maintenance section. **Review complete removal** clears that feature's Docker resources, data, settings, and managed connections. **Review clean reinstall** does the same cleanup, then starts a fresh SearXNG service or rebuilds the selected CPU or CUDA RAG runtime. For Local RAG, choose your source folders and build a new index after reinstalling. Reconnect any apps you want to use, and restart open OpenCode sessions. If the affected tool is active in Llama Chat, the manager restarts llama.cpp to clear it.
 

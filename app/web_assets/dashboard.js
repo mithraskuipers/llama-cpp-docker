@@ -544,20 +544,21 @@ function status(s) {
     : searchState === 'checking' ? 'Checking SearXNG.' : 'SearXNG is stopped.';
   $('#search-system-link').classList.toggle('hidden', searchState !== 'unavailable');
   const address = $('#searxng-address');
-  const addressKey = searchRunning && search.url && localBrowser ? search.url : String(searchRunning);
+  const searchPage = searchRunning && search.published_port ? '/searxng/' : '';
+  const addressKey = searchPage || (searchRunning ? 'unpublished' : 'stopped');
   if (address.dataset.endpoint !== addressKey) {
     address.dataset.endpoint = addressKey;
-    if (searchRunning && search.url && localBrowser) {
+    if (searchPage) {
       const open = document.createElement('a');
       open.className = 'button';
-      open.href = search.url;
+      open.href = searchPage;
       open.target = '_blank';
       open.rel = 'noopener';
-      open.textContent = 'Open local search page';
+      open.textContent = 'Open SearXNG';
       address.replaceChildren(open);
     } else {
-      address.textContent = searchRunning ? 'Open the manager on the host computer to access the local search page.'
-        : 'Start SearXNG to open the local search page.';
+      address.textContent = searchRunning ? 'SearXNG is running without a published port. Use Refresh the SearXNG runtime to restore access.'
+        : 'Start SearXNG to open the search page.';
     }
   }
   const searchStart = $('[data-action="searxng-start"]');
