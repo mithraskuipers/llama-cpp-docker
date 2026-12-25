@@ -408,11 +408,16 @@ function status(s) {
   const listenEverywhere = ['0.0.0.0', '::', '[::]'].includes(s.running_bind);
   const port = Number(s.published_port ?? s.port);
   const reachableHost = localBrowser || listenEverywhere || host === s.running_bind;
-  const serviceURL = serviceRunning && Number.isInteger(port) && port > 0 && port <= 65535 && reachableHost
+  const apiURL = serviceRunning && Number.isInteger(port) && port > 0 && port <= 65535 && reachableHost
     ? new URL('http://' + (localBrowser ? '127.0.0.1' : host) + ':' + port) : null;
+  const needsChatKey = Boolean(s.chat_tools?.api_key_required);
+  const lanChatBlocked = !localBrowser && needsChatKey && !s.chat_tools?.lan_enabled;
+  const serviceURL = apiURL && !lanChatBlocked
+    ? (needsChatKey || !localBrowser ? new URL('/llama-chat/', window.location.href) : apiURL) : null;
   const chatUnavailable = !serviceRunning ? ''
     : !port ? 'The running container has no published chat port. Restart llama.cpp in Service.'
     : bindMismatch ? 'Network access is saved. Restart llama.cpp in Service to apply it.'
+    : lanChatBlocked ? 'Restart llama.cpp to apply this launch’s network settings, then open chat again.'
     : 'Open the manager on the host computer, or select network access at startup and restart llama.cpp.';
   const statusMarkup =
     checklistItem(!systemReady ? '#requirements-panel' : '#backend-panel', 'System setup',
@@ -507,7 +512,7 @@ function status(s) {
 
   const links = $('#service-links');
   const chat = $('#overview-chat');
-  const serviceLinkKey = serviceURL?.href || chatUnavailable || 'stopped';
+  const serviceLinkKey = serviceURL ? serviceURL.href + ' ' + apiURL.href : chatUnavailable || 'stopped';
   chat.classList.toggle('hidden', !serviceURL);
   nextButton.classList.toggle('hidden', Boolean(serviceURL && !serviceNeedsRestart));
   nextButton.classList.toggle('primary', !serviceURL || Boolean(serviceNeedsRestart));
@@ -520,10 +525,10 @@ function status(s) {
     links.dataset.endpoint = serviceLinkKey;
     links.replaceChildren();
     if (serviceURL) {
-      for (const [label, path] of [['Open Llama Chat', '/'], ['Model API', '/v1/models']]) {
+      for (const [label, url] of [['Open Llama Chat', serviceURL], ['Model API', new URL('/v1/models', apiURL)]]) {
       const link = document.createElement('a');
       link.className = label === 'Open Llama Chat' ? 'button primary' : 'button';
-      link.href = new URL(path, serviceURL).href;
+      link.href = url.href;
       link.target = '_blank';
       link.rel = 'noopener';
       link.textContent = label;

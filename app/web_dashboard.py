@@ -30,10 +30,11 @@ from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from getpass import getpass
 from http.client import HTTPConnection, HTTPException
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import ParseResult, parse_qs, unquote, urlparse
 
 from llama_manager import Manager, ROOT
 from download import is_hf_model
@@ -205,7 +206,7 @@ PAGE = r'''<!doctype html>
     <a class="button primary hidden" id="llama-chat-open" data-open-llama-chat target="_blank" rel="noopener">Open Llama Chat <span aria-hidden="true">&nearr;</span></a>
     <a class="button" id="chat-next" href="#service-panel">Service controls</a>
   </div>
-  <p id="chat-api-key-note" class="action-feedback small" hidden>In the Llama Chat tab, open <strong>Settings</strong> and enter the <strong>API Key</strong> shown in the launcher. Each device needs it.</p>
+  <p id="chat-api-key-note" class="action-feedback small" hidden>Open Llama Chat from this dashboard. The manager connects to the server for you, so you can leave the chat's API Key setting empty.</p>
   <ol class="chat-quick-start">
     <li><strong>Open the chat</strong><span>It opens in a new tab when llama.cpp is running.</span></li>
     <li><strong>Choose a model</strong><span>If you use the model library, select a downloaded model in the chat.</span></li>
@@ -638,6 +639,7 @@ class WebManager(Manager):
 class Dashboard:
     def __init__(self, network: bool, readiness_source: Manager | None = None) -> None:
         self.network = network
+        self.chat_session = secrets.token_urlsafe(32)
         self.log_lines: list[str] = []
         self.log_changed = threading.Condition()
         self.log_epoch = secrets.token_hex(8)
@@ -1473,6 +1475,16 @@ def choose_network_login(manager: Manager) -> NetworkLogin | None:
 class Handler(BaseHTTPRequestHandler):
     dashboard: Dashboard
     network_login: NetworkLogin | None = None
+    chat_path = "/llama-chat/"
+    chat_get = frozenset({"/", "/index.html", "/config.json", "/health", "/v1/health", "/props",
+                          "/models", "/models/sse", "/v1/models", "/tools", "/slots", "/storage/settings"})
+    chat_post = frozenset({"/tools", "/v1/chat/completions", "/completion", "/tokenize", "/detokenize",
+                           "/apply-template", "/models/load", "/models/unload", "/storage/settings",
+                           "/v1/chat/completions/control"})
+    # Older chat builds also request these assets and API routes at the origin root.
+    chat_assets = re.compile(r"/(?:_app|assets|icons|fonts|images)/[a-zA-Z0-9._@+/-]+|/"
+                             r"(?:bundle\.(?:css|js)|[a-zA-Z0-9_-]+\.(?:svg|png|ico|webmanifest)|"
+                             r"robots\.txt|manifest\.json|service-worker\.js)")
 
     def _authorized(self) -> bool:
         login = self.network_login
@@ -1520,9 +1532,11 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self) -> None:  # noqa: N802
-        if not self._authorized(): return
         parsed = urlparse(self.path)
         path = parsed.path
+        if self.serve_chat(parsed):
+            return
+        if not self._authorized(): return
         if path == "/":
             raw = PAGE.encode("utf-8")
             self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw); return
@@ -1599,12 +1613,147 @@ class Handler(BaseHTTPRequestHandler):
         host = urlparse("//" + self.headers.get("Host", "")).hostname
         return self.client_address[0] in ("127.0.0.1", "::1") and host in ("localhost", "127.0.0.1", "::1")
 
+    def serve_chat(self, parsed: ParseResult) -> bool:
+        prefixed = parsed.path.startswith(self.chat_path)
+        path = unquote(parsed.path[len(self.chat_path) - 1:] if prefixed else parsed.path)
+        if not prefixed and path in ("/", "/index.html"):
+            return False
+        routes = self.chat_post if self.command == "POST" else self.chat_get
+        allowed = path in routes or (
+            self.command == "POST" and re.fullmatch(r"/slots/\d+", path)
+        ) or (self.command != "POST" and self.chat_assets.fullmatch(path))
+        if not prefixed and not allowed:
+            return False
+        if not allowed or any(segment in (".", "..") for segment in path.split("/")):
+            self.send_json({"error": "Chat route unavailable."}, 404)
+            return True
+
+        # An unprotected LAN dashboard is reachable on the actual listener
+        # address. Do not vouch for a chat request addressed to a third-party host.
+        host_header = self.headers.get("Host", "")
+        try:
+            host = urlparse("//" + host_header).hostname
+        except ValueError:
+            host = None
+        listener = self.connection.getsockname()[0]
+        if not host or (host not in (listener, socket.gethostname().lower()) and not self._diagnostics_local()):
+            self.send_json({"error": "Open Llama Chat from the dashboard's local or LAN address."}, 403)
+            return True
+        origin = self.headers.get("Origin")
+        if self.headers.get("Sec-Fetch-Site") == "cross-site" or (
+            origin and origin.lower() not in ("http://" + host_header.lower(), "https://" + host_header.lower())
+        ):
+            self.send_json({"error": "Open Llama Chat from the dashboard."}, 403)
+            return True
+        if not self.chat_authorized():
+            return True
+
+        manager = self.dashboard.manager
+        container = manager.inspect()
+        port = manager.container_port(container) if (container or {}).get("State", {}).get("Running") else ""
+        key = manager.container_env(container).get("LLAMA_API_KEY", "")
+        if not self._diagnostics_local() and (
+            not self.dashboard.network or manager.container_bind(container) != "0.0.0.0"
+            or (key and not manager.lan_chat_key)
+        ):
+            self.chat_error(path, 403, "Open the dashboard on the host, or enable network access and apply it in Service.")
+        elif not port.isdecimal() or not 1 <= int(port) <= 65535 or int(port) == self.server.server_port:
+            self.chat_error(path, 503, "Start llama.cpp in Service, then open Llama Chat again.")
+        else:
+            upstream = parsed.path[len(self.chat_path) - 1:] if prefixed else parsed.path
+            self.forward_chat(path, upstream + ("?" + parsed.query if parsed.query else ""), int(port), key)
+        return True
+
+    def chat_authorized(self) -> bool:
+        if self.network_login is not None:
+            # Llama Chat can send a saved Bearer header. A session cookie lets
+            # those requests reuse the dashboard login independently of it.
+            cookies = SimpleCookie()
+            try:
+                cookies.load(self.headers.get("Cookie", ""))
+                session = cookies.get("llama_chat_session")
+                if session and session.value.isascii() and secrets.compare_digest(session.value, self.dashboard.chat_session):
+                    return True
+            except CookieError:
+                pass
+        return self._authorized()
+
+    def chat_error(self, path: str, code: int, message: str) -> None:
+        if path != "/":
+            self.send_json({"error": {"message": message}}, code, no_store=True)
+            return
+        raw = (f'<!doctype html><meta charset="utf-8"><title>Llama Chat</title>'
+               f'<h1>Could not open Llama Chat</h1><p>{html.escape(message)}</p>'
+               '<p><a href="/#service-panel">Open service controls</a></p>').encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def forward_chat(self, path: str, target: str, port: int, key: str) -> None:
+        headers = {"Accept-Encoding": "identity"}
+        if key:
+            headers["Authorization"] = "Bearer " + key
+        body = None
+        if self.command == "POST":
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                length = -1
+            if not 0 <= length <= 64 * 1024 * 1024 or self.headers.get("Transfer-Encoding"):
+                self.chat_error(path, 413, "The chat request is too large or could not be read.")
+                return
+            headers["Content-Type"] = self.headers.get("Content-Type", "application/json")
+            body = self.rfile.read(length)
+
+        connection = HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            try:
+                connection.connect()
+                if connection.sock is not None:
+                    connection.sock.settimeout(300)
+                connection.request(self.command, target, body=body, headers=headers)
+                response = connection.getresponse()
+            except (OSError, HTTPException, ValueError):
+                self.chat_error(path, 502, "The manager could not reach llama.cpp. Check Service and the activity log.")
+                return
+            if response.status == 401 or 300 <= response.status < 400:
+                self.chat_error(path, 502, "llama.cpp rejected the manager connection. Restart it from Service and try again.")
+                return
+            self.send_response(response.status)
+            for name in ("Content-Type", "Content-Length", "Content-Encoding", "Cross-Origin-Opener-Policy",
+                         "Cross-Origin-Embedder-Policy", "Cross-Origin-Resource-Policy"):
+                value = response.getheader(name)
+                if value:
+                    self.send_header(name, value)
+            self.send_header("Cache-Control", "no-store")
+            if path in ("/", "/index.html") and self.network_login is not None and response.status == 200:
+                session = self.dashboard.chat_session
+                self.send_header("Set-Cookie", f"llama_chat_session={session}; Path=/; HttpOnly; SameSite=Strict")
+            if path == "/service-worker.js":
+                self.send_header("Service-Worker-Allowed", self.chat_path)
+            self.end_headers()
+            # Preserve incremental delivery of completion and model events.
+            try:
+                while chunk := response.read1(65536):
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except (OSError, HTTPException):
+                self.close_connection = True
+        finally:
+            connection.close()
+
     def do_POST(self) -> None:  # noqa: N802
-        if not self._authorized(): return
         origin = self.headers.get("Origin")
         if origin and urlparse(origin).netloc.lower() != self.headers.get("Host", "").lower():
             self.send_json({"error": "Cross-origin requests are not allowed."}, 403); return
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        if self.serve_chat(parsed):
+            return
+        if not self._authorized(): return
+        path = parsed.path
         if path == "/api/llama-chat/tools":
             if self.headers.get_content_type() != "application/json" or (
                 not self._diagnostics_local() and not self.dashboard.manager.lan_chat_key
@@ -2143,11 +2292,13 @@ def run(manager: Manager, *, network: bool = False) -> int:
     dashboard = Dashboard(network, readiness_source=manager)
     if network:
         manager.say("\nLAN access for Llama Chat tools", "cyan")
-        manager.say("This lets people with the chat API key use enabled tools, including searching your indexed documents.")
+        if login is None:
+            manager.say("Without a dashboard login, anyone who can reach the dashboard will be able to chat and use enabled tools.", "yellow")
+        else:
+            manager.say("People signed in to the dashboard can use enabled tools in Llama Chat.")
+        manager.say("Local RAG allows chat users to search your indexed documents when it is enabled.")
         if manager.ask("Allow Web Search and Local RAG in Llama Chat over the LAN? [y/N]: ", "n").strip().lower() in ("y", "yes"):
             dashboard.manager.lan_chat_key = secrets.token_urlsafe(24)
-            if login is None:
-                manager.say("The chat will require a key. The manager dashboard is still open to anyone who can reach it.", "yellow")
     bind = "0.0.0.0" if network else "127.0.0.1"
     try:
         preferred = int(manager.env().get("LLAMA_MANAGER_PORT", "8765"))
@@ -2195,10 +2346,10 @@ def run(manager: Manager, *, network: bool = False) -> int:
                         manager.say("Use the custom password you entered for this session.", "yellow")
                 threading.Thread(target=_report_lan_addresses, args=(port, manager.say),
                                  kwargs={"requires_login": requires_login}, daemon=True).start()
-                manager.say("Use the manager to start or restart llama.cpp. Llama Chat uses a separate port.", "cyan")
+                manager.say("Start or restart llama.cpp in the manager, then choose Open Llama Chat in the dashboard.", "cyan")
                 if dashboard.manager.lan_chat_key:
-                    manager.say(f"Llama Chat API key (this launch): {dashboard.manager.lan_chat_key}", "yellow")
-                    manager.say("Enter this key in Llama Chat Settings → API Key on each device. This is separate from the manager login.", "cyan")
+                    manager.say(f"Direct llama.cpp API key (this launch): {dashboard.manager.lan_chat_key}", "yellow")
+                    manager.say("Open Llama Chat through the dashboard. The key is for direct API clients such as OpenCode.", "cyan")
                 manager.say("Use network mode only on a trusted LAN.", "yellow")
             try:
                 manager.set_env({"LLAMA_MANAGER_PORT": str(port)})
