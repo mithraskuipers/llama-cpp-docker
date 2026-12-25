@@ -64,30 +64,8 @@ def choose_frontend(manager: "Manager") -> str:
     return mode
 
 
-def _lan_address() -> str:
-    """Best-effort LAN address for the network-accessible web mode."""
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.connect(("8.8.8.8", 80))
-            address = sock.getsockname()[0]
-            if address and not address.startswith("127."):
-                return address
-    except OSError:
-        pass
-    try:
-        address = socket.gethostbyname(socket.gethostname())
-        if address and not address.startswith("127."):
-            return address
-    except OSError:
-        pass
-    return "<this-computer-ip>"
-
-
 def launch_web_frontend(manager: "Manager", *, network: bool) -> int:
     """Run the browser version of the manager, not just llama.cpp chat."""
-    if not manager.requirements_preflight():
-        manager.say("Web manager startup paused. Resolve the checks above, then launch it again.", "yellow")
-        return 0
     from web_dashboard import run as run_web_dashboard
     return run_web_dashboard(manager, network=network)
 
@@ -404,7 +382,7 @@ class Manager:
             self.say(issue, "red")
         return not issues
 
-    def requirements_preflight(self) -> bool:
+    def requirements_preflight(self, *, interactive: bool = True) -> bool:
         """Explain host prerequisites before opening the manager; allow an informed override."""
         self.say("\nBEFORE YOU START", "cyan")
         self.say("Required: Python 3.10+, a running Linux Docker Engine, and Docker Compose v2.")
@@ -496,8 +474,8 @@ class Manager:
         self.say("\nCHECK THESE ITEMS", "yellow")
         for issue in issues:
             self.say(f"  - {issue}", "yellow")
-        if not sys.stdin.isatty():
-            self.say("Continuing in non-interactive mode; Docker actions will report if they cannot run.", "yellow")
+        if not interactive or not sys.stdin.isatty():
+            self.say("The manager is available. Review these checks before installing or starting llama.cpp.", "yellow")
             return True
         return self.ask("Continue to the manager anyway? [y/N]: ", "n").lower() in ("y", "yes")
 

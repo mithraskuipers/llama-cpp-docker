@@ -406,8 +406,14 @@ function status(s) {
   const host = location.hostname;
   const localBrowser = ['localhost', '127.0.0.1', '[::1]'].includes(host);
   const listenEverywhere = ['0.0.0.0', '::', '[::]'].includes(s.running_bind);
-  const serviceURL = serviceRunning && s.port && (localBrowser || listenEverywhere || host === s.running_bind)
-    ? new URL('http://' + host + ':' + Number(s.port)) : null;
+  const port = Number(s.published_port ?? s.port);
+  const reachableHost = localBrowser || listenEverywhere || host === s.running_bind;
+  const serviceURL = serviceRunning && Number.isInteger(port) && port > 0 && port <= 65535 && reachableHost
+    ? new URL('http://' + (localBrowser ? '127.0.0.1' : host) + ':' + port) : null;
+  const chatUnavailable = !serviceRunning ? ''
+    : !port ? 'The running container has no published chat port. Restart llama.cpp in Service.'
+    : bindMismatch ? 'Network access is saved. Restart llama.cpp in Service to apply it.'
+    : 'Open the manager on the host computer, or select network access at startup and restart llama.cpp.';
   const statusMarkup =
     checklistItem(!systemReady ? '#requirements-panel' : '#backend-panel', 'System setup',
       !systemReady ? systemState : needsImage ? 'pending' : 'ok',
@@ -495,18 +501,19 @@ function status(s) {
   $('#chat-next').href = needsSetup ? setupTarget : '#service-panel';
   $('#chat-next').textContent = needsSetup ? setupLabel : 'Service controls';
   $('#llama-chat-guidance').textContent = serviceURL ? 'Choose a model after opening the chat.'
-    : needsSetup ? 'Finish setup to open Llama Chat.' : serviceActive ? 'The browser chat will be available when the service is reachable.' : 'Start llama.cpp to open the browser chat.';
+    : needsSetup ? 'Finish setup to open Llama Chat.' : chatUnavailable || (serviceActive ? 'The service is starting.' : 'Start llama.cpp to open the browser chat.');
   $('#chat-restart-link').classList.toggle('hidden', !toolsMismatch);
   renderContextStatus(s);
 
   const links = $('#service-links');
   const chat = $('#overview-chat');
-  const serviceLinkKey = serviceURL?.href || String(serviceRunning);
+  const serviceLinkKey = serviceURL?.href || chatUnavailable || 'stopped';
   chat.classList.toggle('hidden', !serviceURL);
   nextButton.classList.toggle('hidden', Boolean(serviceURL && !serviceNeedsRestart));
   nextButton.classList.toggle('primary', !serviceURL || Boolean(serviceNeedsRestart));
   chat.classList.toggle('primary', Boolean(serviceURL && !serviceNeedsRestart));
   if (serviceURL) chat.href = serviceURL.href;
+  else chat.removeAttribute('href');
   renderChatTools(s, serviceURL);
   renderChatPrompts(s);
   if (links.dataset.endpoint !== serviceLinkKey) {
@@ -523,9 +530,7 @@ function status(s) {
         links.append(link);
       }
     } else {
-      links.textContent = serviceRunning
-        ? 'Open the dashboard on the host computer, or apply network access and restart the service.'
-        : 'Chat and API links appear once llama.cpp is ready.';
+      links.textContent = chatUnavailable || 'Chat and API links appear once llama.cpp is ready.';
     }
   }
   $('#searxng-state').textContent = searchRunning ? 'SearXNG is running in Docker.'
@@ -639,6 +644,7 @@ function renderChatTools(state, serviceURL) {
   for (const chat of $$('[data-open-llama-chat]')) {
     chat.classList.toggle('hidden', !serviceURL);
     if (serviceURL) chat.href = serviceURL.href;
+    else chat.removeAttribute('href');
   }
   setReadiness('llama-chat-readiness', serviceURL ? 'ok' : 'neutral', serviceURL ? 'Ready to open' : 'Start llama.cpp first');
   renderChatToolStates(state);

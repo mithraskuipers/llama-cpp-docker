@@ -9,6 +9,8 @@ settings; the browser is another presentation of the same workflow.
 from __future__ import annotations
 
 import html
+import errno
+import ipaddress
 import io
 import json
 import base64
@@ -647,6 +649,8 @@ class Dashboard:
         self._websearch_profiles_cache: dict[str, Any] = {"profiles": [], "error": "", "platform": "windows" if self.manager.windows else "linux"}
         self._opencode_profiles_cache: dict[str, Any] = {"profiles": [], "error": "", "platform": "windows" if self.manager.windows else "linux"}
         if readiness_source is not None:
+            self.manager.cli_args = readiness_source.cli_args
+            self.manager.allow_unverified_install = readiness_source.allow_unverified_install
             self.manager.gpu_cache = readiness_source.gpu_cache
             self.manager.gpu_error = readiness_source.gpu_error
             self.manager.cuda_diagnostics = dict(readiness_source.cuda_diagnostics)
@@ -1001,6 +1005,7 @@ class Dashboard:
             "saved_bind": env.get("LLAMA_BIND", "127.0.0.1"),
             "running_bind": self.manager.container_bind(container),
             "port": port or env.get("LLAMA_PORT", ""),
+            "published_port": port,
             "docker": "Ready · Linux engine + Compose v2" if not docker_issues else docker_issues[0],
             "gpu": gpu[0].get("name", "NVIDIA GPU detected") if gpu else "CPU available",
             "nvidia_driver": gpu[0].get("driver", "") if gpu else "",
@@ -2009,17 +2014,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({"error": "Unknown action"}, 400)
 
 
-def _free_port(preferred: int, bind: str) -> int:
-    if not 1 <= preferred <= 65535:
-        preferred = 8765
+def _listen(bind: str, preferred: int, handler: type[Handler]) -> ThreadingHTTPServer:
+    """Reserve the port by starting the listener, with fallback on port conflicts."""
     for offset in range(100):
         port = (preferred - 1 + offset) % 65535 + 1
         try:
-            with socket.socket() as sock:
-                sock.bind((bind, port)); return port
-        except OSError:
-            continue
-    raise OSError("Could not find a free web dashboard port")
+            return ThreadingHTTPServer((bind, port), handler)
+        except OSError as exc:
+            if exc.errno not in (errno.EADDRINUSE, errno.EACCES) and getattr(exc, "winerror", None) not in (10013, 10048):
+                raise
+            if offset == 99:
+                raise
+    raise OSError("No dashboard port found")
 
 
 def run(manager: Manager, *, network: bool = False) -> int:
@@ -2029,38 +2035,70 @@ def run(manager: Manager, *, network: bool = False) -> int:
         preferred = int(manager.env().get("LLAMA_MANAGER_PORT", "8765"))
     except ValueError:
         preferred = 8765
-    port = _free_port(preferred, bind)
-    server = ThreadingHTTPServer((bind, port), Handler)
-    Handler.dashboard = dashboard
-    Handler.network_password = secrets.token_urlsafe(24) if network else None
-    url = f"http://localhost:{port}/"
-    manager.say(f"Browser manager ready at {url}", "green")
-    if network:
-        manager.say(f"LAN manager address: http://{_lan_address()}:{port}/", "green")
-        manager.say("LAN manager username: llama", "yellow")
-        manager.say(f"LAN manager password (this session only): {Handler.network_password}", "yellow")
-        manager.say("Use this only on a trusted LAN; HTTP does not encrypt credentials. Prefer a VPN or HTTPS reverse proxy.", "yellow")
-        manager.say("Allow the dashboard port through Windows Firewall if another device cannot connect.", "yellow")
-    manager.set_env({"LLAMA_MANAGER_PORT": str(port)})
-    try:
-        webbrowser.open(url)
-    except OSError:
+    if not 1 <= preferred <= 65535:
+        preferred = 8765
+
+    class DashboardHandler(Handler):
         pass
-    manager.say("The dashboard stays available until you stop this launcher with Ctrl+C.", "cyan")
+
+    DashboardHandler.dashboard = dashboard
+    DashboardHandler.network_password = secrets.token_urlsafe(24) if network else None
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        manager.say("Browser manager stopped.", "gray")
-    finally:
-        server.server_close()
+        server = _listen(bind, preferred, DashboardHandler)
+    except OSError as exc:
+        manager.say(f"The browser manager could not listen on {bind} starting at port {preferred}. {exc}", "red")
+        return 1
+    with server:
+        port = server.server_port
+        url = f"http://127.0.0.1:{port}/"
+        manager.say(f"Browser manager on this computer: {url}", "green")
+        if port != preferred:
+            manager.say(f"Manager port {preferred} is unavailable. Use port {port} for this launch.", "yellow")
+        if network:
+            addresses = _lan_addresses()
+            for address in addresses:
+                manager.say(f"LAN manager address: http://{address}:{port}/", "green")
+            if not addresses:
+                manager.say("No LAN address was detected. Use the local URL above until this computer is connected to the LAN.", "yellow")
+            manager.say("LAN manager username: llama", "yellow")
+            manager.say(f"LAN manager password (this session only): {DashboardHandler.network_password}", "yellow")
+            manager.say("The manager and Llama Chat use different ports. Start or restart llama.cpp in the manager to make Llama Chat reachable.", "cyan")
+            manager.say("Use network mode only on a trusted LAN. Allow the displayed manager port through the host firewall if needed.", "yellow")
+        try:
+            manager.set_env({"LLAMA_MANAGER_PORT": str(port)})
+        except OSError as exc:
+            manager.say(f"Could not save the manager port. The listener is available for this session. {exc}", "yellow")
+
+        dashboard.start_operation("Checking system requirements",
+                                  lambda: dashboard.manager.requirements_preflight(interactive=False))
+        threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+        manager.say("Keep this launcher open while using the browser manager. Press Ctrl+C to stop the dashboard.", "cyan")
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            manager.say("Browser manager stopped.", "gray")
     return 0
 
 
-def _lan_address() -> str:
+def _lan_addresses() -> list[str]:
+    candidates: list[str] = []
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.connect(("8.8.8.8", 80)); value = sock.getsockname()[0]
-            if value and not value.startswith("127."): return value
+            sock.connect(("8.8.8.8", 80))
+            candidates.append(sock.getsockname()[0])
     except OSError:
         pass
-    return socket.gethostbyname(socket.gethostname())
+    try:
+        candidates.extend(entry[4][0] for entry in socket.getaddrinfo(
+            socket.gethostname(), None, socket.AF_INET, socket.SOCK_STREAM))
+    except OSError:
+        pass
+    addresses = []
+    for value in dict.fromkeys(candidates):
+        try:
+            address = ipaddress.IPv4Address(value)
+        except ValueError:
+            continue
+        if not (address.is_loopback or address.is_link_local or address.is_unspecified or address.is_multicast):
+            addresses.append(value)
+    return addresses

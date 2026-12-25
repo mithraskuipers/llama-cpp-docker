@@ -21,7 +21,7 @@ label{display:block;color:var(--muted);font-size:12px;font-weight:600;margin:12p
 /* Workspace chrome, layout and interaction states. */
 :root{--canvas:#f3f5f8;--surface:#fff;--line:#e4e8ef;--text:#20242c;--muted:#606b7b;--blue:#2267ce}
 body{background:var(--canvas)}
-[hidden]{display:none!important}
+[hidden],.hidden{display:none!important}
 .skip-link{position:fixed;top:8px;left:8px;z-index:100;padding:8px 14px;background:#fff;border-radius:8px;transform:translateY(-150%)}
 .skip-link:focus{transform:none}
 .studio{display:grid;grid-template-columns:224px minmax(0,1fr);min-height:100vh}
