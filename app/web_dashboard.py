@@ -43,7 +43,7 @@ import opencode_diagnostics
 import opencode_context
 from llama_chat import (
     DEFAULT_PROMPTS, TOOLS as CHAT_TOOLS, TOOL_PROBES,
-    active_prompts, active_tool_names, chat_tools_allowed, chat_ui_settings, clear_tool_settings, default_tool_names, local_binding, probe_model, probe_tool,
+    active_prompts, active_tool_names, chat_tools_allowed, chat_ui_settings, clear_tool_settings, container_name, default_tool_names, local_binding, probe_model, probe_tool,
     requested_tools, save_prompt, save_tool_name, saved_prompts, saved_tool_names, validate_prompt, validate_tool_name,
 )
 
@@ -95,6 +95,10 @@ PAGE = r'''<!doctype html>
 </aside>
 <div class="studio-content"><header><div class="header-inner"><div class="brand-copy"><h1 id="workspace-title">Overview</h1></div><div class="global-readiness attention" id="global-readiness"><span class="status-dot"></span><span id="global-readiness-label">Checking setup</span></div></div><div class="activity-ribbon"><div class="activity-live"><span id="activity-led" class="activity-led" aria-hidden="true"></span><div id="operation" class="op" aria-live="polite">Manager open. Reviewing system readiness.</div></div><div id="activity-preview" class="activity-latest">Waiting for activity.</div><div id="desktop-activity-slot"><button type="button" class="activity-toggle" id="activity-toggle" aria-controls="activity-panel" aria-expanded="false"><span id="activity-toggle-label">Show activity</span><span id="activity-unread" class="activity-unread" hidden>New</span></button></div></div></header>
 <main id="workspace-main" tabindex="-1">
+<aside id="restart-notice" class="restart-notice" aria-label="Pending service changes" hidden>
+  <div><strong>llama.cpp restart required</strong><p id="restart-notice-detail" aria-live="polite"></p></div>
+  <button type="button" id="restart-review">Review restart</button>
+</aside>
 <section class="studio-hero page-target" id="overview" data-workspace="overview">
   <div class="hero-copy">
     <h2 id="overview-heading">Set up local inference</h2>
@@ -463,7 +467,7 @@ PAGE = r'''<!doctype html>
   <div class="actions"><button id="context-go-to-service" type="button" class="hidden">Go to next step</button><button type="button" id="context-check">Check live model context</button></div>
   <p id="context-check-result" class="muted small" role="status"></p>
   <p class="muted small"><a href="#opencode-context">Sync the saved context to an OpenCode profile</a></p>
-  <p class="muted small">If llama.cpp is running, applying a changed context restarts it and interrupts active requests. Each chat uses the live limit of its loaded model.</p>
+  <p class="muted small">A saved context takes effect when llama.cpp next starts. You can restart a running service after saving.</p>
 </section>
 <section class="card page-target" id="hf-settings-panel" data-workspace="settings" aria-labelledby="hf-settings-title">
   <div class="section-head"><h2 id="hf-settings-title">Hugging Face access</h2><span id="hf-token-state" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
@@ -521,6 +525,17 @@ PAGE = r'''<!doctype html>
       <button type="button" id="cleanup-cancel">Cancel</button>
       <button type="submit" class="danger-filled" id="cleanup-confirm" disabled></button>
     </div>
+  </form>
+</dialog>
+<dialog id="restart-dialog" class="cleanup-dialog" aria-labelledby="restart-dialog-title" aria-describedby="restart-dialog-detail">
+  <div class="cleanup-dialog-body">
+    <h2 id="restart-dialog-title">Apply saved changes</h2>
+    <p id="restart-dialog-detail" class="muted"></p>
+    <p id="restart-opencode" class="muted" hidden></p>
+  </div>
+  <form method="dialog" class="cleanup-dialog-actions">
+    <button type="submit" id="restart-later" autofocus>Later</button>
+    <button type="button" class="primary" id="restart-now">Restart llama.cpp</button>
   </form>
 </dialog>
 <script>
@@ -964,6 +979,23 @@ class Dashboard:
         runtime = self.manager.container_env(container)
         selected_image = self.manager.image_for(profile, mode)
         image_installed = selected_image in images
+        loaded_tools = list(filter(None, runtime.get("LLAMA_CHAT_TOOLS", "").split(",")))
+        saved_tools = requested_tools(env)
+        image_changed = False
+        rag_runtime_changed = False
+        if state.get("Running") and image_installed:
+            running_image = (container or {}).get("Config", {}).get("Image", "")
+            image_changed = running_image != selected_image
+            if not image_changed and (container or {}).get("Image"):
+                image = self.manager.docker("image", "inspect", "--format", "{{.Id}}", selected_image, quiet=True, timeout=5)
+                image_changed = image.returncode == 0 and bool(image.stdout.strip()) and image.stdout.strip() != container["Image"]
+        if state.get("Running") and "rag" in loaded_tools and "rag" in saved_tools:
+            from rag import RagManager
+            connector = self.manager.docker("container", "inspect", "--format", "{{.Image}}", container_name("rag"), quiet=True, timeout=5)
+            rag_image = self.manager.docker("image", "inspect", "--format", "{{.Id}}", RagManager(self.manager).selected_image(),
+                                            quiet=True, timeout=5)
+            rag_runtime_changed = (connector.returncode == 0 and rag_image.returncode == 0
+                                   and connector.stdout.strip() != rag_image.stdout.strip())
         model = env.get("LLAMA_MODEL", "")
         router_mode = env.get("LLAMA_ROUTER_MODE", "false").lower() in ("true", "yes", "1", "on")
         if not container:
@@ -1012,12 +1044,14 @@ class Dashboard:
             "backend_profile": profile,
             "image_mode": mode,
             "image_installed": image_installed,
+            "server_image_changed": image_changed,
             "model": model,
             "running_model": runtime.get("LLAMA_MODEL", ""),
             "router_mode": router_mode,
             "download_checkpoints": self.download_checkpoints(),
             "running_router_mode": self.manager.container_uses_router(container),
             "hugging_face_token_saved": bool(env.get("HF_TOKEN")),
+            "hugging_face_restart_pending": "HF_TOKEN" in env and env["HF_TOKEN"] != runtime.get("HF_TOKEN", ""),
             "context": env.get("LLAMA_CTX", "8192"),
             "running_context": runtime.get("LLAMA_CTX", "8192"),
             "saved_bind": env.get("LLAMA_BIND", "127.0.0.1"),
@@ -1034,9 +1068,10 @@ class Dashboard:
             "integrations": dict(self.integration_state),
             "searxng": self.websearch_status(),
             "chat_tools": {
-                "saved": sorted(requested_tools(env)),
+                "saved": sorted(saved_tools),
                 "attempted": list(filter(None, runtime.get("LLAMA_CHAT_REQUESTED_TOOLS", "").split(","))),
-                "loaded": list(filter(None, runtime.get("LLAMA_CHAT_TOOLS", "").split(","))),
+                "loaded": loaded_tools,
+                "rag_runtime_changed": rag_runtime_changed,
                 "local_only": local_binding(env),
                 "permitted": chat_tools_allowed(env, self.manager.lan_chat_key),
                 "lan_enabled": bool(self.manager.lan_chat_key),
@@ -1370,10 +1405,6 @@ class Dashboard:
             if scope == "search":
                 remove += ("SEARXNG_PORT", "SEARXNG_IMAGE")
             manager.set_env({}, remove=remove)
-            chat_ok = True
-            if refresh_chat:
-                self.log(f"Restarting llama.cpp to clear the {label} tool from Llama Chat.")
-                chat_ok = manager.start_service(restart=True, force=True)
             clear_tool_settings(scope)
             if reinstall:
                 installed = (self.run_websearch_service("start") if scope == "search"
@@ -1386,9 +1417,8 @@ class Dashboard:
                 message = f"{label} was reinstalled. {next_steps}"
             else:
                 message = f"{label} was removed."
-            if not chat_ok:
-                self.log(f"{message} llama.cpp could not restart. Review the Service page before opening Llama Chat.")
-                return False
+            if refresh_chat:
+                self.log(f"Restart llama.cpp when ready to clear the {label} tool from Llama Chat.")
             self.log(f"{message} Restart any open OpenCode sessions to refresh their tools.")
             return True
         finally:

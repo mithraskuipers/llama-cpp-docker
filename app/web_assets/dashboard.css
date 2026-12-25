@@ -359,3 +359,6 @@ button.danger-filled:hover:not(:disabled){background:#9e1d2e;border-color:#89192
 @media (max-width:720px), (max-width:1000px) and (max-height:540px) and (pointer:coarse) {
   .model-download-head button,.file-row .file-delete{min-height:44px}
 }
+
+.restart-notice{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin:0 0 16px;padding:12px 16px;border:1px solid #f0ddbd;border-radius:12px;background:#fff7eb;color:var(--text)}
+.restart-notice p{margin:4px 0 0;color:var(--muted);font-size:13px}

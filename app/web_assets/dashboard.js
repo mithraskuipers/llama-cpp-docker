@@ -316,6 +316,9 @@ function status(s) {
     $('#mode').value = s.image_mode || 'prebuilt';
     imageChoiceInitialized = true;
   }
+  if (!backendProfileEdited) {
+    $('#profile').value = !s.image_installed && !s.service_running && s.cuda_ready ? 'cuda' : s.backend_profile || 'cpu';
+  }
   if (backendChoicePending && s.backend_profile === $('#profile').value && s.image_mode === $('#mode').value) {
     backendChoicePending = false;
   }
@@ -347,8 +350,8 @@ function status(s) {
   const serviceFailed = s.service_state === 'FAILED';
   const serviceStarting = serviceActive && s.service_state === 'STARTING';
   const modelValue = s.router_mode ? 'Model library' : s.model || 'Not selected';
-  const imageMismatch = Boolean(s.running_image && s.image_installed && s.running_image !== s.image);
-  const routerMismatch = serviceRunning && s.router_mode !== s.running_router_mode;
+  const imageMismatch = Boolean(s.server_image_changed);
+  const routerMismatch = serviceActive && s.router_mode !== s.running_router_mode;
   const contextMismatch = serviceActive && s.running_context !== s.context;
   const bindMismatch = serviceActive && s.running_bind && s.saved_bind !== s.running_bind;
   const savedTools = [...(s.chat_tools?.saved || [])].sort().join(',');
@@ -358,16 +361,20 @@ function status(s) {
     s.chat_tools?.prompts?.[tool] && s.chat_tools.prompts[tool] !== s.chat_tools.active_prompts?.[tool]);
   const staleToolNames = (s.chat_tools?.loaded || []).some(tool =>
     s.chat_tools?.names?.[tool] && s.chat_tools.names[tool] !== (s.chat_tools.active_names?.[tool] || s.chat_tools.default_names?.[tool]));
-  const toolsMismatch = serviceRunning && (s.chat_tools?.lan_settings_pending || staleMcpDefault || staleTriggerPhrases || staleToolNames ||
+  const toolsMismatch = serviceActive && (s.chat_tools?.lan_settings_pending || staleMcpDefault || staleTriggerPhrases || staleToolNames ||
     (savedTools !== attemptedTools && Boolean((s.chat_tools?.permitted ?? s.chat_tools?.local_only) || attemptedTools)));
-  const serviceNeedsRestart = serviceRunning && (imageMismatch || routerMismatch || contextMismatch || bindMismatch || toolsMismatch);
-  const restartDetail = contextMismatch && routerMismatch
-    ? 'Restart llama.cpp to apply the saved context window and model library settings.'
-    : contextMismatch ? 'Restart llama.cpp to apply the saved context window of ' + s.context + ' tokens.'
-    : routerMismatch ? 'Restart llama.cpp to apply the saved model library setting.'
-    : bindMismatch ? 'Restart llama.cpp to apply the saved network access setting.'
-    : toolsMismatch ? 'Restart llama.cpp to apply the saved Llama Chat tools.'
-    : '';
+  const reasons = serviceActive ? {
+    image: imageMismatch && 'server image',
+    router: routerMismatch && 'model library',
+    context: contextMismatch && 'context window',
+    network: bindMismatch && 'network access',
+    tools: toolsMismatch && 'Llama Chat tools',
+    rag: s.chat_tools?.rag_runtime_changed && 'Local RAG runtime',
+    hf: s.hugging_face_restart_pending && 'Hugging Face access'
+  } : {};
+  const serviceNeedsRestart = Object.values(reasons).some(Boolean);
+  const restartDetail = serviceNeedsRestart ? 'Restart llama.cpp to apply the saved changes.' : '';
+  renderRestartState(reasons);
   const imageDetail = backendChoicePending
     ? 'Selection changed; install to apply'
     : !s.image_installed
@@ -474,6 +481,9 @@ function status(s) {
   $('#image-guidance').textContent = needsImage
     ? (systemReady ? 'Install the selected server image to continue.' : 'Review the system checks before installing.')
     : 'The selected server image is installed.';
+  if (needsImage && systemReady && selectedProfile === 'cuda' && !backendProfileEdited && !s.image_installed) {
+    $('#image-guidance').textContent = 'Docker can use your NVIDIA GPU. CUDA GPU is selected. You can still choose CPU.';
+  }
   $('#image-form button[type=submit]').textContent = needsImage ? 'Install server image' : 'Reinstall selected image';
   $('#requirements-next').classList.toggle('hidden', !systemReady);
   $('#setup-next').classList.toggle('hidden', needsImage || !systemReady);
@@ -507,7 +517,7 @@ function status(s) {
   $('#chat-next').textContent = needsSetup ? setupLabel : 'Service controls';
   $('#llama-chat-guidance').textContent = serviceURL ? 'Choose a model after opening the chat.'
     : needsSetup ? 'Finish setup to open Llama Chat.' : chatUnavailable || (serviceActive ? 'The service is starting.' : 'Start llama.cpp to open the browser chat.');
-  $('#chat-restart-link').classList.toggle('hidden', !toolsMismatch);
+  $('#chat-restart-link').classList.toggle('hidden', !toolsMismatch && !reasons.rag);
   renderContextStatus(s);
 
   const links = $('#service-links');
@@ -609,8 +619,6 @@ function renderContextStatus(s) {
   const settingsMessage = hasDraft ? 'Unsaved selection: ' + selected.toLocaleString() + ' tokens. Saved: ' + tokens + ' tokens.'
     : next ? 'Saved context: ' + tokens + ' tokens. ' + next.detail
     : 'The running service is configured for ' + tokens + ' tokens. The model and request slots determine the context available to each request.';
-  const restart = s.service_running && selected !== Number(s.running_context);
-  $('#context-save').textContent = restart ? 'Save and restart' : 'Save context';
   const feedback = $('#context-next-step');
   if (feedback.textContent !== settingsMessage) feedback.textContent = settingsMessage;
   const jump = $('#context-go-to-service');
@@ -841,6 +849,7 @@ function syncActionButtons() {
   const serviceBlocked = !$('#service-next').classList.contains('hidden') &&
     $('#service-next').getAttribute('href') !== '#activity-panel';
   for (const button of $$('button')) {
+    if (['restart-review', 'restart-now', 'restart-later'].includes(button.id)) continue;
     if (button.closest('[data-chat-prompt], [data-chat-name]') || button.dataset.chatCopy) continue;
     if (['workspace-menu', 'activity-toggle', 'activity-close', 'activity-follow', 'copy-log', 'clear-log', 'overview-next'].includes(button.id)) continue;
     if (button.id === 'cleanup-confirm') {
@@ -1139,7 +1148,11 @@ function emphasizeModelStep() {
   modelChoicePending = true;
   status(window.currentStatus);
 }
-$('#profile').onchange = backendSelectionChanged;
+let backendProfileEdited = false;
+$('#profile').onchange = () => {
+  backendProfileEdited = true;
+  backendSelectionChanged();
+};
 $('#mode').onchange = backendSelectionChanged;
 $('#model').addEventListener('input', emphasizeModelStep);
 document.addEventListener('click', event => {
@@ -1150,6 +1163,10 @@ function operation(result) {
   const blocked = result.status === 'blocked';
   const warning = result.status === 'warning';
   busy = Boolean(result.running);
+  if (restartOffer && !result.running && result.started >= restartOffer.started) {
+    if (result.started === restartOffer.started && result.success === true) restartOffer.completed = true;
+    else restartOffer = null;
+  }
   if (actionPending && expectedOperation !== null && result.started >= expectedOperation) {
     actionPending = false;
     expectedOperation = null;
@@ -1211,10 +1228,16 @@ function operation(result) {
       if (completed && name === 'rag-search') renderRagResults(started);
       showActionFeedback(node, message, tone);
       if (completed && name === 'rag-setup') ragComputeDraft = false;
+      if (completed && name === 'reset') {
+        backendProfileEdited = false;
+        imageChoiceInitialized = false;
+        backendChoicePending = false;
+      }
     }
     localOperation = null;
   }
   finishContextSave(result);
+  updateRestartButtons();
   syncActionButtons();
 }
 function models(items) {
@@ -1331,6 +1354,59 @@ function showActionFeedback(node, message, tone = 'neutral') {
   node.dataset.tone = tone;
   node.hidden = false;
 }
+const restartAfterAction = {
+  install:'image', context:'context', 'hf-token-save':'hf', 'hf-token-remove':'hf',
+  'chat-tool':'tools', 'chat-prompt':'tools', 'chat-tool-name':'tools', 'rag-setup':'rag',
+  'remove-rag':'tools', 'remove-search':'tools', 'reinstall-rag':'tools', 'reinstall-search':'tools',
+  opencode:'router', 'opencode-undo':'router'
+};
+const restartDialog = $('#restart-dialog');
+let restartReasons = {};
+let restartOffer = null;
+function restartSummary() {
+  return new Intl.ListFormat('en').format(Object.values(restartReasons).filter(Boolean));
+}
+function updateRestartButtons() {
+  const state = window.currentStatus;
+  $('#restart-now').disabled = busy || actionPending || !restartSummary() || !state?.image_installed ||
+    (!state.model && !state.router_mode);
+}
+function showRestartDialog(profile) {
+  const summary = restartSummary();
+  $('#restart-dialog-title').textContent = summary ? 'Restart llama.cpp?' : 'Apply OpenCode changes';
+  $('#restart-dialog-detail').textContent = summary
+    ? 'Restart llama.cpp to apply changes to ' + summary + '. Active chats and requests will be interrupted.'
+    : 'Your changes are saved.';
+  if (summary && !window.currentStatus?.image_installed) {
+    $('#restart-dialog-detail').textContent += ' Install the selected server image first.';
+  } else if (summary && !window.currentStatus?.model && !window.currentStatus?.router_mode) {
+    $('#restart-dialog-detail').textContent += ' Choose a model before restarting.';
+  }
+  $('#restart-opencode').hidden = !profile;
+  if (profile) $('#restart-opencode').textContent = 'Restart OpenCode in ' + profile + ' or open a new session there to apply its changes.';
+  $('#restart-now').hidden = !summary;
+  $('#restart-later').textContent = summary ? 'Later' : 'Done';
+  updateRestartButtons();
+  restartDialog.showModal();
+}
+function renderRestartState(reasons) {
+  restartReasons = reasons;
+  const summary = restartSummary();
+  $('#restart-notice').hidden = !summary;
+  const detail = summary ? 'Saved changes waiting to apply to ' + summary + '.' : '';
+  if ($('#restart-notice-detail').textContent !== detail) $('#restart-notice-detail').textContent = detail;
+  updateRestartButtons();
+  if (!restartOffer?.completed || busy || actionPending || $('dialog[open]')) return;
+  const {reason, profile} = restartOffer;
+  restartOffer = null;
+  if (reasons[reason] || profile) showRestartDialog(profile);
+}
+$('#restart-review').onclick = () => showRestartDialog();
+$('#restart-now').onclick = () => {
+  if ($('#restart-now').disabled) return;
+  restartDialog.close();
+  action('restart');
+};
 async function action(name, data = {}) {
   if (busy || actionPending) return;
   actionPending = true;
@@ -1384,6 +1460,10 @@ async function action(name, data = {}) {
     }
     if (!Number.isFinite(result.started)) throw new Error('Missing operation acknowledgement');
     expectedOperation = result.started;
+    const reason = restartAfterAction[name];
+    if (reason || integrationProfile) {
+      restartOffer = {started: result.started, reason, profile: integrationProfile?.Label, completed:false};
+    }
     if (feedback) localOperation = {name, node:feedback, started:result.started};
     if (integrationProfile) integrationOperation = {name, profile:integrationProfile, started:result.started};
     if (name === 'model' && window.currentStatus?.router_mode) modelChoicePending = false;
@@ -1448,7 +1528,6 @@ $('#hf-token-remove').onclick = () => {
   if (confirm('Remove the saved Hugging Face token from this computer?')) action('hf-token-remove');
 };
 $('#image-form').onsubmit=e=>{e.preventDefault();action('install',{profile:$('#profile').value,mode:$('#mode').value,allow_unverified:$('#install-allow-unverified').checked})};
-$('#profile').onchange=backendSelectionChanged;$('#mode').onchange=backendSelectionChanged;
 $('#recheck-cuda').onclick=()=>action('check-cuda');
 $('#copy-cuda-test').onclick=async()=>{let command=window.currentStatus?.cuda_diagnostics?.test_command||'';if(!command){alert('The CUDA test command is not available until an NVIDIA GPU is detected.');return}try{await navigator.clipboard.writeText(command);alert('GPU test command copied. Run it in Windows PowerShell to verify the Docker GPU handoff.')}catch(e){prompt('Copy this GPU test command into Windows PowerShell:',command)}};
 function contextSelectionChanged() {
@@ -1465,7 +1544,7 @@ $('#settings-form').onsubmit = event => {
     $('#context').focus();
     return;
   }
-  action(window.currentStatus?.service_running ? 'context-apply' : 'context', {context});
+  action('context', {context});
 };
 const cleanupReviews = {
   'delete-model': {title:'Delete this model file?', phrase:'DELETE MODEL', button:'Delete model file'},
@@ -1473,13 +1552,13 @@ const cleanupReviews = {
   'clear-cache': {title:'Remove downloaded models?', phrase:'DELETE DOWNLOADS', button:'Remove downloaded models',
     detail:'Removes tool-managed model downloads and cached files. Your manually added models stay.'},
   'remove-rag': {title:'Completely remove Local RAG?', phrase:'REMOVE RAG', button:'Remove Local RAG',
-    detail:'Removes Local RAG containers and images, the index, cached embedding model, folder settings and managed connections. Source documents stay. llama.cpp restarts if this tool is active. Restart open OpenCode sessions afterward.'},
+    detail:'Removes Local RAG containers and images, the index, cached embedding model, folder settings and managed connections. Source documents stay. Restart llama.cpp afterward if this tool was active. Restart open OpenCode sessions afterward.'},
   'remove-search': {title:'Completely remove Web Search?', phrase:'REMOVE SEARCH', button:'Remove Web Search',
-    detail:'Removes SearXNG and Web Search connector containers and images, local search data and settings, and managed connections. llama.cpp restarts if this tool is active. Restart open OpenCode sessions afterward.'},
+    detail:'Removes SearXNG and Web Search connector containers and images, local search data and settings, and managed connections. Restart llama.cpp afterward if this tool was active. Restart open OpenCode sessions afterward.'},
   'reinstall-rag': {title:'Reinstall Local RAG from scratch?', phrase:'REINSTALL RAG', button:'Reinstall Local RAG',
-    detail:'Removes the Local RAG index, folder settings, embedding cache, Docker resources and managed connections. Your source documents stay. The selected runtime is rebuilt. Choose your folders, build a new index and reconnect your apps afterward. llama.cpp restarts if this tool is active.'},
+    detail:'Removes the Local RAG index, folder settings, embedding cache, Docker resources and managed connections. Your source documents stay. The selected runtime is rebuilt. Choose your folders, build a new index and reconnect your apps afterward. Restart llama.cpp afterward if this tool was active.'},
   'reinstall-search': {title:'Reinstall Web Search from scratch?', phrase:'REINSTALL SEARCH', button:'Reinstall Web Search',
-    detail:'Removes the existing SearXNG data, settings, Docker resources and managed connections, then installs and starts a fresh SearXNG service. Reconnect your apps afterward. llama.cpp restarts if this tool is active.'},
+    detail:'Removes the existing SearXNG data, settings, Docker resources and managed connections, then installs and starts a fresh SearXNG service. Reconnect your apps afterward. Restart llama.cpp afterward if this tool was active.'},
   uninstall: {title:'Remove the llama.cpp server?', phrase:'REMOVE SERVER', button:'Remove server',
     detail:'Removes the llama.cpp container and project server images. Your models, settings, Local RAG and Web Search stay.'},
   reset: {title:'Uninstall everything?', phrase:'UNINSTALL ALL', button:'Uninstall everything',
