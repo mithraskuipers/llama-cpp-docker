@@ -252,9 +252,45 @@ def probe_tool(base: str, tool: str, name: str | None = None, *, api_key: str = 
     output = result.get("plain_text_response")
     if not isinstance(output, str) or not output.strip():
         raise ValueError("The connector returned no output.")
-    if tool == "search" and not ("https://" in output or "http://" in output):
-        raise ValueError("SearXNG returned no result links for the test search. Check its upstream engines.")
-    return "SearXNG returned search results." if tool == "search" else "The Local RAG index answered a search request."
+    if tool == "search":
+        sources = search_source_urls(output)
+        if not sources:
+            raise ValueError("SearXNG returned no usable sources for the test search. Check its upstream engines and JSON search settings.")
+        label = "source" if len(sources) == 1 else "sources"
+        return f"SearXNG returned {len(sources)} usable {label}. First source: {sources[0]}"
+    return "The Local RAG index answered a search request."
+
+
+def search_source_urls(text: str) -> list[str]:
+    """Only count result URLs, never a URL mentioned in an error or query."""
+    return list(dict.fromkeys(re.findall(r"^\s*(?:\*\*)?URL:(?:\*\*)?[ \t]+(https?://[^\s<>]+)", text, re.MULTILINE)))
+
+
+def recent_search_results(messages: Any, tool_name: str) -> list[str]:
+    """Read search tool results from this turn, matched by the call ID."""
+    if not isinstance(messages, list):
+        return []
+    calls = set()
+    results = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        if role == "user":
+            calls.clear()
+            results.clear()
+        elif role == "assistant" and isinstance(message.get("tool_calls"), list):
+            for call in message["tool_calls"]:
+                if isinstance(call, dict) and isinstance(call.get("id"), str) and isinstance(call.get("function"), dict):
+                    if call["function"].get("name") == tool_name:
+                        calls.add(call["id"])
+        elif role == "tool" and isinstance(message.get("tool_call_id"), str) and message["tool_call_id"] in calls:
+            content = message.get("content")
+            if isinstance(content, list):
+                content = "\n".join(part["text"] for part in content if isinstance(part, dict)
+                                    and part.get("type") == "text" and isinstance(part.get("text"), str))
+            results.append(content if isinstance(content, str) else "")
+    return results
 
 
 def probe_model(base: str, router: bool, *, api_key: str = "") -> dict[str, str]:

@@ -195,9 +195,30 @@ class BrowserChatTests(unittest.TestCase):
             self.assertEqual(self.request(manager, "/tools", headers=browser, body=json.dumps(approved).encode())[0], 200)
             self.assertEqual(received, [("/tools", "fixture-conversation", {"tool": name, "params": {"query": "find Python docs"}})])
 
-            messages.append({"role": "tool", "content": "https://docs.python.org/"})
+            messages.extend([
+                {"role": "assistant", "tool_calls": [call]},
+                {"role": "tool", "tool_call_id": call["id"],
+                 "content": "Web Search sources (1)\n\n[1] Python\nURL: https://docs.python.org/\nSnippet: Official Python documentation."},
+            ])
+            body["tools"] = [{"type": "function", "function": {"name": name}}]
             self.assertEqual(self.request(manager, "/v1/chat/completions", headers=browser, body=json.dumps(body).encode())[0], 200)
-            self.assertEqual(received[-1][0], "/v1/chat/completions")
+            path, conversation, continuation = received[-1]
+            self.assertEqual(path, "/v1/chat/completions")
+            self.assertEqual(conversation, "fixture-conversation")
+            self.assertIn("Cite the exact source URLs", continuation["messages"][0]["content"])
+            self.assertIn("https://docs.python.org/", continuation["messages"][-1]["content"])
+            self.assertEqual(continuation["tools"], [])
+
+            calls_before = len(received)
+            messages[-1]["content"] = '{"error":"SearXNG returned no results. Check https://example.com/help"}'
+            status, _, reply = self.request(manager, "/v1/chat/completions", headers=browser, body=json.dumps(body).encode())
+            self.assertEqual(status, 200)
+            self.assertIn(b"Web Search returned no usable sources", reply)
+            self.assertEqual(len(received), calls_before)
+
+            messages.append({"role": "user", "content": "Tell me a joke"})
+            self.assertEqual(self.request(manager, "/v1/chat/completions", headers=browser, body=json.dumps(body).encode())[0], 200)
+            self.assertEqual(received[-1][2]["messages"][0]["role"], "user")
 
 
 class SearchServer(BaseHTTPRequestHandler):

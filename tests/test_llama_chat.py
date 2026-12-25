@@ -67,7 +67,7 @@ class ChatToolTests(unittest.TestCase):
         self.assertEqual(restart.kwargs["env"]["LLAMA_CHAT_ALLOW_UNAUTHENTICATED_TOOLS"], "false")
         self.assertTrue(all(call.kwargs["env"] is None for call in run.call_args_list[:-1]))
 
-    @patch("llama_chat._post_json", return_value={"plain_text_response": "https://www.python.org/"})
+    @patch("llama_chat._post_json", return_value={"plain_text_response": "URL: https://www.python.org/"})
     def test_live_tool_check_uses_the_running_servers_key(self, post):
         llama_chat.probe_tool("http://127.0.0.1:8080", "search", api_key="fixture")
         self.assertEqual(post.call_args.kwargs["api_key"], "fixture")
@@ -75,13 +75,13 @@ class ChatToolTests(unittest.TestCase):
     @patch("llama_chat._post_json")
     def test_search_requires_results_and_checks_the_browser_route(self, post):
         base = "http://127.0.0.1:8080"
-        post.return_value = {"plain_text_response": "Python - https://www.python.org/"}
-        self.assertIn("returned search results", llama_chat.probe_tool(base, "search"))
+        post.return_value = {"plain_text_response": "Web Search sources (1)\n\n[1] Python\nURL: https://www.python.org/"}
+        self.assertIn("returned 1 usable source", llama_chat.probe_tool(base, "search"))
         self.assertEqual(post.call_args.args[1], "/tools")
         self.assertEqual(post.call_args.args[2]["tool"], "websearch_searxng_web_search")
         self.assertTrue(post.call_args.kwargs["conversation"])
-        post.return_value = {"plain_text_response": "No results found"}
-        with self.assertRaisesRegex(ValueError, "no result links"):
+        post.return_value = {"plain_text_response": "No results found. Check https://example.com/settings."}
+        with self.assertRaisesRegex(ValueError, "no usable sources"):
             llama_chat.probe_tool(base, "search")
         post.return_value = {"error": "SearXNG returned HTTP 403"}
         with self.assertRaisesRegex(ValueError, "HTTP 403"):
@@ -115,7 +115,7 @@ class ChatToolTests(unittest.TestCase):
             self.assertEqual(llama_chat.saved_prompts()["rag"], llama_chat.DEFAULT_PROMPTS["rag"])
             self.assertEqual(set(json.loads(config.read_text(encoding="utf-8"))["mcpServers"]), {"localrag"})
 
-    @patch("llama_chat._post_json", return_value={"plain_text_response": "https://www.python.org/"})
+    @patch("llama_chat._post_json", return_value={"plain_text_response": "URL: https://www.python.org/"})
     def test_search_diagnostic_calls_the_configured_function(self, post):
         llama_chat.probe_tool("http://127.0.0.1:8080", "search", "research_find")
         self.assertEqual(post.call_args.args[2]["tool"], "research_find")
