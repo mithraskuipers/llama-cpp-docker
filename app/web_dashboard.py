@@ -578,12 +578,16 @@ class WebManager(Manager):
     def read_key(self) -> str:
         return ""
 
-    def run(self, args: list[str], *, capture: bool = False, quiet: bool = False, timeout: int | None = None):  # type: ignore[override]
+    def run(
+        self, args: list[str], *, capture: bool = False, quiet: bool = False,
+        timeout: int | None = None, env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         if capture or quiet:
             try:
                 return subprocess.run(
                     args,
                     cwd=ROOT,
+                    env=env,
                     text=True,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
@@ -601,6 +605,7 @@ class WebManager(Manager):
             process = subprocess.Popen(
                 args,
                 cwd=ROOT,
+                env=env,
                 text=True,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,

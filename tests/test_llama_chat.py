@@ -2,6 +2,8 @@
 
 from pathlib import Path
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -10,6 +12,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import llama_chat
+import llama_manager
+from web_dashboard import WebManager
 
 
 class ChatToolTests(unittest.TestCase):
@@ -21,6 +25,32 @@ class ChatToolTests(unittest.TestCase):
         self.assertTrue(llama_chat.chat_tools_allowed(network, "fixture"))
         self.assertEqual(llama_chat.lan_api_key(local, "fixture"), "")
         self.assertEqual(llama_chat.lan_api_key(network, "fixture"), "fixture")
+
+    def test_dashboard_restart_passes_the_lan_key_to_compose(self):
+        manager = WebManager(lambda line: None)
+        manager.lan_chat_key = "test-chat-key"
+        env = {"LLAMA_BIND": "0.0.0.0", "LLAMA_PORT": "8080", "LLAMA_ROUTER_MODE": "true"}
+        compose = ["docker", "compose", "-f", "docker/docker-compose.yml"]
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(llama_manager, "ROOT", Path(directory)),
+            patch.dict(os.environ, {"LLAMA_PORT": "8080"}),
+            patch.multiple(manager, ensure_env=lambda: None, env=lambda: env, set_env=lambda _: None,
+                           inspect=lambda: None, selected_backend=lambda _: ("cpu", "prebuilt"),
+                           prepare_legacy_cache=lambda **_: None, compose=lambda *_: list(compose),
+                           container_port=lambda *_: "8080", published_host_ports=lambda: set(),
+                           port_in_use=lambda *_, **__: False, wait_ready=lambda: True),
+            patch.object(llama_chat.ChatTools, "prepare", return_value=["rag", "search"]),
+            patch("web_dashboard.subprocess.run", return_value=subprocess.CompletedProcess([], 0, "", "")) as run,
+        ):
+            self.assertTrue(manager.start_service(restart=True, force=True))
+
+        restart = run.call_args
+        self.assertIn("--force-recreate", restart.args[0])
+        self.assertIn("docker/docker-compose.chat.yml", restart.args[0])
+        self.assertEqual(restart.kwargs["env"]["LLAMA_CHAT_COMPOSE_API_KEY"], "test-chat-key")
+        self.assertEqual(restart.kwargs["env"]["LLAMA_CHAT_ALLOW_UNAUTHENTICATED_TOOLS"], "false")
+        self.assertTrue(all(call.kwargs["env"] is None for call in run.call_args_list[:-1]))
 
     @patch("llama_chat._post_json", return_value={"plain_text_response": "https://www.python.org/"})
     def test_live_tool_check_uses_the_running_servers_key(self, post):
