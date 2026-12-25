@@ -862,11 +862,15 @@ class Manager:
         os.environ["LLAMA_BIND"] = env.get("LLAMA_BIND") or "127.0.0.1"
         self.prepare_legacy_cache(quiet=quiet)
         command = self.compose(profile, mode)
-        from llama_chat import ChatTools, requested_tools
+        from llama_chat import ChatTools, requested_tools, saved_prompts, saved_tool_names
 
         os.environ["LLAMA_CHAT_REQUESTED_TOOLS"] = ",".join(sorted(requested_tools(env)))
         existing = self.inspect()
-        chat_tools = ChatTools(self).prepare(env, self.image_for(profile, mode))
+        prompts = saved_prompts()
+        names = saved_tool_names()
+        chat_tools = ChatTools(self).prepare(env, self.image_for(profile, mode), prompts, names)
+        os.environ["LLAMA_CHAT_ACTIVE_NAMES"] = json.dumps({tool: names[tool] for tool in chat_tools})
+        os.environ["LLAMA_CHAT_ACTIVE_PROMPTS"] = json.dumps({tool: prompts[tool] for tool in chat_tools})
         os.environ["LLAMA_CHAT_ACTIVE_TOOLS"] = ",".join(chat_tools)
         os.environ["LLAMA_CHAT_UI_MCP"] = "true" if chat_tools else "false"
         if chat_tools:
@@ -1468,11 +1472,16 @@ class Manager:
             self.say("Applying the saved llama.cpp network access setting.", "cyan")
             force = True
         runtime = self.container_env(container)
-        from llama_chat import chat_ui_settings, requested_tools
+        from llama_chat import active_prompts, active_tool_names, chat_ui_settings, requested_tools, saved_prompts, saved_tool_names
 
         desired_chat_tools = requested_tools(env)
         active_chat_tools = set(filter(None, runtime.get("LLAMA_CHAT_TOOLS", "").split(",")))
-        if container and (desired_chat_tools != active_chat_tools
+        prompts = saved_prompts()
+        expected_prompts = {tool: prompts[tool] for tool in active_chat_tools if tool in prompts}
+        names = saved_tool_names()
+        expected_names = {tool: names[tool] for tool in active_chat_tools if tool in names}
+        if container and (desired_chat_tools != active_chat_tools or active_prompts(runtime) != expected_prompts
+                          or active_tool_names(runtime) != expected_names
                           or (desired_chat_tools and (restart or not state.get("Running")))):
             force = True
         ui_settings = chat_ui_settings(runtime)

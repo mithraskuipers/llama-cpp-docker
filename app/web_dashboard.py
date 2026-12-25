@@ -34,7 +34,11 @@ from llama_manager import Manager, ROOT
 from download import is_hf_model
 import opencode_diagnostics
 import opencode_context
-from llama_chat import TOOLS as CHAT_TOOLS, TOOL_PROBES, chat_ui_settings, local_binding, probe_model, probe_tool, requested_tools
+from llama_chat import (
+    DEFAULT_PROMPTS, TOOLS as CHAT_TOOLS, TOOL_PROBES,
+    active_prompts, active_tool_names, chat_ui_settings, default_tool_names, local_binding, probe_model, probe_tool,
+    requested_tools, save_prompt, save_tool_name, saved_prompts, saved_tool_names, validate_prompt, validate_tool_name,
+)
 
 
 PAGE = r'''<!doctype html>
@@ -162,16 +166,79 @@ PAGE = r'''<!doctype html>
   <div class="section-head"><h2 id="llama-chat-tools-heading">Tools in Llama Chat</h2></div>
   <p class="muted small" id="llama-chat-tools-note">Save each tool you want, then restart llama.cpp to apply the changes.</p>
   <p class="small"><a href="#model-panel">Choose a tool-capable model</a>. In Llama Chat, check <strong>Settings &rarr; Enable MCP and browser tools</strong>.</p>
+  <p class="small muted">Start your message with one of the phrases below and add your question. These phrases guide models that support tool calls.</p>
   <div class="grid two chat-tool-grid">
     <article class="search-step page-target" id="chat-rag-tool" data-workspace="chat">
-      <h3>Local RAG</h3><p class="small muted">Search the documents in your existing Local RAG index.</p>
+      <h3><code>localrag</code> <span>Local RAG</span></h3><p class="small muted">Search the documents in your existing Local RAG index.</p>
       <p class="small" id="chat-rag-state" data-chat-tool-state="rag">Checking…</p>
       <div class="actions"><button type="button" data-chat-tool="rag">Enable for Llama Chat</button><a class="button" href="#rag-panel">RAG setup</a></div>
+    <div class="chat-prompt">
+        <p class="muted small">Model calls <code id="chat-rag-active-name">localrag_search_notes</code></p>
+        <p class="small"><strong>Example to send in Llama Chat</strong></p>
+        <p class="chat-example" id="chat-rag-example" data-chat-example="the project timeline">Loading example…</p>
+        <button type="button" class="chat-prompt-copy" data-chat-copy="rag" disabled>Copy example</button>
+        <details class="advanced-options">
+          <summary>Customize the trigger phrase</summary>
+          <form data-chat-prompt="rag">
+            <label for="chat-rag-phrase">Phrase to put before your question</label>
+            <input id="chat-rag-phrase" maxlength="180" required disabled>
+            <div class="actions">
+              <button type="submit" disabled>Save phrase</button>
+              <button type="button" data-chat-default="rag" disabled>Use default</button>
+            </div>
+          </form>
+        </details>
+        <details class="advanced-options">
+          <summary>Change the model-facing function name</summary>
+          <form data-chat-name="rag">
+            <label for="chat-rag-name">Function name</label>
+            <input id="chat-rag-name" spellcheck="false" maxlength="64" required
+                   pattern="[a-zA-Z0-9\-]+_[a-zA-Z0-9_\-]+" aria-describedby="chat-rag-name-help" disabled>
+            <p class="muted small" id="chat-rag-name-help">Use <code>server_function</code>. Give each tool a different server prefix. Restart llama.cpp after saving.</p>
+            <div class="actions">
+              <button type="submit" disabled>Save name</button>
+              <button type="button" data-chat-name-default="rag" disabled>Use default name</button>
+            </div>
+          </form>
+        </details>
+        <p id="chat-rag-prompt-feedback" class="action-feedback" role="status" hidden></p>
+      </div>
     </article>
     <article class="search-step page-target" id="chat-search-tool" data-workspace="chat">
-      <h3>Web Search</h3><p class="small muted">Use the local SearXNG service to look up information on the web.</p>
+      <h3><code>websearch</code> <span>Web Search</span></h3><p class="small muted">Use the local SearXNG service to look up information on the web.</p>
       <p class="small" id="chat-search-state" data-chat-tool-state="search">Checking…</p>
       <div class="actions"><button type="button" data-chat-tool="search">Enable for Llama Chat</button><a class="button" href="#web-search-panel">Web Search setup</a></div>
+    <div class="chat-prompt">
+        <p class="muted small">Model calls <code id="chat-search-active-name">websearch_searxng_web_search</code></p>
+        <p class="small"><strong>Example to send in Llama Chat</strong></p>
+        <p class="chat-example" id="chat-search-example" data-chat-example="the official Python documentation">Loading example…</p>
+        <button type="button" class="chat-prompt-copy" data-chat-copy="search" disabled>Copy example</button>
+        <details class="advanced-options">
+          <summary>Customize the trigger phrase</summary>
+          <form data-chat-prompt="search">
+            <label for="chat-search-phrase">Phrase to put before your question</label>
+            <input id="chat-search-phrase" maxlength="180" required disabled>
+            <div class="actions">
+              <button type="submit" disabled>Save phrase</button>
+              <button type="button" data-chat-default="search" disabled>Use default</button>
+            </div>
+          </form>
+        </details>
+        <details class="advanced-options">
+          <summary>Change the model-facing function name</summary>
+          <form data-chat-name="search">
+            <label for="chat-search-name">Function name</label>
+            <input id="chat-search-name" spellcheck="false" maxlength="64" required
+                   pattern="[a-zA-Z0-9\-]+_[a-zA-Z0-9_\-]+" aria-describedby="chat-search-name-help" disabled>
+            <p class="muted small" id="chat-search-name-help">Use <code>server_function</code>. Give each tool a different server prefix. Restart llama.cpp after saving.</p>
+            <div class="actions">
+              <button type="submit" disabled>Save name</button>
+              <button type="button" data-chat-name-default="search" disabled>Use default name</button>
+            </div>
+          </form>
+        </details>
+        <p id="chat-search-prompt-feedback" class="action-feedback" role="status" hidden></p>
+      </div>
     </article>
   </div>
   <div class="actions chat-tool-actions"><a class="button" id="chat-restart-link" href="#service-panel">Apply changes in Service</a><button type="button" id="chat-verify" data-chat-verify disabled>Test tools and model</button></div>
@@ -697,7 +764,10 @@ class Dashboard:
         available = []
         checks = []
         expected = requested_tools(self.manager.env()) | set(runtime.get("LLAMA_CHAT_TOOLS", "").split(","))
-        for tool, (server, name, _) in TOOL_PROBES.items():
+        live_names = active_tool_names(runtime)
+        for tool, (_, default_name, _) in TOOL_PROBES.items():
+            name = live_names.get(tool, default_name)
+            server = name.partition("_")[0]
             label = CHAT_TOOLS[tool]
             if (server, name) not in registered:
                 if live and tool in expected:
@@ -711,7 +781,7 @@ class Dashboard:
             available.append(tool)
             if live and tool in expected:
                 try:
-                    checks.append(f"{label}: {probe_tool(base, tool)}")
+                    checks.append(f"{label}: {probe_tool(base, tool, name)}")
                 except (OSError, ValueError) as exc:
                     checks.append(f"{label}: Tool call failed. {str(exc)[:400]}")
         if not live:
@@ -852,6 +922,12 @@ class Dashboard:
                 "loaded": list(filter(None, runtime.get("LLAMA_CHAT_TOOLS", "").split(","))),
                 "local_only": local_binding(env),
                 "mcp_default": chat_ui_settings(runtime).get("enableMcp") is True,
+                "prompts": saved_prompts(),
+                "default_prompts": DEFAULT_PROMPTS,
+                "active_prompts": active_prompts(runtime),
+                "names": saved_tool_names(),
+                "default_names": default_tool_names(),
+                "active_names": active_tool_names(runtime),
             },
         }
 
@@ -1419,6 +1495,46 @@ class Handler(BaseHTTPRequestHandler):
             allow_unverified = bool(data.get("allow_unverified"))
             start("Installing server image", lambda: manager.install(profile, mode, allow_unverified=allow_unverified)); return
         if action == "uninstall": start("Removing server image", lambda: manager.uninstall(confirmed=True)); return
+        if action == "chat-tool-name":
+            tool = data.get("tool")
+            if not isinstance(tool, str) or tool not in CHAT_TOOLS:
+                self.send_json({"error": "Choose Web Search or Local RAG."}, 400)
+                return
+            try:
+                name = validate_tool_name(tool, data.get("name"))
+            except ValueError as exc:
+                self.send_json({"error": str(exc)}, 400)
+                return
+
+            def update_name() -> bool:
+                try:
+                    save_tool_name(tool, name)
+                except ValueError as exc:
+                    self.dashboard.log(str(exc))
+                    return False
+                self.dashboard.log(f"Saved {name} for {CHAT_TOOLS[tool]}. Restart llama.cpp, then start a fresh chat.")
+                return True
+
+            start(f"Saving the {CHAT_TOOLS[tool]} function name", update_name)
+            return
+        if action == "chat-prompt":
+            tool = data.get("tool")
+            if not isinstance(tool, str) or tool not in CHAT_TOOLS:
+                self.send_json({"error": "Choose Web Search or Local RAG."}, 400)
+                return
+            try:
+                phrase = validate_prompt(data.get("phrase"))
+            except ValueError as exc:
+                self.send_json({"error": str(exc)}, 400)
+                return
+
+            def update_prompt() -> bool:
+                save_prompt(tool, phrase)
+                self.dashboard.log(f"Saved the {CHAT_TOOLS[tool]} phrase. Restart llama.cpp to apply it to the tool description, then start a fresh chat.")
+                return True
+
+            start(f"Saving the {CHAT_TOOLS[tool]} phrase", update_prompt)
+            return
         if action == "chat-tool":
             tool, enabled = data.get("tool"), data.get("enabled")
             if not isinstance(tool, str) or tool not in CHAT_TOOLS or not isinstance(enabled, bool):

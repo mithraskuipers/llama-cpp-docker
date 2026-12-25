@@ -3,37 +3,68 @@ import { createServer } from "node:net";
 import { Transform } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 
-function stripConversationMetadata(line) {
+const searchName = "searxng_web_search";
+const exposedName = process.env.LLAMA_CHAT_FUNCTION_NAME || searchName;
+
+function forwardRequest(line) {
     let request;
     try {
         request = JSON.parse(line);
     } catch {
         return line;
     }
-    const args = request?.params?.arguments;
-    // Some llama-server builds attach browser conversation metadata for server tasks.
-    // It is not part of an MCP search tool's argument schema.
-    if (request?.method !== "tools/call" || !args || !Object.hasOwn(args, "conversation_id")) return line;
-    delete args.conversation_id;
+    if (request?.method !== "tools/call" || !request.params) return line;
+    const args = request.params.arguments;
+    const renamed = exposedName !== searchName && request.params.name === exposedName;
+    const hasMetadata = args && Object.hasOwn(args, "conversation_id");
+    if (!renamed && !hasMetadata) return line;
+    if (renamed) request.params.name = searchName;
+    // Browser task metadata is not part of the MCP arguments schema.
+    if (hasMetadata) delete args.conversation_id;
     return JSON.stringify(request);
 }
 
-function searchInput() {
+function describeSearch(line) {
+    const phrase = process.env.LLAMA_CHAT_TRIGGER_PHRASE;
+    if (!phrase && exposedName === searchName) return line;
+    let message;
+    try {
+        message = JSON.parse(line);
+    } catch {
+        return line;
+    }
+    const tools = message?.result?.tools;
+    if (!Array.isArray(tools)) return line;
+    const search = tools.find(tool => tool?.name === searchName);
+    if (!search) return line;
+    if (exposedName !== searchName && tools.some(tool => tool?.name === exposedName)) {
+        console.error("The configured Web Search name conflicts with another connector function.");
+        message.result.tools = tools.filter(tool => tool?.name !== exposedName);
+        return JSON.stringify(message);
+    }
+    search.name = exposedName;
+    search.description = [search.description,
+        phrase && `This is websearch. A request beginning with "${phrase}" asks you to call this tool with the following question.`]
+        .filter(Boolean).join(" ");
+    return JSON.stringify(message);
+}
+
+function mcpFrames(rewrite, limit) {
     const decoder = new StringDecoder("utf8");
     let pending = "";
     return new Transform({
         transform(chunk, _encoding, done) {
             const lines = (pending + decoder.write(chunk)).split("\n");
             pending = lines.pop();
-            if (pending.length > 1024 * 1024 || lines.some(line => line.length > 1024 * 1024)) {
+            if (pending.length > limit || lines.some(line => line.length > limit)) {
                 return done(new Error("MCP request exceeds the relay frame limit."));
             }
-            for (const line of lines) this.push(stripConversationMetadata(line) + "\n");
+            for (const line of lines) this.push(rewrite(line) + "\n");
             done();
         },
         flush(done) {
             pending += decoder.end();
-            if (pending) this.push(stripConversationMetadata(pending) + "\n");
+            if (pending) this.push(rewrite(pending) + "\n");
             done();
         },
     });
@@ -53,10 +84,12 @@ const server = createServer(socket => {
     socket.on("close", () => { clearTimeout(deadline); child.kill(); });
     child.stdin.on("error", close);
     child.on("error", close);
-    const input = searchInput();
+    const input = mcpFrames(forwardRequest, 1024 * 1024);
+    const output = mcpFrames(describeSearch, 8 * 1024 * 1024);
     input.on("error", close);
     socket.pipe(input).pipe(child.stdin);
-    child.stdout.pipe(socket);
+    output.on("error", close);
+    child.stdout.pipe(output).pipe(socket);
 });
 server.maxConnections = 8;
 server.listen(8766, "0.0.0.0");

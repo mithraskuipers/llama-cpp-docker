@@ -263,3 +263,10 @@ button.danger-filled:hover:not(:disabled){background:#9e1d2e;border-color:#89192
 }
 
 #chat-verify-result{white-space:pre-line;overflow-wrap:anywhere}
+
+.chat-tool-grid h3{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px}
+.chat-tool-grid h3 span{color:var(--muted);font-size:13px;font-weight:600}
+.chat-prompt{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+.chat-prompt>p{margin:0 0 8px}
+.chat-example{padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);overflow-wrap:anywhere}
+.chat-prompt code{overflow-wrap:anywhere}

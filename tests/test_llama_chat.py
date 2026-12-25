@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -25,6 +26,22 @@ class ChatToolTests(unittest.TestCase):
         post.return_value = {"error": "SearXNG returned HTTP 403"}
         with self.assertRaisesRegex(ValueError, "HTTP 403"):
             llama_chat.probe_tool(base, "search")
+
+    def test_function_names_save_independently_and_reject_shared_prefixes(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(llama_chat, "CHAT_DATA", Path(directory)):
+            self.assertEqual(llama_chat.saved_tool_names()["search"], "websearch_searxng_web_search")
+            llama_chat.save_tool_name("search", "research_find")
+            self.assertEqual(llama_chat.saved_tool_names()["search"], "research_find")
+            with self.assertRaisesRegex(ValueError, "different server prefix"):
+                llama_chat.save_tool_name("rag", "research_notes")
+            with self.assertRaisesRegex(ValueError, "server_function"):
+                llama_chat.save_tool_name("search", "websearch")
+            self.assertEqual(llama_chat.saved_tool_names()["rag"], "localrag_search_notes")
+
+    @patch("llama_chat._post_json", return_value={"plain_text_response": "https://www.python.org/"})
+    def test_search_diagnostic_calls_the_configured_function(self, post):
+        llama_chat.probe_tool("http://127.0.0.1:8080", "search", "research_find")
+        self.assertEqual(post.call_args.args[2]["tool"], "research_find")
 
     @patch("llama_chat.get_json", return_value={"data": [{"id": "test-model"}]})
     @patch("llama_chat._post_json")

@@ -304,7 +304,11 @@ function status(s) {
   const savedTools = [...(s.chat_tools?.saved || [])].sort().join(',');
   const attemptedTools = [...(s.chat_tools?.attempted || [])].sort().join(',');
   const staleMcpDefault = Boolean(s.chat_tools?.loaded?.length && s.chat_tools.mcp_default === false);
-  const toolsMismatch = serviceRunning && (staleMcpDefault ||
+  const staleTriggerPhrases = (s.chat_tools?.loaded || []).some(tool =>
+    s.chat_tools?.prompts?.[tool] && s.chat_tools.prompts[tool] !== s.chat_tools.active_prompts?.[tool]);
+  const staleToolNames = (s.chat_tools?.loaded || []).some(tool =>
+    s.chat_tools?.names?.[tool] && s.chat_tools.names[tool] !== (s.chat_tools.active_names?.[tool] || s.chat_tools.default_names?.[tool]));
+  const toolsMismatch = serviceRunning && (staleMcpDefault || staleTriggerPhrases || staleToolNames ||
     (savedTools !== attemptedTools && Boolean(s.chat_tools?.local_only || attemptedTools)));
   const serviceNeedsRestart = serviceRunning && (imageMismatch || routerMismatch || contextMismatch || bindMismatch || toolsMismatch);
   const restartDetail = contextMismatch && routerMismatch
@@ -454,6 +458,7 @@ function status(s) {
   chat.classList.toggle('primary', Boolean(serviceURL && !serviceNeedsRestart));
   if (serviceURL) chat.href = serviceURL.href;
   renderChatTools(s, serviceURL);
+  renderChatPrompts(s);
   if (links.dataset.endpoint !== serviceLinkKey) {
     links.dataset.endpoint = serviceLinkKey;
     links.replaceChildren();
@@ -597,7 +602,14 @@ function renderChatToolStates(state) {
     const enabled = saved.includes(tool);
     const active = Boolean(state.service_running && loaded.includes(tool));
     let message = 'Off in Llama Chat.';
-    if (enabled && active) message = 'Configured in the running server. Test tools and model to verify.';
+    const chat = state.chat_tools;
+    const runningName = chat?.active_names?.[tool] || chat?.default_names?.[tool];
+    const pendingName = active && runningName && chat.names?.[tool] !== runningName;
+    if (runningName) $('#chat-' + tool + '-active-name').textContent = active ? runningName : chat.names?.[tool] || runningName;
+    if (enabled && active) message = pendingName ? 'Saved name: ' + chat.names[tool] + '. Restart llama.cpp to apply it.'
+      : chat?.prompts?.[tool] !== chat?.active_prompts?.[tool]
+      ? 'Phrase saved. Restart llama.cpp to apply it to this tool.'
+      : 'Configured in the running server. Test tools and model to verify.';
     else if (enabled && !local_only) message = 'Saved. Switch to local-only access to use it.';
     else if (enabled && !state.service_running) message = 'Saved for the next start.';
     else if (enabled && attempted.includes(tool)) message = 'Could not load at startup. Review the activity log.';
@@ -618,6 +630,64 @@ function renderChatToolStates(state) {
       button.setAttribute('aria-label', `${enabled ? 'Disable' : 'Enable'} ${label} for Llama Chat`);
     }
   }
+}
+
+function renderPromptExample(tool) {
+  const example = $('#chat-' + tool + '-example');
+  const phrase = $('#chat-' + tool + '-phrase').value.trim();
+  example.textContent = phrase ? phrase + ' ' + example.dataset.chatExample + '.' : 'Enter a phrase to see an example.';
+}
+const chatToolForms = $$('[data-chat-prompt], [data-chat-name]');
+function chatFormSettings(form) {
+  const nameForm = form.hasAttribute('data-chat-name');
+  return {
+    tool: nameForm ? form.dataset.chatName : form.dataset.chatPrompt,
+    input: form.querySelector('input'),
+    reset: form.querySelector('button[type="button"]'),
+    field: nameForm ? 'name' : 'phrase',
+    settings: nameForm ? 'names' : 'prompts',
+  };
+}
+function renderChatPrompts(state) {
+  for (const form of chatToolForms) {
+    const {tool, input, settings, field} = chatFormSettings(form);
+    const value = state.chat_tools?.[settings]?.[tool];
+    if (typeof value !== 'string') continue;
+    if (input.dataset.saved === undefined || input.value === input.dataset.saved) input.value = value;
+    input.dataset.saved = value;
+    if (field === 'phrase') renderPromptExample(tool);
+  }
+}
+for (const form of chatToolForms) {
+  const {tool, input, reset, settings, field} = chatFormSettings(form);
+  input.oninput = () => {
+    if (field === 'phrase') renderPromptExample(tool);
+    syncActionButtons();
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    const value = input.value.trim();
+    if (form.reportValidity() && value && value !== input.dataset.saved) {
+      action(field === 'name' ? 'chat-tool-name' : 'chat-prompt', {tool, [field]:value});
+    }
+  };
+  reset.onclick = () => {
+    input.value = window.currentStatus.chat_tools['default_' + settings][tool];
+    input.oninput();
+    input.focus();
+  };
+}
+for (const button of $$('[data-chat-copy]')) {
+  const tool = button.dataset.chatCopy;
+  button.onclick = async () => {
+    const feedback = $('#chat-' + tool + '-prompt-feedback');
+    try {
+      await navigator.clipboard.writeText($('#chat-' + tool + '-example').textContent);
+      showActionFeedback(feedback, 'Example copied. Paste it into Llama Chat and replace the example topic.', 'ok');
+    } catch {
+      showActionFeedback(feedback, 'Select the example text above to copy it.', 'warning');
+    }
+  };
 }
 
 function setChatVerification(message) {
@@ -693,9 +763,19 @@ function syncActionButtons() {
   const running = Boolean(window.currentStatus?.service_running);
   const search = window.currentStatus?.searxng || {};
   const locked = busy || actionPending || ragSettingsSaving;
+  for (const form of chatToolForms) {
+    const {tool, input, reset, settings, field} = chatFormSettings(form);
+    const editable = input.dataset.saved !== undefined;
+    input.disabled = locked || !editable;
+    form.querySelector('[type=submit]').disabled = input.disabled ||
+      !input.value.trim() || input.value.trim() === input.dataset.saved;
+    reset.disabled = input.disabled || input.value === window.currentStatus?.chat_tools?.['default_' + settings]?.[tool];
+    if (field === 'phrase') $('[data-chat-copy="' + tool + '"]').disabled = !editable || !input.value.trim();
+  }
   const serviceBlocked = !$('#service-next').classList.contains('hidden') &&
     $('#service-next').getAttribute('href') !== '#activity-panel';
   for (const button of $$('button')) {
+    if (button.closest('[data-chat-prompt], [data-chat-name]') || button.dataset.chatCopy) continue;
     if (['workspace-menu', 'activity-toggle', 'activity-close', 'activity-follow', 'copy-log', 'clear-log', 'overview-next'].includes(button.id)) continue;
     if (button.id === 'cleanup-confirm') {
       button.disabled = locked || !cleanupRequest || $('#cleanup-phrase').value.trim() !== cleanupPhrase();
@@ -1143,7 +1223,8 @@ function showIntegrationFeedback(name, profile, message, failed = false) {
   feedback.classList.toggle('bad', failed);
   feedback.hidden = false;
 }
-function operationFeedback(name) {
+function operationFeedback(name, data) {
+  if (name === 'chat-prompt' || name === 'chat-tool-name') return document.getElementById('chat-' + data.tool + '-prompt-feedback');
   if (['start', 'stop', 'restart'].includes(name)) return $('#service-feedback');
   if (name.startsWith('searxng-')) return $('#search-action-feedback');
   if (name === 'rag-setup') return $('#rag-runtime-feedback');
@@ -1170,9 +1251,11 @@ async function action(name, data = {}) {
   actionNotice = '';
   syncActionButtons();
   const integrationProfile = integrationPanel(name) && selectedOpenCodeProfile();
-  const feedback = operationFeedback(name);
+  const feedback = operationFeedback(name, data);
   const labels = {
     'chat-tool':'Saving Llama Chat tool settings',
+    'chat-prompt':'Saving trigger phrase',
+    'chat-tool-name':'Saving function name',
     'check-cuda':'Checking CUDA and Docker', install:'Installing server image', model:'Preparing model',
     start:'Starting llama.cpp', stop:'Stopping llama.cpp', restart:'Restarting llama.cpp',
     'opencode-context-sync':'Syncing context to OpenCode',

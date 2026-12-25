@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 import time
@@ -21,6 +22,68 @@ SEARCH_NETWORK = "llama-cpp-docker-websearch"
 SEARCH_IMAGE = "isokoliuk/mcp-searxng:2.14.0"
 LABEL = "com.llama-cpp-docker.chat-tool"
 TOOLS = {"rag": "Local RAG", "search": "Web Search"}
+
+CHAT_DATA = ROOT / ".data/llama-chat"
+DEFAULT_PROMPTS = {
+    "search": "Use websearch to search the web for",
+    "rag": "Use localrag to search my documents for",
+}
+PROMPT_LIMIT = 180
+
+
+def validate_prompt(value: Any) -> str:
+    if not isinstance(value, str) or any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise ValueError("Enter a phrase on a single line.")
+    phrase = value.strip()
+    if not 1 <= len(phrase) <= PROMPT_LIMIT:
+        raise ValueError(f"Enter a phrase between 1 and {PROMPT_LIMIT} characters.")
+    return phrase
+
+
+def saved_prompts() -> dict[str, str]:
+    prompts = DEFAULT_PROMPTS.copy()
+    try:
+        values = json.loads((CHAT_DATA / "prompts.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return prompts
+    if isinstance(values, dict):
+        for tool in prompts:
+            try:
+                prompts[tool] = validate_prompt(values.get(tool))
+            except ValueError:
+                pass
+    return prompts
+
+
+def save_prompt(tool: str, phrase: str) -> None:
+    prompts = saved_prompts()
+    prompts[tool] = validate_prompt(phrase)
+    _write_json(CHAT_DATA / "prompts.json", prompts)
+
+
+def active_prompts(runtime: dict[str, str]) -> dict[str, str]:
+    try:
+        active = json.loads(runtime.get("LLAMA_CHAT_ACTIVE_PROMPTS", ""))
+    except ValueError:
+        return {}
+    return active if isinstance(active, dict) else {}
+
+
+def _write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+    if path.is_file() and path.read_bytes() == content:
+        return
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+            handle.write(content)
+        temporary.chmod(0o644)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def requested_tools(env: dict[str, str]) -> set[str]:
@@ -50,6 +113,60 @@ TOOL_PROBES = {
 }
 
 
+def validate_tool_name(tool: str, value: Any) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9-]+_[a-zA-Z0-9_-]+", value) or len(value) > 64:
+        raise ValueError("Use server_function with letters, numbers, hyphens, and underscores. Maximum 64 characters.")
+    suffix = value.partition("_")[2]
+    if tool == "search" and suffix.startswith("searxng_") and suffix != "searxng_web_search":
+        raise ValueError("Function suffixes starting with searxng_ are reserved for the SearXNG connector.")
+    return value
+
+
+def default_tool_names() -> dict[str, str]:
+    return {tool: spec[1] for tool, spec in TOOL_PROBES.items()}
+
+
+def saved_tool_names() -> dict[str, str]:
+    names = default_tool_names()
+    try:
+        values = json.loads((CHAT_DATA / "names.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return names
+    if isinstance(values, dict):
+        for tool in names:
+            try:
+                names[tool] = validate_tool_name(tool, values.get(tool))
+            except ValueError:
+                pass
+    if len({name.partition("_")[0] for name in names.values()}) != len(names):
+        return default_tool_names()
+    return names
+
+
+def save_tool_name(tool: str, name: str) -> None:
+    names = saved_tool_names()
+    names[tool] = validate_tool_name(tool, name)
+    if len({value.partition("_")[0] for value in names.values()}) != len(names):
+        raise ValueError("Choose a different server prefix for Web Search and Local RAG.")
+    _write_json(CHAT_DATA / "names.json", names)
+
+
+def active_tool_names(runtime: dict[str, str]) -> dict[str, str]:
+    try:
+        active = json.loads(runtime.get("LLAMA_CHAT_ACTIVE_NAMES", ""))
+    except ValueError:
+        return {}
+    if not isinstance(active, dict):
+        return {}
+    names = {}
+    for tool in TOOLS:
+        try:
+            names[tool] = validate_tool_name(tool, active.get(tool))
+        except ValueError:
+            pass
+    return names
+
+
 def _post_json(base: str, path: str, payload: dict, timeout: int, *, conversation: bool = False) -> dict:
     headers = {"Content-Type": "application/json"}
     if conversation:
@@ -62,8 +179,9 @@ def _post_json(base: str, path: str, payload: dict, timeout: int, *, conversatio
     return result
 
 
-def probe_tool(base: str, tool: str) -> str:
-    _, name, params = TOOL_PROBES[tool]
+def probe_tool(base: str, tool: str, name: str | None = None) -> str:
+    _, default, params = TOOL_PROBES[tool]
+    name = validate_tool_name(tool, name if name is not None else default)
     result = _post_json(base, "/tools", {"tool": name, "params": params}, 35, conversation=True)
     if result.get("error"):
         raise ValueError(str(result["error"])[:400])
@@ -176,12 +294,14 @@ class ChatTools:
             SEARCH_IMAGE, "/chat-relay.mjs", *invocation,
         ]
 
-    def launch(self, tool: str) -> None:
+    def launch(self, tool: str, phrase: str, name: str) -> None:
         command = self.rag_command() if tool == "rag" else self.search_command()
         name = container_name(tool)
         self.remove(tool)
         self.checked("run", "-d", "--rm", "--init", "--pull=never", "--name", name,
-                     "--label", f"{LABEL}={tool}", "--network", NETWORK, *command)
+                     "--label", f"{LABEL}={tool}", "--network", NETWORK,
+                     "-e", f"LLAMA_CHAT_TRIGGER_PHRASE={phrase}",
+                     "-e", "LLAMA_CHAT_FUNCTION_NAME=" + name.partition("_")[2], *command)
         try:
             if tool == "search":
                 self.checked("network", "connect", SEARCH_NETWORK, name)
@@ -200,7 +320,7 @@ class ChatTools:
             self.remove(tool)
             raise
 
-    def prepare(self, env: dict[str, str], image: str) -> list[str]:
+    def prepare(self, env: dict[str, str], image: str, prompts: dict[str, str], names: dict[str, str]) -> list[str]:
         """Return the tools ready to attach to the next service container."""
         requested = requested_tools(env)
         permitted = requested if local_binding(env) else set()
@@ -229,33 +349,22 @@ class ChatTools:
         for tool, label in TOOLS.items():
             try:
                 if tool in permitted:
-                    self.launch(tool)
+                    self.launch(tool, prompts[tool], names[tool])
                     active.append(tool)
                     self.manager.say(f"{label} connector is ready for Llama Chat.", "green")
             except (RuntimeError, ValueError, OSError, KeyError) as exc:
                 self.manager.say(f"{label} could not be prepared for Llama Chat: {exc}", "yellow")
         if active:
-            path = ROOT / ".data/llama-chat/mcp.json"
+            path = CHAT_DATA / "mcp.json"
             config = {"mcpServers": {
-                ("localrag" if tool == "rag" else "websearch"): {
+                names[tool].partition("_")[0]: {
                     "command": "/bin/bash", "args": ["/llama-chat/stdio.sh", container_name(tool)],
                     "timeout_ms": 110_000,
                 } for tool in active
             }}
-            temporary = None
             try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                content = (json.dumps(config, indent=2) + "\n").encode("utf-8")
-                if not path.is_file() or path.read_bytes() != content:
-                    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
-                        temporary = Path(handle.name)
-                        handle.write(content)
-                    temporary.chmod(0o644)
-                    temporary.replace(path)
+                _write_json(path, config)
             except OSError as exc:
                 self.manager.say(f"Could not write the Llama Chat tool settings: {exc}", "yellow")
                 return []
-            finally:
-                if temporary is not None:
-                    temporary.unlink(missing_ok=True)
         return active

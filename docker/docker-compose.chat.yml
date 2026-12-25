@@ -2,6 +2,8 @@ services:
   llama:
     environment:
       LLAMA_CHAT_TOOLS: "${LLAMA_CHAT_ACTIVE_TOOLS:-}"
+      LLAMA_CHAT_ACTIVE_NAMES: "${LLAMA_CHAT_ACTIVE_NAMES:-}"
+      LLAMA_CHAT_ACTIVE_PROMPTS: "${LLAMA_CHAT_ACTIVE_PROMPTS:-}"
       LLAMA_ARG_MCP_SERVERS_CONFIG: /llama-chat/mcp.json
       LLAMA_ARG_ALLOW_UNAUTHENTICATED_TOOLS: "true"
     volumes:
