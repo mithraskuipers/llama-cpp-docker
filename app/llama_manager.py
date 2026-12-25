@@ -851,6 +851,8 @@ class Manager:
         # manager's saved settings when recreating the service.
         os.environ["LLAMA_CTX"] = str(context)
         os.environ["LLAMA_PARALLEL"] = str(parallel)
+        if "HF_TOKEN" in env:
+            os.environ["HF_TOKEN"] = env["HF_TOKEN"]
         try:
             preferred = int(os.environ.get("LLAMA_PORT") or env.get("LLAMA_PORT") or "8080")
         except ValueError:
@@ -1474,6 +1476,9 @@ class Manager:
             self.say("Applying the saved llama.cpp network access setting.", "cyan")
             force = True
         runtime = self.container_env(container)
+        if container and "HF_TOKEN" in env and runtime.get("HF_TOKEN", "") != env["HF_TOKEN"]:
+            self.say("Applying the saved Hugging Face access settings.", "cyan")
+            force = True
         from llama_chat import active_prompts, active_tool_names, chat_ui_settings, requested_tools, saved_prompts, saved_tool_names
 
         desired_chat_tools = requested_tools(env)

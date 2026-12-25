@@ -71,6 +71,9 @@ PAGE = r'''<!doctype html>
       <p id="nav-tools">Optional tools</p>
       <a href="#web-search-panel" data-view="search">Web Search</a>
       <a href="#rag-panel" data-view="rag">Local RAG</a>
+    </div>
+    <div class="nav-group" role="group" aria-labelledby="nav-integrations">
+      <p id="nav-integrations">Integrations</p>
       <a href="#opencode-panel" data-view="opencode">OpenCode</a>
     </div>
     <div class="nav-group" role="group" aria-labelledby="nav-manage">
@@ -110,11 +113,37 @@ PAGE = r'''<!doctype html>
   <div class="tool-links">
     <a href="#web-search-panel"><strong>Web Search</strong><span id="overview-search-state">Checking SearXNG</span></a>
     <a href="#rag-panel"><strong>Local RAG</strong><span id="overview-rag-state">Checking document index</span></a>
-    <a href="#opencode-panel"><strong>OpenCode</strong><span>Connect tools per profile</span></a>
   </div>
 </section>
-<section class="card page-target" id="requirements-panel" data-workspace="setup"><div class="section-head"><div><h2>Docker and GPU readiness</h2></div><span id="system-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small">Docker Engine must be running Linux containers and Compose v2 must be available. Windows CUDA also requires the Windows WSL 2 feature/kernel and Docker Desktop Settings &gt; General &gt; Use WSL 2 based engine &gt; Apply &amp; restart. You do not need to install a separate Ubuntu/Kali WSL distribution to launch from Windows. The manager checks CUDA access with a test container; CPU mode works without a GPU.</p><div class="grid two"><div class="card"><h3>DOCKER</h3><div id="docker-readiness" class="value">Checking...</div><div class="muted small">Docker status is rechecked before an image build and service action.</div></div><div class="card"><h3>GPU</h3><div id="gpu-readiness" class="value">Checking...</div><div class="muted small">Use the Windows NVIDIA driver. Do not install a Linux NVIDIA driver or CUDA Toolkit in Kali/OpenCode.</div><div class="actions" style="margin-top:10px"><button type="button" id="recheck-cuda">Recheck CUDA</button><button type="button" id="copy-cuda-test">Copy GPU test command</button></div></div></div><details id="cuda-diagnostics-panel" style="margin-top:12px"><summary>GPU diagnostic details and next steps</summary><p id="cuda-diagnostic-summary" class="muted small"></p><div class="muted small">Checks</div><pre id="cuda-diagnostic-facts" class="small" style="white-space:pre-wrap"></pre><div class="muted small">Recommended steps</div><ul id="cuda-next-steps" class="small"></ul><div class="muted small">Exact Docker test</div><pre id="cuda-test-command" class="small" style="white-space:pre-wrap"></pre><div class="muted small">Docker error output</div><pre id="cuda-docker-output" class="small" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details><p id="requirements-guidance" class="muted small" role="status">Checking system readiness...</p><div class="actions"><a id="requirements-next" class="button hidden" href="#backend-panel">Continue to server image</a></div><p id="cuda-feedback" class="action-feedback" role="status" hidden></p></section>
-<section class="card page-target" id="backend-panel" data-workspace="setup"><div class="section-head"><div><h2>Server image</h2></div><span id="backend-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small" id="image-guidance">The server image is required before a model can be downloaded and started.</p><form id="image-form"><div class="row"><div><label for="profile">Backend</label><select id="profile"><option value="cpu">CPU</option><option value="cuda">CUDA GPU</option></select></div><div><label for="mode">Image</label><select id="mode"><option value="prebuilt">Official prebuilt</option><option value="source">Build from source</option></select></div></div>
+<section class="card page-target" id="overview-integrations" data-workspace="overview" aria-labelledby="overview-integrations-title">
+  <div class="section-head"><h2 id="overview-integrations-title">Integrations</h2></div>
+  <div class="tool-links">
+    <a href="#opencode-panel"><strong>OpenCode</strong><span>Connect your model library and tools per profile</span></a>
+  </div>
+</section>
+<section class="card page-target" id="requirements-panel" data-workspace="setup">
+  <div class="section-head"><h2>1. Check your computer</h2><span id="system-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
+  <p class="section-intro">Start Docker first, then choose how llama.cpp will run. Install the server image in step 2 before adding a model.</p>
+  <div class="grid two setup-readouts">
+    <article class="search-step"><h3>Docker</h3><p class="muted small">Runs the llama.cpp server. Start Docker with Linux containers and Compose v2.</p><p id="docker-readiness" class="value">Checking…</p></article>
+    <article class="search-step"><h3>NVIDIA GPU</h3><p class="muted small">CUDA can make models run faster. CPU works without a compatible GPU.</p><p id="gpu-readiness" class="value">Checking…</p></article>
+  </div>
+  <p id="requirements-guidance" class="muted small" role="status">Checking system readiness…</p>
+  <div class="actions"><a id="requirements-next" class="button hidden" href="#backend-panel">Continue to server image</a><button type="button" id="recheck-cuda">Recheck Docker and GPU</button></div>
+  <p id="cuda-feedback" class="action-feedback" role="status" hidden></p>
+  <details id="cuda-diagnostics-panel" class="advanced-options">
+    <summary>GPU troubleshooting</summary>
+    <p class="small muted">On Windows, install the NVIDIA Windows driver and enable the WSL 2 engine in Docker Desktop. GPU access is verified with a Docker test container.</p>
+    <p id="cuda-diagnostic-summary" class="muted small"></p>
+    <pre id="cuda-diagnostic-facts"></pre>
+    <ul id="cuda-next-steps" class="small"></ul>
+    <pre id="cuda-test-command"></pre>
+    <button type="button" id="copy-cuda-test">Copy GPU test command</button>
+    <details class="advanced-options"><summary>Docker error output</summary><pre id="cuda-docker-output"></pre></details>
+  </details>
+</section>
+<section class="card page-target" id="backend-panel" data-workspace="setup"><div class="section-head"><div><h2>2. Install the server image</h2></div><span id="backend-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small" id="image-guidance">The server image is required before a model can be downloaded and started.</p><form id="image-form"><div class="row"><div><label for="profile">Run models on</label><select id="profile"><option value="cpu">CPU</option><option value="cuda">CUDA GPU</option></select></div><div><label for="mode">Installation method</label><select id="mode"><option value="prebuilt">Official prebuilt</option><option value="source">Build from source</option></select></div></div>
+<p class="small muted">The official prebuilt image is the quickest option. Building from source takes longer and is useful when you need a custom build.</p>
 <details class="advanced-options">
 <summary>Advanced install options</summary>
 <label class="image-install-override" for="install-allow-unverified">
@@ -128,14 +157,17 @@ PAGE = r'''<!doctype html>
 <div class="actions"><button class="primary" type="submit">Install server image</button><a id="setup-next" class="button hidden" href="#model-panel">Continue to Models</a></div>
 <p id="install-feedback" class="action-feedback" role="status" hidden></p>
 </form></section>
-<article class="card page-target" id="model-panel" data-workspace="models"><div class="section-head"><div><h2>Add a model</h2></div><span id="model-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small">Choose a suggested model or enter a Hugging Face repository.</p><form id="model-form"><label for="model">Model repository</label><div class="row"><input id="model" placeholder="owner/repository:quantization"><button class="primary" type="submit">Download &amp; start</button></div></form><h3 class="model-examples-title">Suggested models</h3><div id="model-feedback" class="muted small" role="status">Checking the server image.</div><div class="actions workflow-next"><a id="models-setup-link" class="button hidden" href="#backend-panel">Set up the server image</a><a id="models-next" class="button hidden" href="#service-panel">Continue to Service</a></div><p id="model-action-feedback" class="action-feedback" role="status" hidden></p><div id="model-examples" class="examples">Loading examples…</div>
+<article class="card page-target" id="model-panel" data-workspace="models"><div class="section-head"><div><h2>Add a model</h2></div><span id="model-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div><p class="muted small">Choose a suggested model to get started, or download a GGUF model from Hugging Face.</p>
+<div class="actions"><a class="button" href="https://huggingface.co/models?library=gguf" target="_blank" rel="noopener noreferrer">Browse GGUF models on Hugging Face</a><a class="button" href="#hf-settings-panel">Hugging Face token settings</a></div>
+<p class="muted small">For a private model or a model that requires approval, get access on Hugging Face and save a read token in Settings before downloading.</p>
+<form id="model-form"><label for="model">Hugging Face model link or repository ID</label><div class="row"><input id="model" placeholder="owner/model-GGUF or https://huggingface.co/owner/model-GGUF" aria-describedby="model-input-help"><button class="primary" type="submit">Download &amp; start</button></div><p id="model-input-help" class="muted small">Copy the link to the model page. If you know which quantization you want, add it to the repository ID, for example <code>Qwen/Qwen3-4B-GGUF:Q4_K_M</code>.</p></form><h3 class="model-examples-title">Suggested models</h3><div id="model-feedback" class="muted small" role="status">Checking the server image.</div><div class="actions workflow-next"><a id="models-setup-link" class="button hidden" href="#backend-panel">Set up the server image</a><a id="models-next" class="button hidden" href="#service-panel">Continue to Service</a></div><p id="model-action-feedback" class="action-feedback" role="status" hidden></p><div id="model-examples" class="examples">Loading examples…</div>
 <div id="model-resume" class="hidden" style="margin-top:14px">
 <h3>Continue a download</h3>
 <p class="muted small">Resume reconnects to an active download or uses any partial files saved on disk.</p>
 <div id="model-resume-list" class="actions"></div>
 </div></article>
 
-<section class="card page-target" id="model-files-panel" data-workspace="models"><div class="split"><h2>Model files</h2><button type="button" class="danger" id="clear-cache" data-cleanup="clear-cache">Remove downloaded cache</button></div><input type="search" id="model-file-filter" class="model-file-filter" placeholder="Filter by model name or source" aria-label="Filter model files"><div id="model-files" class="muted small">Loading model files.</div><p id="model-files-feedback" class="action-feedback" role="status" hidden></p><p class="muted small">Stop llama.cpp before deleting model files. You can delete one file at a time or clear the downloaded cache.</p></section>
+<section class="card page-target" id="model-files-panel" data-workspace="models"><div class="split"><h2>Model files</h2><button type="button" class="danger" id="clear-cache" data-cleanup="clear-cache">Remove downloaded cache</button></div><p class="muted small">Already have a GGUF file? Copy it into <code>models/manual</code>. In model library mode, it will appear in the model picker.</p><input type="search" id="model-file-filter" class="model-file-filter" placeholder="Filter by model name or source" aria-label="Filter model files"><div id="model-files" class="muted small">Loading model files.</div><p id="model-files-feedback" class="action-feedback" role="status" hidden></p><p class="muted small">Stop llama.cpp before deleting model files. You can delete one file at a time or clear the downloaded cache.</p></section>
 <article class="card page-target" id="service-panel" data-workspace="service">
   <div class="section-head"><h2>Server controls</h2><span id="service-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
   <dl class="service-facts">
@@ -151,16 +183,24 @@ PAGE = r'''<!doctype html>
     <a id="service-next" class="button hidden" href="#requirements-panel">Review system setup</a>
   </div>
   <p id="service-feedback" class="action-feedback" role="status" hidden></p>
-  <div class="links" id="service-links"></div>
-  <p class="small"><a href="#context-window-panel">Change the context window</a></p>
+  <section class="service-shortcuts" aria-labelledby="service-shortcuts-title">
+    <h3 id="service-shortcuts-title">Use this server</h3>
+    <div class="actions" id="service-links"></div>
+    <div class="actions"><a class="button" href="#context-window-panel">Change the context window</a></div>
+  </section>
 </article>
 <section class="card page-target" id="llama-chat-panel" data-workspace="chat" aria-labelledby="llama-chat-heading">
-  <div class="section-head"><div><h2 id="llama-chat-heading">Browser chat</h2></div><span id="llama-chat-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
-  <p class="section-intro" id="llama-chat-guidance">Chat with a local model. Choose a model when the chat opens.</p>
+  <div class="section-head"><div><h2 id="llama-chat-heading">Start a conversation</h2></div><span id="llama-chat-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
+  <p class="section-intro" id="llama-chat-guidance">Open the browser chat, choose a model, and send a message.</p>
   <div class="actions">
     <a class="button primary hidden" id="llama-chat-open" data-open-llama-chat target="_blank" rel="noopener">Open Llama Chat <span aria-hidden="true">&nearr;</span></a>
     <a class="button" id="chat-next" href="#service-panel">Service controls</a>
   </div>
+  <ol class="chat-quick-start">
+    <li><strong>Open the chat</strong><span>It opens in a new tab when llama.cpp is running.</span></li>
+    <li><strong>Choose a model</strong><span>If you use the model library, select a downloaded model in the chat.</span></li>
+    <li><strong>Send a message</strong><span>To search online or in your documents, set up the optional tools below.</span></li>
+  </ol>
 </section>
 <section class="card page-target" id="llama-chat-tools" data-workspace="chat" aria-labelledby="llama-chat-tools-heading">
   <div class="section-head"><h2 id="llama-chat-tools-heading">Tools in Llama Chat</h2></div>
@@ -259,6 +299,8 @@ PAGE = r'''<!doctype html>
   </ol>
 <div class="feature-maintenance">
   <h3>Web Search maintenance</h3>
+  <p class="muted small">Refresh the SearXNG container and image while keeping settings, data, and app connections. Search is briefly unavailable.</p>
+  <div class="actions"><button type="button" data-action="searxng-refresh-runtime">Refresh the SearXNG runtime</button><a class="button" href="#opencode-web-search">Repair an OpenCode connection</a><a class="button" href="#chat-search-tool">Check Llama Chat setup</a></div>
   <p class="muted small">A clean reinstall clears this feature's data and connections before installing a fresh Docker runtime.</p>
   <div class="actions">
     <button type="button" class="danger" data-cleanup="reinstall-search">Review clean reinstall</button>
@@ -275,7 +317,8 @@ PAGE = r'''<!doctype html>
 <li>
 <h3>Install the RAG runtime</h3>
 <p id="rag-image-status" class="muted small">Checking the RAG image…</p>
-<label for="rag-compute">Embedding device</label><select id="rag-compute"><option value="cpu">CPU · recommended</option><option value="cuda">CUDA 12.8 · NVIDIA</option></select>
+<label for="rag-compute">Embedding device</label><select id="rag-compute"><option value="cpu">CPU</option><option value="cuda">CUDA 12.8 · NVIDIA</option></select>
+<p id="rag-compute-guidance" class="muted small">Checking available hardware…</p>
 <p class="muted small">Build downloads Python dependencies into a Docker image. The embedding model downloads the first time you build the index and stays cached in the RAG data. CUDA requires Docker NVIDIA GPU support. After switching CPU/CUDA, update the connection in OpenCode to use the new image.</p>
 <div class="actions"><button type="button" class="primary" data-rag-action="setup">Build or update RAG image</button><button type="button" data-rag-refresh>Refresh status</button></div>
 <p id="rag-runtime-feedback" class="action-feedback" role="status" hidden></p>
@@ -300,10 +343,18 @@ PAGE = r'''<!doctype html>
 </li>
 <li>
 <h3>Try a search</h3>
-<label for="rag-query">Search phrase</label><div class="row rag-query-row"><input id="rag-query" placeholder="What should I search for?"><input id="rag-top-k" type="number" min="1" max="50" value="8" aria-label="Number of results"><button type="button" data-rag-action="search">Search index</button></div>
+<form id="rag-search-form">
+  <label for="rag-query">Search your documents</label>
+  <div class="row rag-query-row"><input id="rag-query" maxlength="1000" required placeholder="For example, project milestones"><button type="submit" class="primary" data-rag-action="search">Search</button></div>
+  <details class="advanced-options"><summary>Search options</summary><label for="rag-top-k">Maximum results</label><input id="rag-top-k" type="number" min="1" max="50" value="8" required></details>
+</form>
 <p id="rag-search-guidance" class="muted small">Build an index to try a search.</p>
 <p id="rag-search-feedback" class="action-feedback" role="status" hidden></p>
-<a href="#activity-panel" class="small">View search output in Activity</a>
+<section id="rag-results" class="rag-results" aria-labelledby="rag-results-title" hidden>
+  <h4 id="rag-results-title">Search results</h4>
+  <p id="rag-results-summary" class="muted small"></p>
+  <ol id="rag-results-list"></ol>
+</section>
 </li>
 <li><h3>Connect to an app</h3><div class="actions"><a class="button" href="#chat-rag-tool">Use in Llama Chat</a><a class="button" href="#opencode-local-rag">Connect to OpenCode</a></div></li>
 </ol>
@@ -402,6 +453,16 @@ PAGE = r'''<!doctype html>
   <p class="muted small"><a href="#opencode-context">Sync the saved context to an OpenCode profile</a></p>
   <p class="muted small">If llama.cpp is running, applying a changed context restarts it and interrupts active requests. Each chat uses the live limit of its loaded model.</p>
 </section>
+<section class="card page-target" id="hf-settings-panel" data-workspace="settings" aria-labelledby="hf-settings-title">
+  <div class="section-head"><h2 id="hf-settings-title">Hugging Face access</h2><span id="hf-token-state" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
+  <p class="muted small">Save a read token to download gated or private models your Hugging Face account can access. The token is stored locally in the Git-ignored <code>.env</code> file.</p>
+  <form id="hf-token-form" autocomplete="off">
+    <label for="hf-token">New Hugging Face token</label>
+    <input id="hf-token" type="password" maxlength="256" placeholder="hf_…" required autocomplete="off" spellcheck="false">
+    <div class="actions workflow-next"><button type="submit" class="primary" disabled>Save token</button><button type="button" id="hf-token-remove" class="danger" disabled>Remove saved token</button><a class="button" href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener noreferrer">Create a read token</a></div>
+  </form>
+  <p id="hf-token-feedback" class="action-feedback" role="status" hidden></p>
+</section>
 <section class="card page-target maintenance-card" id="uninstall-panel" data-workspace="settings" aria-labelledby="cleanup-heading">
   <div class="section-head"><div><h2 id="cleanup-heading">Maintenance</h2><p class="muted small">Remove individual components or uninstall the project. Deletions require confirmation.</p></div></div>
   <p id="maintenance-feedback" class="action-feedback" role="status" hidden></p>
@@ -481,6 +542,12 @@ MODEL_REPOSITORY_FOLDER = re.compile(r"(?:llama\.cpp|huggingface/hub)/models--[A
 class OperationWarning:
     message: str
 
+
+
+@dataclass
+class RagSearchResult:
+    query: str
+    matches: list[dict[str, Any]]
 
 
 class WebManager(Manager):
@@ -570,6 +637,7 @@ class Dashboard:
         self.opencode_profiles_lock = threading.Lock()
         self._opencode_profiles_checked_at = 0.0
         self.operation: dict[str, Any] = {"running": False, "name": "Manager open. Review CPU/CUDA readiness below.", "status": "idle", "success": None, "latest": "", "started": 0.0, "finished": 0.0}
+        self.rag_search_result: tuple[float, RagSearchResult] | None = None
         self.integration_state: dict[str, dict[str, Any]] = {}
         self.manager = WebManager(self.log)
         self._websearch_profiles_cache: dict[str, Any] = {"profiles": [], "error": "", "platform": "windows" if self.manager.windows else "linux"}
@@ -664,6 +732,7 @@ class Dashboard:
             "workspace": str(paths["workspace"]),
             "project": str(paths["project"]),
             "compute_mode": str(config.get("compute_mode", "cpu")),
+            "compute_configured": bool(config.get("compute_mode_explicit") or image or manifest_path.is_file()),
             "include_subdirs": bool(config.get("include_subdirs", True)),
             "image_ready": image,
             "manifest_exists": manifest_path.is_file(),
@@ -922,6 +991,7 @@ class Dashboard:
             "router_mode": router_mode,
             "download_checkpoints": self.download_checkpoints(),
             "running_router_mode": self.manager.container_uses_router(container),
+            "hugging_face_token_saved": bool(env.get("HF_TOKEN")),
             "context": env.get("LLAMA_CTX", "8192"),
             "running_context": runtime.get("LLAMA_CTX", "8192"),
             "saved_bind": env.get("LLAMA_BIND", "127.0.0.1"),
@@ -1125,6 +1195,8 @@ class Dashboard:
             if self.operation.get("running"):
                 return None
             started = time.monotonic()
+            if name == "Searching RAG index":
+                self.rag_search_result = None
             self.operation = {"running": True, "name": name, "status": "running", "success": None,
                               "latest": "Starting", "started": started, "finished": 0.0}
 
@@ -1132,8 +1204,11 @@ class Dashboard:
             self.log(f"--- {name} ---")
             blocked_reason = ""
             warning = ""
+            search_result = None
             try:
                 result = fn()
+                if isinstance(result, RagSearchResult):
+                    search_result = result
                 if isinstance(result, OperationWarning):
                     success = True
                     warning = result.message
@@ -1155,6 +1230,8 @@ class Dashboard:
                 success = False
                 self.log(f"{name}: {type(exc).__name__}: {exc}")
             with self.operation_lock:
+                if success and search_result is not None:
+                    self.rag_search_result = (started, search_result)
                 status = "blocked" if blocked_reason else "warning" if warning else "completed" if success else "failed"
                 self.operation = {
                     "running": False,
@@ -1243,7 +1320,7 @@ class Dashboard:
                 self._websearch_checked_at = 0.0
         return result.returncode == 0
 
-    def maintain_tool(self, scope: str, *, reinstall: bool) -> bool:
+    def maintain_tool(self, scope: str, *, reinstall: bool, mode: str = "cpu") -> bool:
         from delete_all import Cleanup
         from rag import RagManager
 
@@ -1267,7 +1344,7 @@ class Dashboard:
             clear_tool_settings(scope)
             if reinstall:
                 installed = (self.run_websearch_service("start") if scope == "search"
-                             else RagManager(manager).setup(torch_mode="cpu", fresh=True))
+                             else RagManager(manager).setup(torch_mode=mode, fresh=True))
                 if not installed:
                     self.log(f"{label} was removed, but the fresh install failed. Review Activity, then retry setup on this page.")
                     return False
@@ -1286,6 +1363,28 @@ class Dashboard:
                 self._websearch_checked_at = 0.0
             with self.websearch_profiles_lock:
                 self._websearch_profiles_checked_at = 0.0
+
+    def refresh_search_runtime(self) -> bool:
+        state = self.websearch_status(force=True)
+        if state["state"] in ("not installed", "unavailable"):
+            self.log("Start Docker and install SearXNG before refreshing its runtime.")
+            return False
+        self.manager.ensure_env()
+        cmd = ["docker", "compose", "--project-name", "llama-cpp-websearch",
+               "--env-file", ".env", "-f", "docker/docker-compose.searxng.yml"]
+        if self.manager.run([*cmd, "pull", "searxng"], capture=False).returncode:
+            self.log("Could not download the SearXNG image. The existing container was kept.")
+            return False
+        self.manager.set_env({"SEARXNG_PORT": state["port"]})
+        if self.manager.run([*cmd, "up", "-d", "--force-recreate", "searxng"], capture=False).returncode:
+            with self.websearch_lock:
+                self._websearch_checked_at = 0.0
+            self.log("Could not recreate SearXNG on its existing port. Check Docker and retry.")
+            return False
+        if not self.run_websearch_service("start"):
+            return False
+        self.log("SearXNG was refreshed. Its settings, data, and app connections are still in place.")
+        return True
 
     def run_websearch_service(self, action: str) -> bool:
         helper = ROOT / "docker" / ("web-search.ps1" if self.manager.windows else "web-search.sh")
@@ -1321,11 +1420,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, _format: str, *_args: Any) -> None:
         return
 
-    def send_json(self, payload: Any, code: int = 200) -> None:
+    def send_json(self, payload: Any, code: int = 200, *, no_store: bool = False) -> None:
         raw = json.dumps(payload).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
+        if no_store:
+            self.send_header("Cache-Control", "no-store")
         self.end_headers(); self.wfile.write(raw)
 
     def body(self) -> dict[str, Any]:
@@ -1382,6 +1483,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "Select an OpenCode profile or refresh the profile list."}, 404)
             else:
                 self.send_json(self.dashboard.context_profile_report(profile))
+            return
+        if path == "/api/rag/results":
+            try:
+                started = float(parse_qs(parsed.query).get("operation", [""])[0])
+            except ValueError:
+                started = 0.0
+            with self.dashboard.operation_lock:
+                entry = self.dashboard.rag_search_result
+            if entry is None or entry[0] != started:
+                self.send_json({"error": "These results are no longer available. Run the search again."}, 404)
+                return
+            result = entry[1]
+            self.send_json({"query": result.query, "matches": result.matches}, no_store=True)
             return
         if path == "/api/rag/state": self.send_json(self.dashboard.rag_state()); return
         if path == "/api/web-search/profiles":
@@ -1710,11 +1824,42 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 start("Deleting selected model download", lambda: self.dashboard.delete_model_download(category, name))
             return
+        if action in ("hf-token-save", "hf-token-remove"):
+            if not self._diagnostics_local() or self.headers.get_content_type() != "application/json":
+                self.send_json({"error": "Manage the token from the dashboard on the host computer."}, 403)
+                return
+            token = data.get("token") if action == "hf-token-save" else ""
+            if action == "hf-token-save" and (not isinstance(token, str) or not re.fullmatch(r"hf_[A-Za-z0-9._-]{1,253}", token)):
+                self.send_json({"error": "Enter a Hugging Face token that begins with hf_."}, 400)
+                return
+
+            def update_hf_token() -> bool:
+                manager.set_env({"HF_TOKEN": token})
+                message = "Hugging Face token saved locally." if token else "Hugging Face token removed from local settings."
+                self.dashboard.log(message + " A running server picks up the change on its next restart.")
+                return True
+
+            start("Updating Hugging Face access", update_hf_token)
+            return
+        if action == "searxng-refresh-runtime":
+            start("Refreshing the SearXNG runtime", self.dashboard.refresh_search_runtime)
+            return
         if action in ("remove-rag", "remove-search", "reinstall-rag", "reinstall-search"):
             change, scope = action.split("-", 1)
             label = CHAT_TOOLS[scope]
+            mode = "cpu"
+            if action == "reinstall-rag":
+                mode = data.get("mode", "cpu")
+                if mode not in ("cpu", "cuda"):
+                    self.send_json({"error": "Choose CPU or CUDA for the fresh RAG runtime."}, 400)
+                    return
+                if mode == "cuda":
+                    gpu, status = manager.nvidia(check_docker=True)
+                    if not gpu or status != "available":
+                        self.send_json({"error": "CUDA is unavailable. Choose CPU or review GPU readiness before reinstalling."}, 409)
+                        return
             start(f"{'Reinstalling' if change == 'reinstall' else 'Removing'} {label}",
-                  lambda: self.dashboard.maintain_tool(scope, reinstall=change == "reinstall"))
+                  lambda: self.dashboard.maintain_tool(scope, reinstall=change == "reinstall", mode=mode))
             return
         if action in ("searxng-start", "searxng-stop", "searxng-restart"):
             state = self.dashboard.websearch_status(force=True)
@@ -1756,11 +1901,22 @@ class Handler(BaseHTTPRequestHandler):
             elif command == "search":
                 query = str(data.get("query", "")).strip()
                 top_k = data.get("top_k", 8)
-                if not query:
-                    self.send_json({"error": "Enter a search phrase first."}, 400); return
-                if not isinstance(top_k, int) or not 1 <= top_k <= 50:
+                if not query or len(query) > 1000 or "\x00" in query:
+                    self.send_json({"error": "Enter a search phrase of up to 1,000 characters."}, 400); return
+                if type(top_k) is not int or not 1 <= top_k <= 50:
                     self.send_json({"error": "Search result count must be between 1 and 50."}, 400); return
-                args = ["--query", query, "--top-k", str(top_k)]
+
+                def search_rag() -> RagSearchResult | int:
+                    matches: list[dict[str, Any]] = []
+                    code = rag.pipeline("search", f"--query={query}", "--top-k", str(top_k),
+                                        source=sources, paths=paths, browser_results=matches)
+                    if code:
+                        return code
+                    self.dashboard.log(f"Found {len(matches)} matching passages. Results are on the Local RAG page.")
+                    return RagSearchResult(query, matches)
+
+                start("Searching RAG index", search_rag)
+                return
             elif command == "rebuild":
                 if data.get("confirm") != "REBUILD":
                     self.send_json({"error": "Type REBUILD to confirm replacing the current index."}, 400); return

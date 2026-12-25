@@ -259,6 +259,7 @@ class RagManager:
             config = self.load_config()
             previous_mode = str(config.get("compute_mode", "cpu"))
             config["compute_mode"] = torch_mode
+            config["compute_mode_explicit"] = True
             self.save_config(config)
             self.parent.say("Dockerized RAG environment ready.", "green")
             if previous_mode != torch_mode:
@@ -281,7 +282,8 @@ class RagManager:
         return result.returncode == 0 and "MISSING" not in (result.stdout or "")
 
     # ---- pipeline runner ----------------------------------------------------
-    def pipeline(self, command: str, *args: str, source: str | list[str], paths: dict[str, Path]) -> int:
+    def pipeline(self, command: str, *args: str, source: str | list[str], paths: dict[str, Path],
+                 browser_results: list[dict] | None = None) -> int:
         if not self.setup_status()["image"]:
             self.parent.say("RAG Docker image is not built yet. Run RAG setup first.", "yellow")
             return 1
@@ -305,6 +307,9 @@ class RagManager:
         for i, folder in enumerate(sources):
             docker_folder = folder.replace("\\", "/")
             cmd.extend(_docker_bind(docker_folder, f"/sources/{i}", read_only=True))
+        if browser_results is not None:
+            # Search results also work with an image installed before the browser JSON output was added.
+            cmd.extend(_docker_bind((ROOT / "app/rag_pipeline.py").resolve().as_posix(), "/opt/rag/rag_pipeline.py", read_only=True))
         if config.get("compute_mode") == "cuda":
             cmd.extend(["--gpus", "all"])
         cmd.extend([self.image_for_mode(str(config.get("compute_mode", "cpu"))), "python", "/opt/rag/rag_pipeline.py", command])
@@ -314,7 +319,24 @@ class RagManager:
             cmd.extend(["--source", f"/sources/{i}", "--source-name", f"{i + 1:02d}-{Path(folder).name or 'source'}"])
         cmd.extend(["--index", "/rag-data/index", "--reports", "/rag-data/reports",
                     "--settings", "/rag-data/config/ingestion.json", *args])
-        result = self.parent.run(cmd, capture=False)
+        if browser_results is not None:
+            cmd.append("--browser-json")
+        result = self.parent.run(cmd, capture=browser_results is not None)
+        if browser_results is not None:
+            marker = "RAG_SEARCH_JSON "
+            lines = (result.stdout or "").splitlines()
+            payload = next((line[len(marker):] for line in reversed(lines) if line.startswith(marker)), "")
+            if result.returncode:
+                self.parent.say("\n".join(line for line in lines if not line.startswith(marker))[-3000:], "red")
+                return result.returncode
+            try:
+                matches = json.loads(payload)
+                if not isinstance(matches, list) or not all(isinstance(item, dict) for item in matches):
+                    raise ValueError("Invalid search results")
+            except ValueError:
+                self.parent.say("The RAG container did not return valid search results.", "red")
+                return 1
+            browser_results.extend(matches)
         if result.returncode == 0 and command == "ingest":
             if "--rebuild" in args:
                 config["rebuild_required"] = False

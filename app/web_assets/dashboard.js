@@ -229,15 +229,26 @@ function updateRagIntegrationButtons(){
   else{setReadiness('rag-connection-readiness','neutral','Not connected');$('#rag-profile-readiness').textContent='Local RAG is not connected to '+profile.Label+'. Connect affects this profile only; Web Search stays independent.'}
   syncActionButtons();
 }
+function renderRagCompute() {
+  const selector = $('#rag-compute');
+  const cudaReady = Boolean(window.currentStatus?.cuda_ready);
+  if (!ragComputeDraft) selector.value = ragState?.compute_configured ? ragState.compute_mode : cudaReady ? 'cuda' : 'cpu';
+  selector.options[0].textContent = 'CPU';
+  selector.options[1].textContent = cudaReady ? 'NVIDIA CUDA (recommended)' : 'NVIDIA CUDA';
+  $('#rag-compute-guidance').textContent = cudaReady
+    ? 'CUDA is available and recommended for new installations. You can also choose CPU.'
+    : 'Choose CPU, or check NVIDIA GPU access in System setup before using CUDA.';
+}
 function renderRagState(state){
   ragState=state||{};
   if (!ragSourceDraft) {
     $('#rag-sources').value = (ragState.sources || []).join('; ');
     $('#rag-include-subdirs').checked = ragState.include_subdirs !== false;
   }
-  if (!ragComputeDraft) $('#rag-compute').value = ragState.compute_mode || 'cpu';
+  renderRagCompute();
   const missing=ragState.missing_sources||[], mode=(ragState.compute_mode||'cpu').toUpperCase();
   const rebuild=Boolean(ragState.rebuild_required);
+  if (rebuild || !ragState.index_ready) $('#rag-results').hidden = true;
   const label=missing.length?'Folder unavailable':rebuild?'Rebuild required':ragState.index_ready?'Index ready':ragState.image_ready?(ragState.sources?.length?'Build index':'Choose folders'):'Needs setup';
   setReadiness('rag-readiness',missing.length?'error':rebuild?'neutral':ragState.index_ready?'ok':'neutral',label);
   $('#overview-rag-state').textContent = label;
@@ -261,6 +272,8 @@ async function loadRagState(force=false){
 }
 function status(s) {
   window.currentStatus = s;
+  renderRagCompute();
+  renderHfTokenState(s);
   if (!imageChoiceInitialized) {
     $('#profile').value = s.backend_profile || 'cpu';
     $('#mode').value = s.image_mode || 'prebuilt';
@@ -465,6 +478,7 @@ function status(s) {
     if (serviceURL) {
       for (const [label, path] of [['Open Llama Chat', '/'], ['Model API', '/v1/models']]) {
       const link = document.createElement('a');
+      link.className = label === 'Open Llama Chat' ? 'button primary' : 'button';
       link.href = new URL(path, serviceURL).href;
       link.target = '_blank';
       link.rel = 'noopener';
@@ -785,6 +799,14 @@ function syncActionButtons() {
       button.disabled = locked || !window.currentStatus?.image_installed || backendChoicePending;
       continue;
     }
+    if (button.closest('#hf-token-form') && button.id === 'hf-token-remove') {
+      button.disabled = locked || !window.currentStatus?.hugging_face_token_saved;
+      continue;
+    }
+    if (button.matches('#hf-token-form button[type=submit]')) {
+      button.disabled = locked || typeof window.currentStatus?.hugging_face_token_saved !== 'boolean';
+      continue;
+    }
     if (button.dataset.chatTool) {
       const state = window.currentStatus?.chat_tools;
       button.disabled = locked || !state || (!state.local_only && !state.saved.includes(button.dataset.chatTool));
@@ -820,6 +842,8 @@ function syncActionButtons() {
     const action = button.dataset.action;
     if (button.id === 'clear-cache' || button.dataset.deleteModel || button.dataset.deleteDownload) {
       button.disabled = locked || running;
+    } else if (action === 'searxng-refresh-runtime') {
+      button.disabled = locked || !search.state || ['checking', 'unavailable', 'not installed'].includes(search.state);
     } else if (action === 'searxng-start') {
       button.disabled = locked || search.running || search.state === 'unavailable';
     } else if (['searxng-stop', 'searxng-restart'].includes(action)) {
@@ -1132,7 +1156,7 @@ function operation(result) {
       const tone = warning || blocked ? 'warning' : completed ? 'ok' : 'error';
       const detail = result.latest && result.latest !== 'Starting' ? result.latest : '';
       let message = detail || (completed ? 'Completed successfully.' : 'The operation did not complete. Check Activity for details.');
-      if (completed && name === 'rag-search') message = 'Search complete. Open Activity for the matching passages.';
+      if (completed && name === 'rag-search') renderRagResults(started);
       showActionFeedback(node, message, tone);
       if (completed && name === 'rag-setup') ragComputeDraft = false;
     }
@@ -1233,7 +1257,9 @@ function showIntegrationFeedback(name, profile, message, failed = false) {
 function operationFeedback(name, data) {
   if (name === 'chat-prompt' || name === 'chat-tool-name') return document.getElementById('chat-' + data.tool + '-prompt-feedback');
   if (['start', 'stop', 'restart'].includes(name)) return $('#service-feedback');
+  if (name === 'searxng-refresh-runtime') return $('#search-maintenance-feedback');
   if (name.startsWith('searxng-')) return $('#search-action-feedback');
+  if (name === 'hf-token-save' || name === 'hf-token-remove') return $('#hf-token-feedback');
   if (name === 'rag-setup') return $('#rag-runtime-feedback');
   if (name === 'rag-search') return $('#rag-search-feedback');
   if (name.startsWith('rag-') && name !== 'rag-undo') return $('#rag-index-feedback');
@@ -1264,6 +1290,7 @@ async function action(name, data = {}) {
   const labels = {
     'chat-tool':'Saving Llama Chat tool settings',
     'chat-prompt':'Saving trigger phrase',
+    'hf-token-save':'Saving Hugging Face access', 'hf-token-remove':'Removing the Hugging Face token',
     'chat-tool-name':'Saving function name',
     'check-cuda':'Checking CUDA and Docker', install:'Installing server image', model:'Preparing model',
     start:'Starting llama.cpp', stop:'Stopping llama.cpp', restart:'Restarting llama.cpp',
@@ -1276,6 +1303,7 @@ async function action(name, data = {}) {
     'rag-setup':'Building or updating the Local RAG Docker image', 'rag-scan':'Scanning source folders',
     'rag-preview':'Previewing document chunks', 'rag-ingest':'Building or updating the RAG index',
     'rag-rebuild':'Rebuilding the RAG index', 'rag-search':'Searching the RAG index', 'rag-stats':'Reading index statistics',
+    'searxng-refresh-runtime':'Refreshing the SearXNG runtime',
     'searxng-start':'Starting SearXNG', 'searxng-stop':'Stopping SearXNG', 'searxng-restart':'Restarting SearXNG',
     uninstall:'Removing server image', 'clear-cache':'Removing downloads', 'delete-model':'Deleting model file',
     'delete-download':'Deleting model download', 'remove-rag':'Removing Local RAG',
@@ -1323,7 +1351,50 @@ async function action(name, data = {}) {
   }
 }
 $$('[data-action]').forEach(b=>b.onclick=()=>{const name=b.dataset.action;if(name==='uninstall'&&!confirm('Remove the llama.cpp container and project images? Your .env file and all downloaded and manual model files will be kept.'))return;if(name==='start'&&window.currentStatus?.service_running){announceActionError('The service is already running. Use Stop or Restart instead.');return}if(['start','restart'].includes(name)){if(!window.currentStatus?.image_installed||backendChoicePending){focusPanel('#backend-panel');return}if(!window.currentStatus?.model&&!window.currentStatus?.router_mode){focusPanel('#model-panel');return}}action(name)});
-$('#model-form').onsubmit=e=>{e.preventDefault();if(!window.currentStatus?.image_installed||backendChoicePending){$('#model-feedback').textContent='Nothing was downloaded. Install the selected server image in System setup, then return here.';focusPanel('#backend-panel');return}let model=$('#model').value.trim();if(!model){$('#model-feedback').textContent='Choose an example or enter a Hugging Face model repository first.';focusPanel('#model-panel');$('#model').focus();return}action('model',{model})};
+function modelRepository(value) {
+  const clean = value.trim().replace(/:[ ]+/g, ':');
+  if (/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)?$/.test(clean)) return clean;
+  try {
+    const url = new URL(clean);
+    const match = url.pathname.match(/^\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)(?:\/tree\/[^/]+)?\/?$/);
+    if (url.protocol === 'https:' && url.host === 'huggingface.co' && !url.username && !url.password && match) {
+      return match[1] + '/' + match[2];
+    }
+  } catch {}
+  return '';
+}
+$('#model-form').onsubmit = event => {
+  event.preventDefault();
+  const field = $('#model');
+  const model = modelRepository(field.value);
+  if (!model) {
+    showActionFeedback($('#model-action-feedback'), 'Enter a Hugging Face GGUF model page link or a repository ID like owner/model-GGUF.', 'error');
+    field.focus();
+    return;
+  }
+  field.value = model;
+  action('model', {model});
+};
+function renderHfTokenState(state) {
+  if (typeof state.hugging_face_token_saved !== 'boolean') return;
+  const saved = state.hugging_face_token_saved;
+  setReadiness('hf-token-state', saved ? 'ok' : 'neutral', saved ? 'Token saved' : 'No token saved');
+}
+$('#hf-token-form').onsubmit = event => {
+  event.preventDefault();
+  const field = $('#hf-token');
+  const token = field.value.trim();
+  if (!/^hf_[A-Za-z0-9._-]{1,253}$/.test(token)) {
+    showActionFeedback($('#hf-token-feedback'), 'Enter a Hugging Face token that begins with hf_.', 'error');
+    field.focus();
+    return;
+  }
+  field.value = '';
+  action('hf-token-save', {token});
+};
+$('#hf-token-remove').onclick = () => {
+  if (confirm('Remove the saved Hugging Face token from this computer?')) action('hf-token-remove');
+};
 $('#image-form').onsubmit=e=>{e.preventDefault();action('install',{profile:$('#profile').value,mode:$('#mode').value,allow_unverified:$('#install-allow-unverified').checked})};
 $('#profile').onchange=backendSelectionChanged;$('#mode').onchange=backendSelectionChanged;
 $('#recheck-cuda').onclick=()=>action('check-cuda');
@@ -1354,7 +1425,7 @@ const cleanupReviews = {
   'remove-search': {title:'Completely remove Web Search?', phrase:'REMOVE SEARCH', button:'Remove Web Search',
     detail:'Removes SearXNG and Web Search connector containers and images, local search data and settings, and managed connections. llama.cpp restarts if this tool is active. Restart open OpenCode sessions afterward.'},
   'reinstall-rag': {title:'Reinstall Local RAG from scratch?', phrase:'REINSTALL RAG', button:'Reinstall Local RAG',
-    detail:'Removes the Local RAG index, folder settings, embedding cache, Docker resources and managed connections. Your source documents stay. The CPU runtime is rebuilt. Choose your folders, build a new index and reconnect your apps afterward. llama.cpp restarts if this tool is active.'},
+    detail:'Removes the Local RAG index, folder settings, embedding cache, Docker resources and managed connections. Your source documents stay. The selected runtime is rebuilt. Choose your folders, build a new index and reconnect your apps afterward. llama.cpp restarts if this tool is active.'},
   'reinstall-search': {title:'Reinstall Web Search from scratch?', phrase:'REINSTALL SEARCH', button:'Reinstall Web Search',
     detail:'Removes the existing SearXNG data, settings, Docker resources and managed connections, then installs and starts a fresh SearXNG service. Reconnect your apps afterward. llama.cpp restarts if this tool is active.'},
   uninstall: {title:'Remove the llama.cpp server?', phrase:'REMOVE SERVER', button:'Remove server',
@@ -1370,13 +1441,14 @@ function cleanupPhrase() {
 function openCleanupReview(name, data = {}) {
   const review = cleanupReviews[name];
   if (!review || busy || actionPending) return;
+  if (name === 'reinstall-rag') data = {...data, mode:$('#rag-compute').value};
   cleanupRequest = {name, data};
   $('#cleanup-dialog-title').textContent = review.title;
   $('#cleanup-dialog-description').textContent = name === 'delete-model'
     ? `Permanently deletes ${data.name} from ${data.category}. If this file is part of a split model, its remaining files may no longer load.`
     : name === 'delete-download'
       ? `Deletes all cached files and variants in ${data.name} under ${data.category}. Other model downloads stay.`
-      : review.detail;
+      : name === 'reinstall-rag' ? review.detail.replace('selected runtime', data.mode.toUpperCase() + ' runtime') : review.detail;
   $('#cleanup-confirm').textContent = review.button;
   $('#cleanup-manual-option').hidden = name !== 'reset';
   $('#remove-models').checked = false;
@@ -1454,7 +1526,7 @@ async function saveRagSources(){
 $('#rag-sources').oninput = () => { ragSourceDraft = true; };
 $('#rag-include-subdirs').onchange = () => { ragSourceDraft = true; };
 $('#rag-compute').onchange = () => { ragComputeDraft = true; };
-$$('[data-rag-action]').forEach(button=>button.onclick=()=>{
+$$('[data-rag-action]:not([type=submit])').forEach(button=>button.onclick=()=>{
   const op=button.dataset.ragAction;
   if(op==='save-sources'){saveRagSources();return}
   if(op==='setup'){action('rag-setup',{mode:$('#rag-compute').value});return}
@@ -1462,14 +1534,57 @@ $$('[data-rag-action]').forEach(button=>button.onclick=()=>{
     if(prompt('Type REBUILD to confirm replacing the current index:')!=='REBUILD')return;
     action('rag-rebuild',{confirm:'REBUILD'});return;
   }
-  if(op==='search'){
-    const query=$('#rag-query').value.trim(),top_k=Number($('#rag-top-k').value);
-    if(!query){showActionFeedback($('#rag-search-feedback'), 'Enter a search phrase first.', 'error');$('#rag-query').focus();return}
-    if(!Number.isInteger(top_k)||top_k<1||top_k>50){showActionFeedback($('#rag-search-feedback'), 'Choose between 1 and 50 results.', 'error');return}
-    action('rag-search',{query,top_k});return;
-  }
   action('rag-'+op);
 });
+let ragResultRequest = 0;
+async function renderRagResults(started) {
+  const request = ++ragResultRequest;
+  const panel = $('#rag-results');
+  try {
+    const data = await get('/api/rag/results?operation=' + encodeURIComponent(started));
+    if (request !== ragResultRequest) return;
+    if (data.error || !Array.isArray(data.matches)) throw new Error(data.error);
+    const list = $('#rag-results-list');
+    list.replaceChildren();
+    for (const match of data.matches) {
+      const row = document.createElement('li');
+      const heading = document.createElement('h5');
+      heading.textContent = match.source || 'Document';
+      const meta = document.createElement('p');
+      meta.className = 'muted small';
+      meta.textContent = [match.section, match.chunk != null ? 'Chunk ' + match.chunk : '', match.file_type].filter(Boolean).join(' · ');
+      const passage = document.createElement('p');
+      passage.className = 'rag-result-passage';
+      passage.textContent = (match.text || '') + (match.truncated ? '…' : '');
+      row.append(heading, meta, passage);
+      list.append(row);
+    }
+    $('#rag-results-summary').textContent = data.matches.length
+      ? data.matches.length + (data.matches.length === 1 ? ' passage' : ' passages') + ' for “' + data.query + '”'
+      : 'No passages found for “' + data.query + '”. Try a different phrase.';
+    panel.hidden = false;
+  } catch {
+    if (request === ragResultRequest) showActionFeedback($('#rag-search-feedback'), 'Could not load these results. Run the search again.', 'error');
+  }
+}
+$('#rag-search-form').onsubmit = event => {
+  event.preventDefault();
+  if (busy || actionPending || $('[data-rag-action="search"]').disabled) return;
+  const query = $('#rag-query').value.trim();
+  const top_k = Number($('#rag-top-k').value);
+  if (!query) {
+    showActionFeedback($('#rag-search-feedback'), 'Enter a search phrase first.', 'error');
+    $('#rag-query').focus();
+    return;
+  }
+  if (!Number.isInteger(top_k) || top_k < 1 || top_k > 50) {
+    showActionFeedback($('#rag-search-feedback'), 'Choose between 1 and 50 results.', 'error');
+    return;
+  }
+  ragResultRequest++;
+  $('#rag-results').hidden = true;
+  action('rag-search', {query, top_k});
+};
 $$('[data-rag-refresh]').forEach(button=>button.onclick=()=>loadRagState(true));
 $('#rag-browse-folder').onclick=async()=>{
   if(busy||actionPending||ragSettingsSaving)return;

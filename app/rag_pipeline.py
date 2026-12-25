@@ -570,14 +570,13 @@ def do_ingest(args: argparse.Namespace) -> None:
     print(f"+{'-' * 22}+{'-' * 70}+")
 
 
-def do_search(args: argparse.Namespace, *, output: TextIO | None = None) -> None:
+def search_matches(args: argparse.Namespace) -> list[dict]:
     index_dir = Path(args.index)
     settings = load_settings(Path(args.settings))
     manifest = load_manifest(index_dir / "manifest.json")
     entries = manifest.get("chunks", [])
     if not entries:
-        print("Index is empty. Run ingestion first.", file=output)
-        return
+        return []
     import torch
     from rank_bm25 import BM25Okapi
 
@@ -611,23 +610,42 @@ def do_search(args: argparse.Namespace, *, output: TextIO | None = None) -> None
         fused[uid] = fused.get(uid, 0.0) + 1.0 / (rrf_k + rank)
     lookup = {item["id"]: item for item in entries}
     ordered = sorted(fused, key=fused.get, reverse=True)[:args.top_k]
-    print(f"\nQuery: {query}\n", file=output)
-    for number, uid in enumerate(ordered, 1):
+    matches = []
+    limit = max(500, args.max_chars)
+    for uid in ordered:
         item = lookup.get(uid)
         if not item:
             continue
         meta = item["metadata"]
-        print("=" * 84, file=output)
-        print(f"[{number}] {meta.get('source')} | {meta.get('section')} | chunk {meta.get('chunk_index')}", file=output)
-        print(f"Score: {fused[uid]:.5f} | Type: {meta.get('file_type')}", file=output)
-        print("-" * 84, file=output)
         text = item["text"]
-        print(text[:max(500, args.max_chars)], file=output)
-        if len(text) > max(500, args.max_chars):
-            print("\n...[result truncated]", file=output)
+        matches.append({
+            "source": meta.get("source"), "section": meta.get("section"),
+            "chunk": meta.get("chunk_index"), "file_type": meta.get("file_type"),
+            "score": fused[uid], "text": text[:limit], "truncated": len(text) > limit,
+        })
     del model
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
+    return matches
+
+
+def do_search(args: argparse.Namespace, *, output: TextIO | None = None) -> None:
+    matches = search_matches(args)
+    if getattr(args, "browser_json", False):
+        print("RAG_SEARCH_JSON " + json.dumps(matches))
+        return
+    if not matches:
+        print("No matching passages. Run ingestion first if the index is empty.", file=output)
+        return
+    print(f"\nQuery: {args.query.strip()}\n", file=output)
+    for number, item in enumerate(matches, 1):
+        print("=" * 84, file=output)
+        print(f"[{number}] {item['source']} | {item['section']} | chunk {item['chunk']}", file=output)
+        print(f"Score: {item['score']:.5f} | Type: {item['file_type']}", file=output)
+        print("-" * 84, file=output)
+        print(item["text"], file=output)
+        if item["truncated"]:
+            print("\n...[result truncated]", file=output)
 
 
 def do_stats(args: argparse.Namespace) -> None:
@@ -706,6 +724,7 @@ def main() -> None:
     parser.add_argument("--query", default="")
     parser.add_argument("--top-k", type=int, default=8)
     parser.add_argument("--max-chars", type=int, default=2400)
+    parser.add_argument("--browser-json", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--limit", type=int, default=5)
     args = parser.parse_args()
     if args.command in {"scan", "preview", "ingest"}:
