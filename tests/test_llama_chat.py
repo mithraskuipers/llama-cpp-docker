@@ -1,0 +1,46 @@
+"""Check Llama Chat connector and model results independently."""
+
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import llama_chat
+
+
+class ChatToolTests(unittest.TestCase):
+    @patch("llama_chat._post_json")
+    def test_search_requires_results_and_checks_the_browser_route(self, post):
+        base = "http://127.0.0.1:8080"
+        post.return_value = {"plain_text_response": "Python - https://www.python.org/"}
+        self.assertIn("returned search results", llama_chat.probe_tool(base, "search"))
+        self.assertEqual(post.call_args.args[1], "/tools")
+        self.assertEqual(post.call_args.args[2]["tool"], "websearch_searxng_web_search")
+        self.assertTrue(post.call_args.kwargs["conversation"])
+        post.return_value = {"plain_text_response": "No results found"}
+        with self.assertRaisesRegex(ValueError, "no result links"):
+            llama_chat.probe_tool(base, "search")
+        post.return_value = {"error": "SearXNG returned HTTP 403"}
+        with self.assertRaisesRegex(ValueError, "HTTP 403"):
+            llama_chat.probe_tool(base, "search")
+
+    @patch("llama_chat.get_json", return_value={"data": [{"id": "test-model"}]})
+    @patch("llama_chat._post_json")
+    def test_plain_json_in_model_text_does_not_pass(self, post, _inventory):
+        post.return_value = {"choices": [{"message": {
+            "content": '{"name":"test_tool_call","arguments":{"value":"hello"}}',
+        }}]}
+        base = "http://127.0.0.1:8080"
+        self.assertEqual(llama_chat.probe_model(base, False)["status"], "failed")
+        post.return_value["choices"][0]["message"]["tool_calls"] = [{
+            "id": "call_1", "function": {"name": "test_tool_call", "arguments": '{"value":"hello"}'},
+        }]
+        self.assertEqual(llama_chat.probe_model(base, False)["status"], "ok")
+
+    @patch("llama_chat.get_json", return_value={"data": [{"id": "unloaded", "status": {"value": "unloaded"}}]})
+    @patch("llama_chat._post_json")
+    def test_router_probe_does_not_load_models_automatically(self, post, _inventory):
+        self.assertEqual(llama_chat.probe_model("http://127.0.0.1:8080", True)["status"], "skipped")
+        post.assert_not_called()

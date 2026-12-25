@@ -34,7 +34,7 @@ from llama_manager import Manager, ROOT
 from download import is_hf_model
 import opencode_diagnostics
 import opencode_context
-from llama_chat import TOOLS as CHAT_TOOLS, local_binding, requested_tools
+from llama_chat import TOOLS as CHAT_TOOLS, TOOL_PROBES, chat_ui_settings, local_binding, probe_model, probe_tool, requested_tools
 
 
 PAGE = r'''<!doctype html>
@@ -160,7 +160,8 @@ PAGE = r'''<!doctype html>
 </section>
 <section class="card page-target" id="llama-chat-tools" data-workspace="chat" aria-labelledby="llama-chat-tools-heading">
   <div class="section-head"><h2 id="llama-chat-tools-heading">Tools in Llama Chat</h2></div>
-  <p class="muted small" id="llama-chat-tools-note">Save each tool you want, then restart llama.cpp to apply the changes. Tools need a recent server image and local access.</p>
+  <p class="muted small" id="llama-chat-tools-note">Save each tool you want, then restart llama.cpp to apply the changes.</p>
+  <p class="small"><a href="#model-panel">Choose a tool-capable model</a>. In Llama Chat, check <strong>Settings &rarr; Enable MCP and browser tools</strong>.</p>
   <div class="grid two chat-tool-grid">
     <article class="search-step page-target" id="chat-rag-tool" data-workspace="chat">
       <h3>Local RAG</h3><p class="small muted">Search the documents in your existing Local RAG index.</p>
@@ -173,7 +174,7 @@ PAGE = r'''<!doctype html>
       <div class="actions"><button type="button" data-chat-tool="search">Enable for Llama Chat</button><a class="button" href="#web-search-panel">Web Search setup</a></div>
     </article>
   </div>
-  <div class="actions chat-tool-actions"><a class="button" id="chat-restart-link" href="#service-panel">Apply changes in Service</a><button type="button" id="chat-verify" data-chat-verify disabled>Check tools</button></div>
+  <div class="actions chat-tool-actions"><a class="button" id="chat-restart-link" href="#service-panel">Apply changes in Service</a><button type="button" id="chat-verify" data-chat-verify disabled>Test tools and model</button></div>
   <p id="chat-action-feedback" class="action-feedback" role="status" hidden></p>
   <p id="chat-verify-result" data-chat-verify-result class="muted small" role="status"></p>
 </section>
@@ -674,26 +675,49 @@ class Dashboard:
             "details": details or "The running model's context could not be read from llama.cpp.",
         }
 
-    def llama_chat_tools_report(self) -> dict[str, Any]:
+    def llama_chat_tools_report(self, *, live: bool = False) -> dict[str, Any]:
         container = self.manager.inspect()
         port = self.manager.container_port(container)
         if not (container or {}).get("State", {}).get("Running") or not str(port).isdigit():
             return {"error": "Start llama.cpp before checking its Llama Chat tools."}
+        base = f"http://127.0.0.1:{port}"
+        runtime = self.manager.container_env(container)
+        if live and self.manager.container_bind(container) != "127.0.0.1":
+            return {"error": "Use local-only access to check Llama Chat tools."}
         try:
-            data = opencode_diagnostics.get_json(f"http://127.0.0.1:{port}/tools")
+            data = opencode_diagnostics.get_json(base + "/tools")
             rows = data.get("tools") if isinstance(data, dict) else data
             if not isinstance(rows, list):
                 raise ValueError("Unexpected llama.cpp tool registry.")
-            registered = {row.get("mcp_server") for row in rows if isinstance(row, dict) and row.get("type") == "mcp"}
         except (OSError, ValueError):
-            return {"error": "Could not read the Llama Chat tool registry. Check the activity log and the installed server image."}
+            return {"error": "Could not read the Llama Chat tool registry. Enable a tool, restart llama.cpp, and check Activity if it still fails."}
+        registered = {(row.get("mcp_server"), row.get("tool")) for row in rows
+                      if isinstance(row, dict) and row.get("type") == "mcp"
+                      and isinstance(row.get("mcp_server"), str) and isinstance(row.get("tool"), str)}
         available = []
-        for tool, name in (("rag", "localrag"), ("search", "websearch")):
-            if name in registered:
-                state = self.manager.docker("inspect", "--format", "{{.State.Running}}", f"llama-cpp-chat-{tool}", timeout=5)
-                if state.returncode == 0 and state.stdout.strip() == "true":
-                    available.append(tool)
-        return {"registered": available}
+        checks = []
+        expected = requested_tools(self.manager.env()) | set(runtime.get("LLAMA_CHAT_TOOLS", "").split(","))
+        for tool, (server, name, _) in TOOL_PROBES.items():
+            label = CHAT_TOOLS[tool]
+            if (server, name) not in registered:
+                if live and tool in expected:
+                    checks.append(f"{label}: Missing from the tool registry. Check setup and restart llama.cpp.")
+                continue
+            state = self.manager.docker("inspect", "--format", "{{.State.Running}}", f"llama-cpp-chat-{tool}", timeout=5)
+            if state.returncode or state.stdout.strip() != "true":
+                if live:
+                    checks.append(f"{label}: The Docker connector is stopped. Restart llama.cpp with the tool enabled.")
+                continue
+            available.append(tool)
+            if live and tool in expected:
+                try:
+                    checks.append(f"{label}: {probe_tool(base, tool)}")
+                except (OSError, ValueError) as exc:
+                    checks.append(f"{label}: Tool call failed. {str(exc)[:400]}")
+        if not live:
+            return {"registered": available}
+        model = probe_model(base, self.manager.container_uses_router(container)) if available else None
+        return {"registered": available, "checks": checks, "model": model}
 
     def run_wsl_context_helper(self, profile: dict[str, Any], args: list[str], payload: bytes = b"") -> str:
         from rag import RagManager
@@ -827,6 +851,7 @@ class Dashboard:
                 "attempted": list(filter(None, runtime.get("LLAMA_CHAT_REQUESTED_TOOLS", "").split(","))),
                 "loaded": list(filter(None, runtime.get("LLAMA_CHAT_TOOLS", "").split(","))),
                 "local_only": local_binding(env),
+                "mcp_default": chat_ui_settings(runtime).get("enableMcp") is True,
             },
         }
 
@@ -1249,6 +1274,12 @@ class Handler(BaseHTTPRequestHandler):
         if origin and urlparse(origin).netloc.lower() != self.headers.get("Host", "").lower():
             self.send_json({"error": "Cross-origin requests are not allowed."}, 403); return
         path = urlparse(self.path).path
+        if path == "/api/llama-chat/tools":
+            if not self._diagnostics_local() or self.headers.get_content_type() != "application/json":
+                self.send_json({"error": "Run the check from the dashboard on the host computer."}, 403)
+                return
+            self.send_json(self.dashboard.llama_chat_tools_report(live=True))
+            return
         if path == "/api/logs/clear":
             self.dashboard.clear_activity()
             self.send_json({"ok": True}); return

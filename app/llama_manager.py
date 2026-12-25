@@ -39,6 +39,7 @@ SUGGESTIONS = [
     ("Qwen2.5 Coder 7B Instruct, recommended for OpenCode, Q4_K_M", "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", 4_680_000_000),
     ("DeepSeek R1 Distill Qwen 1.5B Abliterated, basic chat only, Q4_K_M", "mradermacher/DeepSeek-R1-Distill-Qwen-1.5B-abliterated-GGUF:Q4_K_M", 1_200_000_000),
     ("Huihui Qwen3 VL 8B Abliterated, image + text, Q4_K_M", "noctrex/Huihui-Qwen3-VL-8B-Instruct-abliterated-GGUF:Q4_K_M", 5_800_000_000),
+    ("Qwen3 4B, for Llama Chat tools, Q4_K_M", "Qwen/Qwen3-4B-GGUF:Q4_K_M", 2_500_000_000),
 ]
 
 
@@ -866,8 +867,9 @@ class Manager:
         os.environ["LLAMA_CHAT_REQUESTED_TOOLS"] = ",".join(sorted(requested_tools(env)))
         existing = self.inspect()
         chat_tools = ChatTools(self).prepare(env, self.image_for(profile, mode))
+        os.environ["LLAMA_CHAT_ACTIVE_TOOLS"] = ",".join(chat_tools)
+        os.environ["LLAMA_CHAT_UI_MCP"] = "true" if chat_tools else "false"
         if chat_tools:
-            os.environ["LLAMA_CHAT_ACTIVE_TOOLS"] = ",".join(chat_tools)
             command.extend(("-f", "docker/docker-compose.chat.yml"))
         existing_state = (existing or {}).get("State") or {}
         own_port = int(self.container_port(existing)) if self.container_port(existing).isdigit() and existing_state.get("Running") else None
@@ -1466,18 +1468,21 @@ class Manager:
             self.say("Applying the saved llama.cpp network access setting.", "cyan")
             force = True
         runtime = self.container_env(container)
-        from llama_chat import requested_tools
+        from llama_chat import chat_ui_settings, requested_tools
 
         desired_chat_tools = requested_tools(env)
-        if container and (desired_chat_tools != set(filter(None, runtime.get("LLAMA_CHAT_TOOLS", "").split(",")))
+        active_chat_tools = set(filter(None, runtime.get("LLAMA_CHAT_TOOLS", "").split(",")))
+        if container and (desired_chat_tools != active_chat_tools
                           or (desired_chat_tools and (restart or not state.get("Running")))):
             force = True
+        ui_settings = chat_ui_settings(runtime)
         if container and (
             runtime.get("LLAMA_CTX", "8192") != env.get("LLAMA_CTX", "8192")
             or runtime.get("LLAMA_ARG_N_PARALLEL") != env.get("LLAMA_PARALLEL", "1")
-            or not runtime.get("LLAMA_ARG_UI_CONFIG")
+            or not ui_settings.get("llamaCppManager")
+            or bool(active_chat_tools) != (ui_settings.get("enableMcp") is True)
         ):
-            self.say("Applying the saved llama.cpp context and request slot settings.", "cyan")
+            self.say("Applying the saved llama.cpp context and chat settings.", "cyan")
             force = True
         if container and state.get("Status") == "running" and self.container_port(container) and selected_image_matches and not force and not restart:
             self.show_status()

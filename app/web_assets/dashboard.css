@@ -261,3 +261,5 @@ button.danger-filled:hover:not(:disabled){background:#9e1d2e;border-color:#89192
   .cleanup-dialog-body{padding:18px}
   .cleanup-dialog-actions{padding:12px 18px}
 }
+
+#chat-verify-result{white-space:pre-line;overflow-wrap:anywhere}

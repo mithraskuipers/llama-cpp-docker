@@ -8,7 +8,10 @@ from pathlib import Path
 import tempfile
 import time
 from typing import Any
+from urllib.request import ProxyHandler, Request, build_opener
+from uuid import uuid4
 
+from opencode_diagnostics import NoRedirect, get_json
 from rag import RagManager, _docker_bind
 
 
@@ -28,8 +31,83 @@ def local_binding(env: dict[str, str]) -> bool:
     return (env.get("LLAMA_BIND") or "127.0.0.1") == "127.0.0.1"
 
 
+def chat_ui_settings(runtime: dict[str, str]) -> dict[str, Any]:
+    try:
+        settings = json.loads(runtime.get("LLAMA_ARG_UI_CONFIG", ""))
+    except ValueError:
+        return {}
+    return settings if isinstance(settings, dict) else {}
+
+
 def container_name(tool: str) -> str:
     return f"llama-cpp-chat-{tool}"
+
+
+# Only these read-only manager-owned tools may be called by the diagnostic.
+TOOL_PROBES = {
+    "search": ("websearch", "websearch_searxng_web_search", {"query": "Python programming language official website"}),
+    "rag": ("localrag", "localrag_search_notes", {"query": "project overview", "top_k": 1}),
+}
+
+
+def _post_json(base: str, path: str, payload: dict, timeout: int, *, conversation: bool = False) -> dict:
+    headers = {"Content-Type": "application/json"}
+    if conversation:
+        headers["X-Conversation-Id"] = str(uuid4())
+    request = Request(base + path, data=json.dumps(payload).encode(), headers=headers)
+    with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=timeout) as response:
+        result = json.loads(response.read(2_000_000))
+    if not isinstance(result, dict):
+        raise ValueError("Unexpected response from llama.cpp.")
+    return result
+
+
+def probe_tool(base: str, tool: str) -> str:
+    _, name, params = TOOL_PROBES[tool]
+    result = _post_json(base, "/tools", {"tool": name, "params": params}, 35, conversation=True)
+    if result.get("error"):
+        raise ValueError(str(result["error"])[:400])
+    output = result.get("plain_text_response")
+    if not isinstance(output, str) or not output.strip():
+        raise ValueError("The connector returned no output.")
+    if tool == "search" and not ("https://" in output or "http://" in output):
+        raise ValueError("SearXNG returned no result links for the test search. Check its upstream engines.")
+    return "SearXNG returned search results." if tool == "search" else "The Local RAG index answered a search request."
+
+
+def probe_model(base: str, router: bool) -> dict[str, str]:
+    """Use a synthetic function to test the parser without running another real tool."""
+    model = ""
+    try:
+        inventory = get_json(base + ("/models" if router else "/v1/models"))
+        rows = (inventory.get("data") or inventory.get("models") or []) if isinstance(inventory, dict) else []
+        ids = [row["id"] for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)
+               and (not router or (isinstance(row.get("status"), dict) and row["status"].get("value") == "loaded"))]
+        if len(ids) != 1:
+            return {"status": "skipped", "message": "Open a chat with one model, then run the check again to test its tool calling."}
+        model = ids[0]
+        name = "test_tool_call"
+        result = _post_json(base, "/v1/chat/completions", {
+            "model": model,
+            "messages": [{"role": "user", "content": "Call test_tool_call with value hello. Use the actual tool call."}],
+            "tools": [{"type": "function", "function": {"name": name, "description": "A test function.",
+                      "parameters": {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"]}}}],
+            "temperature": 0, "max_tokens": 384, "stream": False,
+        }, 35)
+        choice = result["choices"][0]
+        message = choice["message"]
+        for call in message.get("tool_calls") or []:
+            function = call.get("function") or {}
+            if not call.get("id") or function.get("name") != name:
+                continue
+            args = json.loads(function.get("arguments") or "{}")
+            if args == {"value": "hello"}:
+                return {"status": "ok", "message": f"{model} produced a structured tool call."}
+        if choice.get("finish_reason") == "length":
+            return {"status": "failed", "message": f"{model} reached the test token limit before making a usable tool call."}
+        return {"status": "failed", "message": f"{model} did not produce a usable tool call. Use a tool-capable model and start a fresh chat."}
+    except (OSError, ValueError, IndexError, KeyError, TypeError, AttributeError) as exc:
+        return {"status": "failed", "message": f"Could not verify tool calling for {model or 'the active model'}. {str(exc)[:220]}"}
 
 
 class ChatTools:
@@ -141,7 +219,7 @@ class ChatTools:
                 "run", "--rm", "--pull=never", "--entrypoint", "/bin/bash", image, "-c",
                 '"${LLAMA_SERVER_BIN:-llama-server}" --help', timeout=20,
             )
-            if any(flag not in help_text for flag in ("--mcp-servers-config", "--allow-unauthenticated-tools")):
+            if any(flag not in help_text for flag in ("--mcp-servers-config", "--allow-unauthenticated-tools", "--ui-config")):
                 raise RuntimeError("The installed llama.cpp image lacks Llama Chat MCP support. Update the server image.")
             self.check_network()
         except (RuntimeError, ValueError, OSError) as exc:

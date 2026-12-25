@@ -303,7 +303,9 @@ function status(s) {
   const bindMismatch = serviceActive && s.running_bind && s.saved_bind !== s.running_bind;
   const savedTools = [...(s.chat_tools?.saved || [])].sort().join(',');
   const attemptedTools = [...(s.chat_tools?.attempted || [])].sort().join(',');
-  const toolsMismatch = serviceRunning && (savedTools !== attemptedTools) && Boolean(s.chat_tools?.local_only || attemptedTools);
+  const staleMcpDefault = Boolean(s.chat_tools?.loaded?.length && s.chat_tools.mcp_default === false);
+  const toolsMismatch = serviceRunning && (staleMcpDefault ||
+    (savedTools !== attemptedTools && Boolean(s.chat_tools?.local_only || attemptedTools)));
   const serviceNeedsRestart = serviceRunning && (imageMismatch || routerMismatch || contextMismatch || bindMismatch || toolsMismatch);
   const restartDetail = contextMismatch && routerMismatch
     ? 'Restart llama.cpp to apply the saved context window and model library settings.'
@@ -595,7 +597,7 @@ function renderChatToolStates(state) {
     const enabled = saved.includes(tool);
     const active = Boolean(state.service_running && loaded.includes(tool));
     let message = 'Off in Llama Chat.';
-    if (enabled && active) message = 'Configured in the running server. Check tools to verify.';
+    if (enabled && active) message = 'Configured in the running server. Test tools and model to verify.';
     else if (enabled && !local_only) message = 'Saved. Switch to local-only access to use it.';
     else if (enabled && !state.service_running) message = 'Saved for the next start.';
     else if (enabled && attempted.includes(tool)) message = 'Could not load at startup. Review the activity log.';
@@ -622,20 +624,24 @@ function setChatVerification(message) {
   for (const result of $$('[data-chat-verify-result]')) result.textContent = message;
 }
 
+let checkingChatTools = false;
 async function verifyChatTools() {
-  setChatVerification('Checking tools reported by llama.cpp…');
+  if (checkingChatTools) return;
+  checkingChatTools = true;
+  syncActionButtons();
+  setChatVerification('Running a test tool call and checking the active model. This may take a moment.');
   try {
-    const data = await get('/api/llama-chat/tools');
+    const data = await post('/api/llama-chat/tools');
     if (data.error) { setChatVerification(data.error); return; }
-    const registered = data.registered || [];
-    const names = [['rag', 'Local RAG'], ['search', 'Web Search']];
-    const found = names.filter(([key]) => registered.includes(key)).map(([, name]) => name);
-    const requested = window.currentStatus?.chat_tools?.saved || [];
-    const missing = names.filter(([key]) => requested.includes(key) && !registered.includes(key)).map(([, name]) => name);
-    setChatVerification((found.length ? 'Available in Llama Chat: ' + found.join(', ') + '.' : 'No Local RAG or Web Search tools reported.') +
-      (missing.length ? ' Still missing: ' + missing.join(', ') + '. Review the activity log for startup details.' : ''));
+    const checks = data.checks?.length ? data.checks : ['No enabled Llama Chat tools to test. Enable one and restart llama.cpp.'];
+    if (data.model) checks.push('Model: ' + data.model.message);
+    checks.push('In Llama Chat, check Settings → Enable MCP and browser tools, then start a fresh chat.');
+    setChatVerification(checks.join('\n'));
   } catch {
-    setChatVerification('Could not check Llama Chat tools.');
+    setChatVerification('Could not complete the tool check. Check the service and Activity.');
+  } finally {
+    checkingChatTools = false;
+    syncActionButtons();
   }
 }
 $$('[data-chat-verify]').forEach(button => button.onclick = verifyChatTools);
@@ -705,7 +711,7 @@ function syncActionButtons() {
       continue;
     }
     if (button.hasAttribute('data-chat-verify')) {
-      button.disabled = locked || !running;
+      button.disabled = locked || !running || checkingChatTools;
       continue;
     }
     if (button.id === 'context-profile-check') {
