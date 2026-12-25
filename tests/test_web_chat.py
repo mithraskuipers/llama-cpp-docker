@@ -165,14 +165,17 @@ class BrowserChatTests(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(b'{"plain_text_response":"https://docs.python.org/"}')
 
-        dashboard = Dashboard(network=False)
+        dashboard = Dashboard(network=True)
+        dashboard.manager.lan_chat_key = "fixture-lan-key"
         handler = type("SearchChatDashboard", (Handler,), {"dashboard": dashboard})
         name = "websearch_searxng_web_search"
         with serve(ToolServer) as upstream, serve(handler) as manager:
             dashboard.manager.inspect = lambda: {
                 "State": {"Running": True},
-                "Config": {"Env": ["LLAMA_CHAT_TOOLS=search", 'LLAMA_CHAT_ACTIVE_PROMPTS={"search":"look up"}']},
+                "Config": {"Env": ["LLAMA_CHAT_TOOLS=search", 'LLAMA_CHAT_ACTIVE_PROMPTS={"search":"look up"}',
+                                   "LLAMA_API_KEY=fixture-lan-key"]},
                 "NetworkSettings": {"Ports": {"8080/tcp": [{"HostPort": str(upstream)}]}},
+                "HostConfig": {"PortBindings": {"8080/tcp": [{"HostIp": "0.0.0.0"}]}},
             }
             messages = [{"role": "user", "content": "Use look up to find Python docs"}]
             body = {"messages": messages, "stream": True, "tools": [{"type": "function", "function": {"name": name}}]}
@@ -187,6 +190,22 @@ class BrowserChatTests(unittest.TestCase):
             self.assertEqual(events[1]["choices"][0]["finish_reason"], "tool_calls")
             self.assertEqual(call["function"]["name"], name)
             self.assertEqual(received, [])
+
+            lan_host = f"{socket.gethostname()}:{manager}"
+            phone = {"Host": lan_host, "Origin": f"http://{lan_host}", "User-Agent": "Mobile Safari"}
+            phone_call = {"tool": name, "params": {"query": "who is Ada Lovelace?"}}
+            for prompt in ("Look online who is Ada Lovelace?", "Use SearXNG to find out who is Ada Lovelace?"):
+                with self.subTest(phone_prompt=prompt):
+                    proposal = {**body, "stream": False, "messages": [{"role": "user", "content": prompt}]}
+                    status, _, reply = self.request(manager, "/llama-chat/v1/chat/completions",
+                                                    headers=phone, body=json.dumps(proposal).encode())
+                    self.assertEqual(status, 200)
+                    proposed = json.loads(reply)["choices"][0]["message"]["tool_calls"][0]["function"]
+                    self.assertEqual(proposed["name"], name)
+                    self.assertEqual(json.loads(proposed["arguments"]), {"query": "who is Ada Lovelace?"})
+            self.assertEqual(received, [])
+            self.assertEqual(self.request(manager, "/tools", headers=phone, body=json.dumps(phone_call).encode())[0], 200)
+            self.assertEqual(received.pop(), ("/tools", None, phone_call))
 
             body["tools"] = []
             self.assertEqual(self.request(manager, "/v1/chat/completions", body=json.dumps(body).encode())[0], 409)
@@ -210,15 +229,74 @@ class BrowserChatTests(unittest.TestCase):
             self.assertEqual(continuation["tools"], [])
 
             calls_before = len(received)
-            messages[-1]["content"] = '{"error":"SearXNG returned no results. Check https://example.com/help"}'
+            messages[-1]["content"] = '{"error":"SearXNG returned no results. Unresponsive engines: fixture. Check https://example.com/help"}'
             status, _, reply = self.request(manager, "/v1/chat/completions", headers=browser, body=json.dumps(body).encode())
             self.assertEqual(status, 200)
             self.assertIn(b"Web Search returned no usable sources", reply)
+            self.assertIn(b"search engines did not respond", reply)
             self.assertEqual(len(received), calls_before)
 
             messages.append({"role": "user", "content": "Tell me a joke"})
             self.assertEqual(self.request(manager, "/v1/chat/completions", headers=browser, body=json.dumps(body).encode())[0], 200)
             self.assertEqual(received[-1][2]["messages"][0]["role"], "user")
+
+    def test_answers_include_current_web_and_rag_sources_with_or_without_streaming(self):
+        class CompletionServer(LlamaServer):
+            def do_GET(self):
+                self.reply(True)
+
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                self.reply(request["stream"])
+
+            def reply(self, stream):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
+                if stream:
+                    events = [{"choices": [{"index": 0, "delta": {"content": "Answer."}, "finish_reason": None}]},
+                              {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
+                    body = "".join(f"data: {json.dumps(event)}\r\n\r\n" for event in events) + "data: [DONE]\r\n\r\n"
+                else:
+                    body = json.dumps({"choices": [{"message": {"content": "Answer."}, "finish_reason": "stop"}]})
+                self.send_header("Content-Length", str(len(body.encode())))
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+        dashboard = Dashboard(network=False)
+        handler = type("CitationDashboard", (Handler,), {"dashboard": dashboard})
+        with serve(CompletionServer) as upstream, serve(handler) as manager:
+            dashboard.manager.inspect = lambda: {
+                "State": {"Running": True},
+                "Config": {"Env": ["LLAMA_CHAT_TOOLS=search,rag", 'LLAMA_CHAT_ACTIVE_NAMES={"rag":"notes_find"}']},
+                "NetworkSettings": {"Ports": {"8080/tcp": [{"HostPort": str(upstream)}]}},
+            }
+            messages = [
+                {"role": "user", "content": "Earlier question"},
+                {"role": "assistant", "tool_calls": [{"id": "old", "function": {"name": "notes_find"}}]},
+                {"role": "tool", "tool_call_id": "old", "content": 'RAG_SOURCE_REFS ["old.txt"]'},
+                {"role": "user", "content": "Current question"},
+                {"role": "assistant", "tool_calls": [
+                    {"id": "web", "function": {"name": "websearch_searxng_web_search"}},
+                    {"id": "rag", "function": {"name": "notes_find"}},
+                ]},
+                {"role": "tool", "tool_call_id": "web",
+                 "content": json.dumps({"plain_text_response": "URL: https://example.com/evidence"})},
+                {"role": "tool", "tool_call_id": "rag", "content": 'RAG_SOURCE_REFS ["Notes/My file.pdf"]\nText'},
+            ]
+            headers = {"X-Conversation-Id": "fixture"}
+            for stream in (False, True):
+                request = json.dumps({"messages": messages, "stream": stream}).encode()
+                status, _, reply = self.request(manager, "/llama-chat/v1/chat/completions", headers=headers, body=request)
+                self.assertEqual(status, 200)
+                self.assertEqual(reply.count(b"### Sources"), 1)
+                self.assertIn(b"https://example.com/evidence", reply)
+                self.assertIn(b"Notes/My file.pdf", reply)
+                self.assertNotIn(b"old.txt", reply)
+                if stream:
+                    self.assertLess(reply.index(b"### Sources"), reply.index(b'"finish_reason": "stop"'))
+            status, _, resumed = self.request(manager, "/v1/stream?conv_id=fixture")
+            self.assertEqual(status, 200)
+            self.assertIn(b"Notes/My file.pdf", resumed)
 
 
 class SearchServer(BaseHTTPRequestHandler):

@@ -629,7 +629,7 @@ def search_matches(args: argparse.Namespace) -> list[dict]:
     return matches
 
 
-def do_search(args: argparse.Namespace, *, output: TextIO | None = None) -> None:
+def do_search(args: argparse.Namespace, *, output: TextIO | None = None, source_refs: bool = False) -> None:
     matches = search_matches(args)
     if getattr(args, "browser_json", False):
         print("RAG_SEARCH_JSON " + json.dumps(matches))
@@ -637,6 +637,9 @@ def do_search(args: argparse.Namespace, *, output: TextIO | None = None) -> None
     if not matches:
         print("No matching passages. Run ingestion first if the index is empty.", file=output)
         return
+    if source_refs:
+        paths = list(dict.fromkeys(item["source"] for item in matches if item["source"]))
+        print("RAG_SOURCE_REFS " + json.dumps(paths), file=output)
     print(f"\nQuery: {args.query.strip()}\n", file=output)
     for number, item in enumerate(matches, 1):
         print("=" * 84, file=output)
@@ -704,7 +707,7 @@ def do_mcp(args: argparse.Namespace) -> None:
             index=args.index, settings=args.settings, query=query,
             top_k=max(1, min(int(top_k), 20)), max_chars=2200,
         )
-        do_search(search_args, output=output)
+        do_search(search_args, output=output, source_refs=os.environ.get("LLAMA_CHAT_SOURCE_REFS") == "1")
         result = output.getvalue().strip()
         return result or "No matching notes found."
 

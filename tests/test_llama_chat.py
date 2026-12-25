@@ -17,12 +17,28 @@ from web_dashboard import WebManager
 
 
 class ChatToolTests(unittest.TestCase):
+    def test_legacy_rag_source_and_intermediate_tool_stream(self):
+        legacy = "=" * 84 + "\n[1] Notes/My document.pdf | page 2 | chunk 0\nScore: 0.02"
+        self.assertEqual(llama_chat.rag_source_files(legacy), ["Notes/My document.pdf"])
+        stream = [
+            b'data: {"choices":[{"index":0,"delta":{"tool_calls":[{}]},"finish_reason":null}]}\n\n',
+            b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\n',
+            b'data: [DONE]\n\n',
+        ]
+        self.assertEqual(list(llama_chat.append_stream_sources(stream, "### Sources")), stream)
+
     def test_explicit_search_accepts_a_plain_word_or_phrase(self):
         examples = (
             ("websearch", "Use websearch to find Python docs", "find Python docs"),
             ("websearch", "WebSearch: Python docs", "Python docs"),
             ("websearch", "Use websearch to search the web for Python docs", "Python docs"),
             ("look it up", "Use look it up to find Python docs", "find Python docs"),
+            ("research", "Look online who is Ada Lovelace?", "who is Ada Lovelace?"),
+            ("research", "Use SearXNG to find out who is Ada Lovelace?", "who is Ada Lovelace?"),
+            ("research", "Could you please search the web for Ada Lovelace?", "Ada Lovelace?"),
+            ("research", "Zoek online wie Ada Lovelace is", "wie Ada Lovelace is"),
+            ("research", "Use SearXNG for finding it", ""),
+            ("research", "Explain what look online means", ""),
             ("websearch", "How is websearch configured?", ""),
             ("websearch", "Use websearching to find Python docs", ""),
         )

@@ -30,6 +30,11 @@ DEFAULT_PROMPTS = {
 }
 PROMPT_LIMIT = 180
 LEGACY_SEARCH_PROMPT = "Use websearch to search the web for"
+SEARCH_REQUEST_PREFIX = (
+    r"(?:look(?:\s+up)?|search)\s+(?:online|on\s+the\s+(?:web|internet))"
+    r"|search\s+the\s+(?:web|internet)|use\s+searxng"
+    r"|zoek\s+(?:online|op\s+(?:het\s+)?internet)"
+)
 
 
 def validate_prompt(value: Any) -> str:
@@ -90,11 +95,22 @@ def explicit_search_query(messages: Any, trigger: str) -> str:
     if not isinstance(content, str) or not isinstance(trigger, str) or not trigger:
         return ""
     # Keep examples copied before the trigger setting was simplified working.
-    prefix = r"(?:use\s+)?" + re.escape(trigger)
+    prefixes = [SEARCH_REQUEST_PREFIX, r"(?:use\s+)?" + re.escape(trigger)]
     if trigger == DEFAULT_PROMPTS["search"]:
-        prefix = re.escape(LEGACY_SEARCH_PROMPT) + "|" + prefix
-    match = re.match(rf"(?:{prefix})(?=\s|:)[:\s]+(?:to\s+)?(.+)", content.strip(), re.IGNORECASE | re.DOTALL)
-    return match.group(1).strip() if match else ""
+        prefixes.insert(0, re.escape(LEGACY_SEARCH_PROMPT))
+    prefix = "|".join(prefixes)
+    match = re.match(rf"(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:{prefix})"
+                     r"(?=\s|:|,)[\s:,]+(?:(?:to|for)\s+)?(.+)",
+                     content.strip(), re.IGNORECASE | re.DOTALL)
+    if not match:
+        return ""
+    query = match.group(1).strip()
+    # Leave follow-up references to the model so it can resolve them from chat history.
+    if re.fullmatch(r"(?:(?:find(?:ing)?|look\s+up|search(?:ing)?\s+for)\s+)?"
+                    r"(?:it|that|this|him|her|them|dit|dat|hem|haar)[.!?]*", query, re.IGNORECASE):
+        return ""
+    return re.sub(r"^(?:find\s+out|see|check)\s+(?=(?:who|what|when|where|why|how|whether)\b)",
+                  "", query, flags=re.IGNORECASE)
 
 
 def clear_tool_settings(tool: str) -> None:
@@ -263,7 +279,118 @@ def probe_tool(base: str, tool: str, name: str | None = None, *, api_key: str = 
 
 def search_source_urls(text: str) -> list[str]:
     """Only count result URLs, never a URL mentioned in an error or query."""
-    return list(dict.fromkeys(re.findall(r"^\s*(?:\*\*)?URL:(?:\*\*)?[ \t]+(https?://[^\s<>]+)", text, re.MULTILINE)))
+    return list(dict.fromkeys(re.findall(r"^\s*(?:\*\*)?URL:(?:\*\*)?[ \t]+(https?://[^\s<>]+)", text, re.MULTILINE | re.IGNORECASE)))
+
+
+def search_failure_detail(results: list[str]) -> str:
+    for text in reversed(results):
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            payload = None
+        error = payload.get("error", "") if isinstance(payload, dict) else text
+        if not isinstance(error, str):
+            continue
+        lowered = error.lower()
+        if "invalid arguments" in lowered or "validation" in lowered:
+            return "The search connector rejected the tool arguments."
+        if "denied" in lowered or "rejected" in lowered:
+            return "The tool call was declined or blocked."
+        if "403" in error or "forbidden" in lowered:
+            return "The search service refused the request. Check that SearXNG allows JSON search."
+        if "429" in error or "rate limit" in lowered:
+            return "The search service is rate limiting requests. Try again shortly."
+        if "timeout" in lowered or "timed out" in lowered:
+            return "The search timed out."
+        if "unresponsive engines" in lowered or "search degraded" in lowered:
+            return "SearXNG reported that its search engines did not respond."
+    return ""
+
+
+def rag_source_files(text: str) -> list[str]:
+    """Read the index's source names, including the display format in older images."""
+    header = text.split("\n", 1)[0].removeprefix("RAG_SOURCE_REFS ")
+    if text.startswith("RAG_SOURCE_REFS "):
+        try:
+            paths = json.loads(header)
+        except ValueError:
+            return []
+        if not isinstance(paths, list):
+            return []
+    else:
+        paths = re.findall(r"^={84}\r?\n\[\d+\] ([^\r\n]+) \| [^\r\n]*? \| chunk \d+\r?\nScore:", text, re.MULTILINE)
+    return list(dict.fromkeys(path for path in paths if isinstance(path, str) and path
+                              and not any(ord(char) < 32 or ord(char) == 127 for char in path)))
+
+
+def sources_footer(web: list[str], rag: list[str]) -> str:
+    if not web and not rag:
+        return ""
+    rows = ["\n\n### Sources"]
+    if web:
+        urls = list(dict.fromkeys(url for text in web for url in search_source_urls(text)))
+        rows.extend(f"- Web Search: <{url}>" for url in urls)
+        if not urls:
+            rows.append("- Web Search: no usable sources returned.")
+    if rag:
+        files = list(dict.fromkeys(path for text in rag for path in rag_source_files(text)))
+        for path in files:
+            fence = "`" * (max((len(run) for run in re.findall(r"`+", path)), default=0) + 1)
+            rows.append(f"- Local RAG: {fence} {path} {fence}")
+        if not files:
+            rows.append("- Local RAG: no indexed file references returned.")
+    return "\n".join(rows)
+
+
+def append_stream_sources(stream, footer: str):
+    """Keep normal SSE streaming and add sources before the final choice event."""
+    calling_tools = set()
+    cited = set()
+    for line in stream:
+        if not line.startswith(b"data:") or line.strip() == b"data: [DONE]":
+            yield line
+            continue
+        try:
+            event = json.loads(line[5:])
+            choices = event["choices"]
+        except (ValueError, KeyError, TypeError):
+            yield line
+            continue
+        if not isinstance(choices, list):
+            yield line
+            continue
+        additions = []
+        for choice in choices:
+            delta = choice.get("delta") or {}
+            index = choice.get("index", 0)
+            if delta.get("tool_calls") or delta.get("function_call"):
+                calling_tools.add(index)
+            if choice.get("finish_reason") not in ("stop", "length") or index in calling_tools or index in cited:
+                continue
+            cited.add(index)
+            additions.append({"index": index, "delta": {"content": (delta.pop("content", "") or "") + footer},
+                              "finish_reason": None})
+        if additions:
+            reference_event = {**event, "choices": additions}
+            yield b"data: " + json.dumps(reference_event).encode("utf-8") + b"\n\n"
+            line = b"data: " + json.dumps(event).encode("utf-8") + b"\n"
+        yield line
+
+
+def append_json_sources(raw: bytes, footer: str) -> bytes:
+    try:
+        response = json.loads(raw)
+        choices = response["choices"]
+    except (ValueError, KeyError, TypeError):
+        return raw
+    if not isinstance(choices, list):
+        return raw
+    for choice in choices:
+        message = choice.get("message", {})
+        if (choice.get("finish_reason") in ("stop", "length") and not message.get("tool_calls")
+                and not message.get("function_call")):
+            message["content"] = (message.get("content") or "") + footer
+    return json.dumps(response).encode("utf-8")
 
 
 def recent_search_results(messages: Any, tool_name: str) -> list[str]:
@@ -289,6 +416,13 @@ def recent_search_results(messages: Any, tool_name: str) -> list[str]:
             if isinstance(content, list):
                 content = "\n".join(part["text"] for part in content if isinstance(part, dict)
                                     and part.get("type") == "text" and isinstance(part.get("text"), str))
+            if isinstance(content, str) and content.lstrip().startswith("{"):
+                try:
+                    payload = json.loads(content)
+                except ValueError:
+                    payload = None
+                if isinstance(payload, dict) and isinstance(payload.get("plain_text_response"), str):
+                    content = payload["plain_text_response"]
             results.append(content if isinstance(content, str) else "")
     return results
 
@@ -369,7 +503,7 @@ class ChatTools:
             *user, *gpu, "--label", "com.llama-cpp-docker.component=rag",
             *_docker_bind(paths["project"].resolve().as_posix(), "/rag-data"),
             *_docker_bind((ROOT / "docker/llama-chat-rag-relay.py").as_posix(), "/chat-relay.py", read_only=True),
-            "-e", "HF_HOME=/rag-data/model-cache", "-e", "HF_HUB_OFFLINE=1",
+            "-e", "HF_HOME=/rag-data/model-cache", "-e", "HF_HUB_OFFLINE=1", "-e", "LLAMA_CHAT_SOURCE_REFS=1",
             rag.image_for_mode(str(config.get("compute_mode", "cpu"))),
             "python", "/chat-relay.py", "python", "/opt/rag/rag_pipeline.py", "mcp",
             "--source", "/rag-data", "--index", "/rag-data/index", "--reports", "/rag-data/reports",

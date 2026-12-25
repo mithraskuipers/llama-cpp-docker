@@ -418,10 +418,10 @@ function status(s) {
   const apiURL = serviceRunning && Number.isInteger(port) && port > 0 && port <= 65535 && reachableHost
     ? new URL('http://' + (localBrowser ? '127.0.0.1' : host) + ':' + port) : null;
   const needsChatKey = Boolean(s.chat_tools?.api_key_required);
-  const managedSearch = s.chat_tools?.saved?.includes('search') || s.chat_tools?.loaded?.includes('search');
+  const managedTools = s.chat_tools?.saved?.length || s.chat_tools?.loaded?.length;
   const lanChatBlocked = !localBrowser && needsChatKey && !s.chat_tools?.lan_enabled;
   const serviceURL = apiURL && !lanChatBlocked
-    ? (needsChatKey || managedSearch || !localBrowser ? new URL('/llama-chat/', window.location.href) : apiURL) : null;
+    ? (needsChatKey || managedTools || !localBrowser ? new URL('/llama-chat/', window.location.href) : apiURL) : null;
   const chatUnavailable = !serviceRunning ? ''
     : !port ? 'The running container has no published chat port. Restart llama.cpp in Service.'
     : bindMismatch ? 'Network access is saved. Restart llama.cpp in Service to apply it.'
