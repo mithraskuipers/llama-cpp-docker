@@ -44,7 +44,7 @@ function describeSearch(line) {
     }
     search.name = exposedName;
     search.description = [search.description,
-        phrase && `This is websearch. A request beginning with "${phrase}" asks you to call this tool with the following question.`]
+        phrase && `The user's Web Search trigger is "${phrase}". If the user asks to use this trigger, call this tool with the question as the query. Use actual search results to answer.`]
         .filter(Boolean).join(" ");
     return JSON.stringify(message);
 }

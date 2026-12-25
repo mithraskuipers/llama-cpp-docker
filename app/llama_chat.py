@@ -25,10 +25,11 @@ TOOLS = {"rag": "Local RAG", "search": "Web Search"}
 
 CHAT_DATA = ROOT / ".data/llama-chat"
 DEFAULT_PROMPTS = {
-    "search": "Use websearch to search the web for",
+    "search": "websearch",
     "rag": "Use localrag to search my documents for",
 }
 PROMPT_LIMIT = 180
+LEGACY_SEARCH_PROMPT = "Use websearch to search the web for"
 
 
 def validate_prompt(value: Any) -> str:
@@ -52,6 +53,8 @@ def saved_prompts() -> dict[str, str]:
                 prompts[tool] = validate_prompt(values.get(tool))
             except ValueError:
                 pass
+    if prompts["search"] == LEGACY_SEARCH_PROMPT:
+        prompts["search"] = DEFAULT_PROMPTS["search"]
     return prompts
 
 
@@ -66,7 +69,32 @@ def active_prompts(runtime: dict[str, str]) -> dict[str, str]:
         active = json.loads(runtime.get("LLAMA_CHAT_ACTIVE_PROMPTS", ""))
     except ValueError:
         return {}
-    return active if isinstance(active, dict) else {}
+    if not isinstance(active, dict):
+        return {}
+    if active.get("search") == LEGACY_SEARCH_PROMPT:
+        active["search"] = DEFAULT_PROMPTS["search"]
+    return active
+
+
+def explicit_search_query(messages: Any, trigger: str) -> str:
+    """Extract a query only from an explicit instruction in the latest user turn."""
+    if not isinstance(messages, list) or not messages:
+        return ""
+    message = messages[-1]
+    if not isinstance(message, dict) or message.get("role") != "user":
+        return ""
+    content = message.get("content")
+    if isinstance(content, list):
+        content = "\n".join(part["text"] for part in content if isinstance(part, dict)
+                            and part.get("type") == "text" and isinstance(part.get("text"), str))
+    if not isinstance(content, str) or not isinstance(trigger, str) or not trigger:
+        return ""
+    # Keep examples copied before the trigger setting was simplified working.
+    prefix = r"(?:use\s+)?" + re.escape(trigger)
+    if trigger == DEFAULT_PROMPTS["search"]:
+        prefix = re.escape(LEGACY_SEARCH_PROMPT) + "|" + prefix
+    match = re.match(rf"(?:{prefix})(?=\s|:)[:\s]+(?:to\s+)?(.+)", content.strip(), re.IGNORECASE | re.DOTALL)
+    return match.group(1).strip() if match else ""
 
 
 def clear_tool_settings(tool: str) -> None:

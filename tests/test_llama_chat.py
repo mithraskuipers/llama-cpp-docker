@@ -17,6 +17,21 @@ from web_dashboard import WebManager
 
 
 class ChatToolTests(unittest.TestCase):
+    def test_explicit_search_accepts_a_plain_word_or_phrase(self):
+        examples = (
+            ("websearch", "Use websearch to find Python docs", "find Python docs"),
+            ("websearch", "WebSearch: Python docs", "Python docs"),
+            ("websearch", "Use websearch to search the web for Python docs", "Python docs"),
+            ("look it up", "Use look it up to find Python docs", "find Python docs"),
+            ("websearch", "How is websearch configured?", ""),
+            ("websearch", "Use websearching to find Python docs", ""),
+        )
+        for trigger, prompt, expected in examples:
+            with self.subTest(prompt=prompt):
+                message = {"role": "user", "content": prompt}
+                self.assertEqual(llama_chat.explicit_search_query([message], trigger), expected)
+                self.assertEqual(llama_chat.explicit_search_query([message, {"role": "tool", "content": "result"}], trigger), "")
+
     def test_lan_tools_require_an_explicit_session_key(self):
         local = {"LLAMA_BIND": "127.0.0.1"}
         network = {"LLAMA_BIND": "0.0.0.0"}

@@ -418,9 +418,10 @@ function status(s) {
   const apiURL = serviceRunning && Number.isInteger(port) && port > 0 && port <= 65535 && reachableHost
     ? new URL('http://' + (localBrowser ? '127.0.0.1' : host) + ':' + port) : null;
   const needsChatKey = Boolean(s.chat_tools?.api_key_required);
+  const managedSearch = s.chat_tools?.saved?.includes('search') || s.chat_tools?.loaded?.includes('search');
   const lanChatBlocked = !localBrowser && needsChatKey && !s.chat_tools?.lan_enabled;
   const serviceURL = apiURL && !lanChatBlocked
-    ? (needsChatKey || !localBrowser ? new URL('/llama-chat/', window.location.href) : apiURL) : null;
+    ? (needsChatKey || managedSearch || !localBrowser ? new URL('/llama-chat/', window.location.href) : apiURL) : null;
   const chatUnavailable = !serviceRunning ? ''
     : !port ? 'The running container has no published chat port. Restart llama.cpp in Service.'
     : bindMismatch ? 'Network access is saved. Restart llama.cpp in Service to apply it.'
@@ -709,7 +710,17 @@ function renderChatToolStates(state) {
 function renderPromptExample(tool) {
   const example = $('#chat-' + tool + '-example');
   const phrase = $('#chat-' + tool + '-phrase').value.trim();
-  example.textContent = phrase ? phrase + ' ' + example.dataset.chatExample + '.' : 'Enter a phrase to see an example.';
+  if (!phrase) {
+    example.textContent = 'Enter a trigger to see an example.';
+    return;
+  }
+  const question = example.dataset.chatExample;
+  if (tool !== 'search') example.textContent = phrase + ' ' + question + '.';
+  else if (/^use\s/i.test(phrase)) {
+    const exampleQuestion = /\b(?:for|on|about)$/i.test(phrase) ? question.replace(/^find /, '') : question;
+    example.textContent = phrase + ' ' + exampleQuestion + '.';
+  }
+  else example.textContent = 'Use ' + phrase + ' to ' + question + '.';
 }
 const chatToolForms = $$('[data-chat-prompt], [data-chat-name]');
 function chatFormSettings(form) {

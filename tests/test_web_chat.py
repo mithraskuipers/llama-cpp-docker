@@ -154,6 +154,51 @@ class BrowserChatTests(unittest.TestCase):
                 **browser, "Origin": "http://other.example",
             })[0], 403)
 
+    def test_explicit_search_proposes_a_native_tool_call_before_any_connector_request(self):
+        received = []
+
+        class ToolServer(LlamaServer):
+            def do_POST(self):
+                payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                received.append((self.path, self.headers.get("X-Conversation-Id"), payload))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"plain_text_response":"https://docs.python.org/"}')
+
+        dashboard = Dashboard(network=False)
+        handler = type("SearchChatDashboard", (Handler,), {"dashboard": dashboard})
+        name = "websearch_searxng_web_search"
+        with serve(ToolServer) as upstream, serve(handler) as manager:
+            dashboard.manager.inspect = lambda: {
+                "State": {"Running": True},
+                "Config": {"Env": ["LLAMA_CHAT_TOOLS=search", 'LLAMA_CHAT_ACTIVE_PROMPTS={"search":"look up"}']},
+                "NetworkSettings": {"Ports": {"8080/tcp": [{"HostPort": str(upstream)}]}},
+            }
+            messages = [{"role": "user", "content": "Use look up to find Python docs"}]
+            body = {"messages": messages, "stream": True, "tools": [{"type": "function", "function": {"name": name}}]}
+            browser = {"X-Conversation-Id": "fixture-conversation"}
+            status, headers, reply = self.request(manager, "/llama-chat/v1/chat/completions",
+                                                  headers=browser, body=json.dumps(body).encode())
+            self.assertEqual(status, 200)
+            self.assertTrue(headers["Content-Type"].startswith("text/event-stream"))
+            events = [json.loads(line[6:]) for line in reply.splitlines()
+                      if line.startswith(b"data: ") and line != b"data: [DONE]"]
+            call = events[0]["choices"][0]["delta"]["tool_calls"][0]
+            self.assertEqual(events[1]["choices"][0]["finish_reason"], "tool_calls")
+            self.assertEqual(call["function"]["name"], name)
+            self.assertEqual(received, [])
+
+            body["tools"] = []
+            self.assertEqual(self.request(manager, "/v1/chat/completions", body=json.dumps(body).encode())[0], 409)
+            self.assertEqual(received, [])
+            approved = {"tool": name, "params": json.loads(call["function"]["arguments"])}
+            self.assertEqual(self.request(manager, "/tools", headers=browser, body=json.dumps(approved).encode())[0], 200)
+            self.assertEqual(received, [("/tools", "fixture-conversation", {"tool": name, "params": {"query": "find Python docs"}})])
+
+            messages.append({"role": "tool", "content": "https://docs.python.org/"})
+            self.assertEqual(self.request(manager, "/v1/chat/completions", headers=browser, body=json.dumps(body).encode())[0], 200)
+            self.assertEqual(received[-1][0], "/v1/chat/completions")
+
 
 class SearchServer(BaseHTTPRequestHandler):
     def log_message(self, *_):

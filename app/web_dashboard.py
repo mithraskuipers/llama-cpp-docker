@@ -43,7 +43,7 @@ import opencode_diagnostics
 import opencode_context
 from llama_chat import (
     DEFAULT_PROMPTS, TOOLS as CHAT_TOOLS, TOOL_PROBES,
-    active_prompts, active_tool_names, chat_tools_allowed, chat_ui_settings, clear_tool_settings, container_name, default_tool_names, local_binding, probe_model, probe_tool,
+    active_prompts, active_tool_names, chat_tools_allowed, chat_ui_settings, clear_tool_settings, container_name, default_tool_names, explicit_search_query, local_binding, probe_model, probe_tool,
     requested_tools, save_prompt, save_tool_name, saved_prompts, saved_tool_names, validate_prompt, validate_tool_name,
 )
 
@@ -221,8 +221,8 @@ PAGE = r'''<!doctype html>
 <section class="card page-target" id="llama-chat-tools" data-workspace="chat" aria-labelledby="llama-chat-tools-heading">
   <div class="section-head"><h2 id="llama-chat-tools-heading">Tools in Llama Chat</h2></div>
   <p class="muted small" id="llama-chat-tools-note">Save each tool you want, then restart llama.cpp to apply the changes.</p>
-  <p class="small"><a href="#model-panel">Choose a tool-capable model</a>. In Llama Chat, check <strong>Settings &rarr; Enable MCP and browser tools</strong>.</p>
-  <p class="small muted">Start your message with one of the phrases below and add your question. These phrases guide models that support tool calls.</p>
+  <p class="small"><a href="#model-panel">Choose a tool-capable model</a>. In Llama Chat, turn on <strong>Settings &rarr; Enable MCP and browser tools</strong>. For an approval prompt before each search, turn off <strong>Always allow</strong> for Web Search in the chat tools menu.</p>
+  <p class="small muted">Open chat from this dashboard to use your Web Search trigger with the chat approval flow.</p>
   <div class="grid two chat-tool-grid">
     <article class="search-step page-target" id="chat-rag-tool" data-workspace="chat">
       <h3><code>localrag</code> <span>Local RAG</span></h3><p class="small muted">Search the documents in your existing Local RAG index.</p>
@@ -265,23 +265,22 @@ PAGE = r'''<!doctype html>
       <p class="small" id="chat-search-state" data-chat-tool-state="search">Checking…</p>
       <div class="actions"><button type="button" data-chat-tool="search">Enable for Llama Chat</button><a class="button" href="#web-search-panel">Web Search setup</a></div>
     <div class="chat-prompt">
-        <p class="muted small">Model calls <code id="chat-search-active-name">websearch_searxng_web_search</code></p>
+        <form data-chat-prompt="search">
+          <label for="chat-search-phrase">Trigger word or phrase</label>
+          <input id="chat-search-phrase" maxlength="180" required disabled placeholder="websearch"
+                 aria-describedby="chat-search-trigger-help" spellcheck="false">
+          <p class="muted small" id="chat-search-trigger-help">Use a word like <code>websearch</code> or any short phrase. Start your message with it, or say “Use” followed by your trigger and your question.</p>
+          <div class="actions">
+            <button type="submit" disabled>Save trigger</button>
+            <button type="button" data-chat-default="search" disabled>Use default</button>
+          </div>
+        </form>
         <p class="small"><strong>Example to send in Llama Chat</strong></p>
-        <p class="chat-example" id="chat-search-example" data-chat-example="the official Python documentation">Loading example…</p>
+        <p class="chat-example" id="chat-search-example" data-chat-example="find the official Python documentation">Loading example.</p>
         <button type="button" class="chat-prompt-copy" data-chat-copy="search" disabled>Copy example</button>
         <details class="advanced-options">
-          <summary>Customize the trigger phrase</summary>
-          <form data-chat-prompt="search">
-            <label for="chat-search-phrase">Phrase to put before your question</label>
-            <input id="chat-search-phrase" maxlength="180" required disabled>
-            <div class="actions">
-              <button type="submit" disabled>Save phrase</button>
-              <button type="button" data-chat-default="search" disabled>Use default</button>
-            </div>
-          </form>
-        </details>
-        <details class="advanced-options">
-          <summary>Change the model-facing function name</summary>
+          <summary>Advanced function name</summary>
+          <p class="muted small">Model calls <code id="chat-search-active-name">websearch_searxng_web_search</code>.</p>
           <form data-chat-name="search">
             <label for="chat-search-name">Function name</label>
             <input id="chat-search-name" spellcheck="false" maxlength="64" required
@@ -1510,10 +1509,10 @@ class Handler(BaseHTTPRequestHandler):
     chat_path = "/llama-chat/"
     search_path = "/searxng/"
     chat_get = frozenset({"/", "/index.html", "/config.json", "/health", "/v1/health", "/props",
-                          "/models", "/models/sse", "/v1/models", "/tools", "/slots", "/storage/settings"})
+                          "/models", "/models/sse", "/v1/models", "/tools", "/slots", "/storage/settings", "/v1/stream"})
     chat_post = frozenset({"/tools", "/v1/chat/completions", "/completion", "/tokenize", "/detokenize",
                            "/apply-template", "/models/load", "/models/unload", "/storage/settings",
-                           "/v1/chat/completions/control"})
+                           "/v1/chat/completions/control", "/v1/streams/lookup"})
     # Older chat builds also request these assets and API routes at the origin root.
     chat_assets = re.compile(r"/(?:_app|assets|icons|fonts|images)/[a-zA-Z0-9._@+/-]+|/"
                              r"(?:bundle\.(?:css|js)|[a-zA-Z0-9_-]+\.(?:svg|png|ico|webmanifest)|"
@@ -1563,6 +1562,10 @@ class Handler(BaseHTTPRequestHandler):
             return value if isinstance(value, dict) else {}
         except (ValueError, UnicodeDecodeError):
             return {}
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        if not self.serve_chat(urlparse(self.path)):
+            self.send_json({"error": "Not found"}, 404)
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
@@ -1651,10 +1654,10 @@ class Handler(BaseHTTPRequestHandler):
         path = unquote(parsed.path[len(self.chat_path) - 1:] if prefixed else parsed.path)
         if not prefixed and path in ("/", "/index.html"):
             return False
-        routes = self.chat_post if self.command == "POST" else self.chat_get
+        routes = {"POST": self.chat_post, "GET": self.chat_get, "DELETE": {"/v1/stream"}}[self.command]
         allowed = path in routes or (
             self.command == "POST" and re.fullmatch(r"/slots/\d+", path)
-        ) or (self.command != "POST" and self.chat_assets.fullmatch(path))
+        ) or (self.command == "GET" and self.chat_assets.fullmatch(path))
         if not prefixed and not allowed:
             return False
         if not allowed or any(segment in (".", "..") for segment in path.split("/")):
@@ -1667,7 +1670,8 @@ class Handler(BaseHTTPRequestHandler):
         manager = self.dashboard.manager
         container = manager.inspect()
         port = manager.container_port(container) if (container or {}).get("State", {}).get("Running") else ""
-        key = manager.container_env(container).get("LLAMA_API_KEY", "")
+        runtime = manager.container_env(container)
+        key = runtime.get("LLAMA_API_KEY", "")
         if not self._diagnostics_local() and (
             not self.dashboard.network or manager.container_bind(container) != "0.0.0.0"
             or (key and not manager.lan_chat_key)
@@ -1677,7 +1681,7 @@ class Handler(BaseHTTPRequestHandler):
             self.ui_error(path, 503, "Start llama.cpp in Service, then open Llama Chat again.")
         else:
             upstream = parsed.path[len(self.chat_path) - 1:] if prefixed else parsed.path
-            self.forward_ui(path, upstream + ("?" + parsed.query if parsed.query else ""), int(port), key=key)
+            self.forward_ui(path, upstream + ("?" + parsed.query if parsed.query else ""), int(port), key=key, runtime=runtime)
         return True
 
     def ui_request_allowed(self) -> bool:
@@ -1751,7 +1755,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def forward_ui(self, path: str, target: str, port: int, *, key: str = "", search: bool = False) -> None:
+    def forward_ui(self, path: str, target: str, port: int, *, key: str = "", search: bool = False,
+                   runtime: dict[str, str] | None = None) -> None:
         # Some llama.cpp builds ship only gzip-compressed UI assets and reject
         # identity requests for them. Keep API/SSE responses uncompressed.
         chat_asset = not search and self.command == "GET" and (
@@ -1762,6 +1767,10 @@ class Handler(BaseHTTPRequestHandler):
             headers["Authorization"] = "Bearer " + key
         if search:
             headers.update(self.search_proxy_headers())
+        else:
+            for name in ("Accept", "X-Conversation-Id"):
+                if self.headers.get(name):
+                    headers[name] = self.headers[name]
         body = None
         if self.command == "POST":
             try:
@@ -1773,6 +1782,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             headers["Content-Type"] = self.headers.get("Content-Type", "application/json")
             body = self.rfile.read(length)
+            if not search and path == "/v1/chat/completions" and self.offer_web_search(body, runtime or {}):
+                return
 
         connection = HTTPConnection("127.0.0.1", port, timeout=5)
         try:
@@ -1827,6 +1838,59 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 continue
         return qualities.get("gzip", qualities.get("*", 0)) > 0
+
+    def offer_web_search(self, body: bytes, runtime: dict[str, str]) -> bool:
+        """Send an explicit search to the chat's normal approval flow, without executing it."""
+        loaded = "search" in runtime.get("LLAMA_CHAT_TOOLS", "").split(",")
+        requested = "search" in runtime.get("LLAMA_CHAT_REQUESTED_TOOLS", "").split(",")
+        if not loaded and not requested:
+            return False
+        try:
+            request = json.loads(body)
+        except (ValueError, UnicodeDecodeError):
+            return False
+        if not isinstance(request, dict) or request.get("tool_choice", "auto") not in (None, "auto"):
+            return False
+        trigger = active_prompts(runtime).get("search") if loaded else saved_prompts()["search"]
+        query = explicit_search_query(request.get("messages"), trigger or DEFAULT_PROMPTS["search"])
+        if not query:
+            return False
+        name = active_tool_names(runtime).get("search", default_tool_names()["search"])
+        tools = request.get("tools")
+        available = isinstance(tools, list) and any(
+            isinstance(tool, dict) and isinstance(tool.get("function"), dict) and tool["function"].get("name") == name
+            for tool in tools
+        )
+        if not loaded:
+            self.ui_error("/v1/chat/completions", 409, "Web Search is not loaded. Start SearXNG, restart llama.cpp, and use Test tools and model in the dashboard.")
+            return True
+        if not available:
+            self.ui_error("/v1/chat/completions", 409, "Web Search is unavailable in this chat. Enable MCP and browser tools in Llama Chat Settings, enable Web Search in the tools menu, and start a new chat with a tool-capable model.")
+            return True
+        identifier = secrets.token_hex(12)
+        call = {"id": "call_" + identifier, "type": "function",
+                "function": {"name": name, "arguments": json.dumps({"query": query})}}
+        completion = {"id": "chatcmpl-" + identifier, "created": int(time.time()), "model": request.get("model", "")}
+        message = {"role": "assistant", "content": None, "tool_calls": [call]}
+        if request.get("stream") is not True:
+            self.send_json({**completion, "object": "chat.completion",
+                            "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls"}]}, no_store=True)
+            return True
+        delta = {**message, "tool_calls": [{**call, "index": 0}]}
+        chunks = (
+            {"index": 0, "delta": delta, "finish_reason": None},
+            {"index": 0, "delta": {}, "finish_reason": "tool_calls"},
+        )
+        response = "".join("data: " + json.dumps({**completion, "object": "chat.completion.chunk", "choices": [chunk]})
+                           + "\n\n" for chunk in chunks)
+        raw = (response + "data: [DONE]\n\n").encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+        return True
 
     def search_proxy_headers(self) -> dict[str, str]:
         cookies = SimpleCookie()
