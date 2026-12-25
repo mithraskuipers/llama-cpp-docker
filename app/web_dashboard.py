@@ -18,6 +18,7 @@ import secrets
 import re
 import shlex
 import socket
+import string
 import shutil
 import subprocess
 import sys
@@ -26,7 +27,8 @@ import time
 import tempfile
 import webbrowser
 from contextlib import redirect_stderr, redirect_stdout
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from getpass import getpass
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1410,16 +1412,59 @@ class Dashboard:
         return True
 
 
+@dataclass(frozen=True)
+class NetworkLogin:
+    username: str
+    password: str = field(repr=False)
+    generated: bool = False
+
+    def token(self) -> bytes:
+        return base64.b64encode(f"{self.username}:{self.password}".encode("utf-8"))
+
+
+def choose_network_login(manager: Manager) -> NetworkLogin | None:
+    manager.say("\nLAN dashboard login", "cyan")
+    manager.say("  1. Use username llama with a generated eight-character password")
+    manager.say("  2. Enter your own username and password")
+    manager.say("  3. No login")
+    while True:
+        choice = manager.ask("Choose 1, 2, or 3 [1]: ", "1")
+        if choice == "1":
+            alphabet = string.ascii_lowercase + string.digits
+            while True:
+                password = "".join(secrets.choice(alphabet) for _ in range(8))
+                if any(char.isdigit() for char in password) and any(char.isalpha() for char in password):
+                    return NetworkLogin("llama", password, generated=True)
+        if choice == "3":
+            return None
+        if choice != "2":
+            manager.say("Choose 1, 2, or 3.", "yellow")
+            continue
+        username = manager.ask("Username (blank returns to the choices): ")
+        if not username:
+            continue
+        if ":" in username or any(ord(char) < 32 or ord(char) == 127 for char in username) or len(username) > 64:
+            manager.say("Use a username of up to 64 characters without colons or control characters.", "yellow")
+            continue
+        password = getpass("Password (hidden, blank returns to the choices): ")
+        if not password:
+            continue
+        if any(ord(char) < 32 or ord(char) == 127 for char in password) or len(password) > 256:
+            manager.say("Use a password of up to 256 characters without control characters.", "yellow")
+            continue
+        return NetworkLogin(username, password)
+
+
 class Handler(BaseHTTPRequestHandler):
     dashboard: Dashboard
-    network_password: str | None = None
+    network_login: NetworkLogin | None = None
 
     def _authorized(self) -> bool:
-        if self.network_password is None:
+        login = self.network_login
+        if login is None:
             return True
-        expected = "Basic " + base64.b64encode(f"llama:{self.network_password}".encode()).decode()
-        supplied = self.headers.get("Authorization", "")
-        if secrets.compare_digest(supplied, expected):
+        scheme, _, supplied = self.headers.get("Authorization", "").partition(" ")
+        if scheme.lower() == "basic" and supplied.isascii() and secrets.compare_digest(supplied.encode("ascii"), login.token()):
             return True
         self.send_response(401)
         self.send_header("WWW-Authenticate", 'Basic realm="llama.cpp manager", charset="UTF-8"')
@@ -2036,13 +2081,13 @@ def _listen(bind: str, preferred: int, handler: type[Handler]) -> ThreadingHTTPS
     raise OSError("No dashboard port found")
 
 
-def _report_lan_addresses(port: int, say: Callable[..., None]) -> None:
+def _report_lan_addresses(port: int, say: Callable[..., None], *, requires_login: bool) -> None:
     addresses = _lan_addresses()
     if not addresses:
         say("No LAN address was detected. Use the local URL above until this computer is connected to the LAN.", "yellow")
         return
     for address in addresses:
-        error = _check_listener(address, port, network=True)
+        error = _check_listener(address, port, requires_login=requires_login)
         url = f"http://{address}:{port}/"
         if error:
             say(f"LAN manager did not answer at {url} ({error}).", "yellow")
@@ -2051,19 +2096,18 @@ def _report_lan_addresses(port: int, say: Callable[..., None]) -> None:
     say("From another device, use the address on your shared LAN. A virtual adapter address may work only on this computer.", "gray")
 
 
-def _check_listener(address: str, port: int, *, network: bool, password: str | None = None) -> str:
+def _check_listener(address: str, port: int, *, requires_login: bool, login: NetworkLogin | None = None) -> str:
     """Check the manager directly, without using browser proxy or HTTPS settings."""
     connection = HTTPConnection(address, port, timeout=2)
     try:
         headers = {}
-        if password is not None:
-            token = base64.b64encode(f"llama:{password}".encode()).decode("ascii")
-            headers["Authorization"] = f"Basic {token}"
+        if login is not None:
+            headers["Authorization"] = "Basic " + login.token().decode("ascii")
         connection.request("GET", "/", headers=headers)
         response = connection.getresponse()
-        if network and password is None and response.status == 401 and response.getheader("WWW-Authenticate", "").startswith("Basic "):
+        if requires_login and login is None and response.status == 401 and response.getheader("WWW-Authenticate", "").startswith("Basic "):
             return ""
-        if (not network or password is not None) and response.status == 200:
+        if (not requires_login or login is not None) and response.status == 200:
             response.read()
             return ""
         return f"Unexpected response (HTTP {response.status})"
@@ -2074,6 +2118,8 @@ def _check_listener(address: str, port: int, *, network: bool, password: str | N
 
 
 def run(manager: Manager, *, network: bool = False) -> int:
+    login = choose_network_login(manager) if network else None
+    requires_login = login is not None
     dashboard = Dashboard(network, readiness_source=manager)
     bind = "0.0.0.0" if network else "127.0.0.1"
     try:
@@ -2087,7 +2133,7 @@ def run(manager: Manager, *, network: bool = False) -> int:
         pass
 
     DashboardHandler.dashboard = dashboard
-    DashboardHandler.network_password = secrets.token_urlsafe(24) if network else None
+    DashboardHandler.network_login = login
     try:
         server = _listen(bind, preferred, DashboardHandler)
     except OSError as exc:
@@ -2099,9 +2145,9 @@ def run(manager: Manager, *, network: bool = False) -> int:
         startup_failed = threading.Event()
 
         def report_ready() -> None:
-            error = _check_listener("127.0.0.1", port, network=network)
-            if not error and network:
-                error = _check_listener("127.0.0.1", port, network=True, password=DashboardHandler.network_password)
+            error = _check_listener("127.0.0.1", port, requires_login=requires_login)
+            if not error and login is not None:
+                error = _check_listener("127.0.0.1", port, requires_login=True, login=login)
             if error:
                 manager.say(f"The manager could not answer at {url} ({error}).", "red")
                 startup_failed.set()
@@ -2112,9 +2158,16 @@ def run(manager: Manager, *, network: bool = False) -> int:
             if port != preferred:
                 manager.say(f"Manager port {preferred} is unavailable. Use port {port} for this launch.", "yellow")
             if network:
-                manager.say("LAN manager username: llama", "yellow")
-                manager.say(f"LAN manager password (this session only): {DashboardHandler.network_password}", "yellow")
-                threading.Thread(target=_report_lan_addresses, args=(port, manager.say), daemon=True).start()
+                if login is None:
+                    manager.say("No login is required. Anyone who can reach the dashboard can manage this project.", "yellow")
+                else:
+                    manager.say(f"LAN manager username: {login.username}", "yellow")
+                    if login.generated:
+                        manager.say(f"LAN manager password (this session only): {login.password}", "yellow")
+                    else:
+                        manager.say("Use the custom password you entered for this session.", "yellow")
+                threading.Thread(target=_report_lan_addresses, args=(port, manager.say),
+                                 kwargs={"requires_login": requires_login}, daemon=True).start()
                 manager.say("Use the manager to start or restart llama.cpp. Llama Chat uses a separate port.", "cyan")
                 manager.say("Use network mode only on a trusted LAN.", "yellow")
             try:
