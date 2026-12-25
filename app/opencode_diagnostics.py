@@ -12,6 +12,7 @@ import sys
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
+from download import open_router
 from llama_manager import ROOT
 
 FILES = {
@@ -107,15 +108,18 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def get_json(url):
+def get_json(url, *, api_key=""):
+    if api_key:
+        with open_router(url, timeout=4, api_key=api_key) as response:
+            return json.loads(response.read(2_000_000))
     with build_opener(ProxyHandler({}), NoRedirect()).open(url, timeout=4) as response:
         return json.loads(response.read(2_000_000))
 
 
-def describe_model_context(base, rows=None):
+def describe_model_context(base, rows=None, *, api_key=""):
     """Report the server allocation and the live window of a loaded model."""
     try:
-        props = get_json(base + "/props")
+        props = get_json(base + "/props", api_key=api_key)
         if not isinstance(props, dict):
             return ""
         configured = (props.get("ui_settings") or {}).get("llamaCppManager") or {}
@@ -125,14 +129,14 @@ def describe_model_context(base, rows=None):
         model_name = props.get("model_alias")
         if props.get("role") == "router":
             if rows is None:
-                inventory = get_json(base + "/models")
+                inventory = get_json(base + "/models", api_key=api_key)
                 rows = inventory.get("data") or []
             active = next((row.get("id") for row in rows if isinstance(row, dict)
                            and isinstance(row.get("status"), dict) and row["status"].get("value") == "loaded"), None)
             if active:
                 try:
                     query = urlencode({"model": active, "autoload": "false"})
-                    model_props = get_json(base + "/props?" + query)
+                    model_props = get_json(base + "/props?" + query, api_key=api_key)
                     measured = (model_props.get("default_generation_settings") or {}).get("n_ctx")
                     model_name = active
                 except (OSError, ValueError, AttributeError):
@@ -150,7 +154,7 @@ def describe_model_context(base, rows=None):
         return ""
 
 
-def model_api(profile, settings):
+def model_api(profile, settings, *, api_key=""):
     base = urlsplit(settings["baseURL"])
     if base.scheme != "http" or base.username or base.password or not base.hostname:
         raise ValueError("Expected a local HTTP endpoint in the plugin settings.")
@@ -161,6 +165,8 @@ def model_api(profile, settings):
     saved = f"http://{'[' + host + ']' if ':' in host else host}:{port}"
     endpoints = ("/models", "/v1/models") if settings.get("routerMode") else ("/v1/models", "/models")
     if profile.get("Distro"):
+        if api_key:
+            return ("Needs key", "Start OpenCode in this WSL profile with LLAMA_CPP_API_KEY set to the launcher’s chat key, then check /models.")
         script = """
 gateway=$(awk '$2 == "00000000" && $3 != "00000000" { print $3; exit }' /proc/net/route)
 gateway=$(python3 -c 'import sys; s=sys.argv[1]; print(".".join(str(b) for b in bytes.fromhex(s)[::-1]))' "$gateway")
@@ -184,16 +190,16 @@ exit 1
         return "Not checked", "The saved endpoint is outside local loopback."
     for endpoint in endpoints:
         try:
-            rows = get_json(saved + endpoint).get("data")
+            rows = get_json(saved + endpoint, api_key=api_key).get("data")
             if isinstance(rows, list) and rows:
-                details = describe_model_context(saved, rows)
+                details = describe_model_context(saved, rows, api_key=api_key)
                 return "Passed", "\n".join(filter(None, (saved + endpoint, details)))
         except (OSError, ValueError, AttributeError):
             continue
     return "Failed", f"No model inventory at {saved}. Start llama.cpp with a model."
 
 
-def inspect_profile(profile, search_port=None, live=False, project=""):
+def inspect_profile(profile, search_port=None, live=False, project="", api_key=""):
     files = files_for(profile)
     checks = []
 
@@ -271,7 +277,7 @@ def inspect_profile(profile, search_port=None, live=False, project=""):
     if live:
         if settings:
             try:
-                add("llama.cpp model API", *model_api(profile, settings))
+                add("llama.cpp model API", *model_api(profile, settings, api_key=api_key))
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 add("llama.cpp model API", "Failed", str(exc))
         if search_port:

@@ -5,7 +5,7 @@ services:
       LLAMA_CHAT_ACTIVE_NAMES: "${LLAMA_CHAT_ACTIVE_NAMES:-}"
       LLAMA_CHAT_ACTIVE_PROMPTS: "${LLAMA_CHAT_ACTIVE_PROMPTS:-}"
       LLAMA_ARG_MCP_SERVERS_CONFIG: /llama-chat/mcp.json
-      LLAMA_ARG_ALLOW_UNAUTHENTICATED_TOOLS: "true"
+      LLAMA_ARG_ALLOW_UNAUTHENTICATED_TOOLS: "${LLAMA_CHAT_ALLOW_UNAUTHENTICATED_TOOLS:-false}"
     volumes:
       - ../.data/llama-chat/mcp.json:/llama-chat/mcp.json:ro
       - ./llama-chat-stdio.sh:/llama-chat/stdio.sh:ro

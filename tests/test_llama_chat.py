@@ -13,6 +13,20 @@ import llama_chat
 
 
 class ChatToolTests(unittest.TestCase):
+    def test_lan_tools_require_an_explicit_session_key(self):
+        local = {"LLAMA_BIND": "127.0.0.1"}
+        network = {"LLAMA_BIND": "0.0.0.0"}
+        self.assertTrue(llama_chat.chat_tools_allowed(local, ""))
+        self.assertFalse(llama_chat.chat_tools_allowed(network, ""))
+        self.assertTrue(llama_chat.chat_tools_allowed(network, "fixture"))
+        self.assertEqual(llama_chat.lan_api_key(local, "fixture"), "")
+        self.assertEqual(llama_chat.lan_api_key(network, "fixture"), "fixture")
+
+    @patch("llama_chat._post_json", return_value={"plain_text_response": "https://www.python.org/"})
+    def test_live_tool_check_uses_the_running_servers_key(self, post):
+        llama_chat.probe_tool("http://127.0.0.1:8080", "search", api_key="fixture")
+        self.assertEqual(post.call_args.kwargs["api_key"], "fixture")
+
     @patch("llama_chat._post_json")
     def test_search_requires_results_and_checks_the_browser_route(self, post):
         base = "http://127.0.0.1:8080"

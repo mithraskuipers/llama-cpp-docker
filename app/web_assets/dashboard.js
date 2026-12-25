@@ -358,8 +358,8 @@ function status(s) {
     s.chat_tools?.prompts?.[tool] && s.chat_tools.prompts[tool] !== s.chat_tools.active_prompts?.[tool]);
   const staleToolNames = (s.chat_tools?.loaded || []).some(tool =>
     s.chat_tools?.names?.[tool] && s.chat_tools.names[tool] !== (s.chat_tools.active_names?.[tool] || s.chat_tools.default_names?.[tool]));
-  const toolsMismatch = serviceRunning && (staleMcpDefault || staleTriggerPhrases || staleToolNames ||
-    (savedTools !== attemptedTools && Boolean(s.chat_tools?.local_only || attemptedTools)));
+  const toolsMismatch = serviceRunning && (s.chat_tools?.lan_settings_pending || staleMcpDefault || staleTriggerPhrases || staleToolNames ||
+    (savedTools !== attemptedTools && Boolean((s.chat_tools?.permitted ?? s.chat_tools?.local_only) || attemptedTools)));
   const serviceNeedsRestart = serviceRunning && (imageMismatch || routerMismatch || contextMismatch || bindMismatch || toolsMismatch);
   const restartDetail = contextMismatch && routerMismatch
     ? 'Restart llama.cpp to apply the saved context window and model library settings.'
@@ -650,11 +650,14 @@ function renderChatTools(state, serviceURL) {
   renderChatToolStates(state);
 }
 function renderChatToolStates(state) {
-  const {saved = [], attempted = [], loaded = [], local_only = true} = state.chat_tools || {};
+  const {saved = [], attempted = [], loaded = [], local_only = true, permitted = local_only, lan_enabled, api_key_required} = state.chat_tools || {};
   const note = $('#llama-chat-tools-note');
-  note.textContent = !local_only
-    ? 'Switch the manager to local-only access to use these tools in Llama Chat. Browser chat remains available.'
-    : 'Restart llama.cpp after changing tools. These choices do not change any OpenCode profile.';
+  note.textContent = !permitted
+    ? 'To use these tools over the LAN, relaunch in network mode and opt in to LAN tools. You can also use local-only mode.'
+    : lan_enabled ? 'LAN tools are allowed for this launch. Restart llama.cpp after changing tools.'
+      : 'Restart llama.cpp after changing tools. These choices do not change any OpenCode profile.';
+  $('#chat-api-key-note').hidden = !(lan_enabled || api_key_required);
+
   for (const [tool, label] of [['rag', 'Local RAG'], ['search', 'Web Search']]) {
     const enabled = saved.includes(tool);
     const active = Boolean(state.service_running && loaded.includes(tool));
@@ -667,16 +670,16 @@ function renderChatToolStates(state) {
       : chat?.prompts?.[tool] !== chat?.active_prompts?.[tool]
       ? 'Phrase saved. Restart llama.cpp to apply it to this tool.'
       : 'Configured in the running server. Test tools and model to verify.';
-    else if (enabled && !local_only) message = 'Saved. Switch to local-only access to use it.';
+    else if (enabled && !permitted) message = 'Saved. Enable LAN tools at startup or switch to local-only mode.';
     else if (enabled && !state.service_running) message = 'Saved for the next start.';
     else if (enabled && attempted.includes(tool)) message = 'Could not load at startup. Review the activity log.';
     else if (enabled) message = 'Saved. Restart llama.cpp to load it.';
     else if (active) message = 'Turned off for the next restart. Still configured in this server.';
-    if (tool === 'rag' && local_only) {
+    if (tool === 'rag' && permitted) {
       if (!ragState?.image_ready || !ragState?.index_ready) message += ' Build the Local RAG index first.';
       else if (ragState.rebuild_required || ragState.missing_sources?.length) message += ' Review the Local RAG index and source folders.';
     }
-    if (tool === 'search' && state.searxng?.running === false && local_only) {
+    if (tool === 'search' && state.searxng?.running === false && permitted) {
       message += ' Start SearXNG to use Web Search.';
     }
     for (const readout of $$('[data-chat-tool-state="' + tool + '"]')) {
@@ -852,7 +855,7 @@ function syncActionButtons() {
     }
     if (button.dataset.chatTool) {
       const state = window.currentStatus?.chat_tools;
-      button.disabled = locked || !state || (!state.local_only && !state.saved.includes(button.dataset.chatTool));
+      button.disabled = locked || !state || (!(state.permitted ?? state.local_only) && !state.saved.includes(button.dataset.chatTool));
       continue;
     }
     if (button.hasAttribute('data-chat-verify')) {

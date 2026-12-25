@@ -41,7 +41,7 @@ import opencode_diagnostics
 import opencode_context
 from llama_chat import (
     DEFAULT_PROMPTS, TOOLS as CHAT_TOOLS, TOOL_PROBES,
-    active_prompts, active_tool_names, chat_ui_settings, clear_tool_settings, default_tool_names, local_binding, probe_model, probe_tool,
+    active_prompts, active_tool_names, chat_tools_allowed, chat_ui_settings, clear_tool_settings, default_tool_names, local_binding, probe_model, probe_tool,
     requested_tools, save_prompt, save_tool_name, saved_prompts, saved_tool_names, validate_prompt, validate_tool_name,
 )
 
@@ -205,6 +205,7 @@ PAGE = r'''<!doctype html>
     <a class="button primary hidden" id="llama-chat-open" data-open-llama-chat target="_blank" rel="noopener">Open Llama Chat <span aria-hidden="true">&nearr;</span></a>
     <a class="button" id="chat-next" href="#service-panel">Service controls</a>
   </div>
+  <p id="chat-api-key-note" class="action-feedback small" hidden>In the Llama Chat tab, open <strong>Settings</strong> and enter the <strong>API Key</strong> shown in the launcher. Each device needs it.</p>
   <ol class="chat-quick-start">
     <li><strong>Open the chat</strong><span>It opens in a new tab when llama.cpp is running.</span></li>
     <li><strong>Choose a model</strong><span>If you use the model library, select a downloaded model in the chat.</span></li>
@@ -835,7 +836,9 @@ class Dashboard:
         if not (container or {}).get("State", {}).get("Running"):
             return {"saved": saved, "running": "", "details": "No running llama.cpp container was found."}
         port = self.manager.container_port(container)
-        details = opencode_diagnostics.describe_model_context(f"http://127.0.0.1:{port}") if str(port).isdigit() else ""
+        details = opencode_diagnostics.describe_model_context(
+            f"http://127.0.0.1:{port}", api_key=runtime.get("LLAMA_API_KEY", "")
+        ) if str(port).isdigit() else ""
         return {
             "saved": saved,
             "running": runtime.get("LLAMA_CTX", ""),
@@ -849,10 +852,11 @@ class Dashboard:
             return {"error": "Start llama.cpp before checking its Llama Chat tools."}
         base = f"http://127.0.0.1:{port}"
         runtime = self.manager.container_env(container)
-        if live and self.manager.container_bind(container) != "127.0.0.1":
-            return {"error": "Use local-only access to check Llama Chat tools."}
+        key = runtime.get("LLAMA_API_KEY", "")
+        if live and self.manager.container_bind(container) != "127.0.0.1" and not key:
+            return {"error": "Start with LAN tools enabled and restart llama.cpp, or use local-only mode."}
         try:
-            data = opencode_diagnostics.get_json(base + "/tools")
+            data = opencode_diagnostics.get_json(base + "/tools", api_key=key)
             rows = data.get("tools") if isinstance(data, dict) else data
             if not isinstance(rows, list):
                 raise ValueError("Unexpected llama.cpp tool registry.")
@@ -881,12 +885,12 @@ class Dashboard:
             available.append(tool)
             if live and tool in expected:
                 try:
-                    checks.append(f"{label}: {probe_tool(base, tool, name)}")
+                    checks.append(f"{label}: {probe_tool(base, tool, name, api_key=key)}")
                 except (OSError, ValueError) as exc:
                     checks.append(f"{label}: Tool call failed. {str(exc)[:400]}")
         if not live:
             return {"registered": available}
-        model = probe_model(base, self.manager.container_uses_router(container)) if available else None
+        model = probe_model(base, self.manager.container_uses_router(container), api_key=key) if available else None
         return {"registered": available, "checks": checks, "model": model}
 
     def run_wsl_context_helper(self, profile: dict[str, Any], args: list[str], payload: bytes = b"") -> str:
@@ -1023,6 +1027,12 @@ class Dashboard:
                 "attempted": list(filter(None, runtime.get("LLAMA_CHAT_REQUESTED_TOOLS", "").split(","))),
                 "loaded": list(filter(None, runtime.get("LLAMA_CHAT_TOOLS", "").split(","))),
                 "local_only": local_binding(env),
+                "permitted": chat_tools_allowed(env, self.manager.lan_chat_key),
+                "lan_enabled": bool(self.manager.lan_chat_key),
+                "api_key_required": bool(runtime.get("LLAMA_API_KEY")),
+                "lan_settings_pending": not local_binding(env) and bool(state.get("Running")) and (
+                    runtime.get("LLAMA_API_KEY", "") != self.manager.lan_chat_key
+                ),
                 "mcp_default": chat_ui_settings(runtime).get("enableMcp") is True,
                 "prompts": saved_prompts(),
                 "default_prompts": DEFAULT_PROMPTS,
@@ -1591,8 +1601,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": "Cross-origin requests are not allowed."}, 403); return
         path = urlparse(self.path).path
         if path == "/api/llama-chat/tools":
-            if not self._diagnostics_local() or self.headers.get_content_type() != "application/json":
-                self.send_json({"error": "Run the check from the dashboard on the host computer."}, 403)
+            if self.headers.get_content_type() != "application/json" or (
+                not self._diagnostics_local() and not self.dashboard.manager.lan_chat_key
+            ):
+                self.send_json({"error": "Run the check from the host dashboard, or opt in to LAN tools at startup."}, 403)
                 return
             self.send_json(self.dashboard.llama_chat_tools_report(live=True))
             return
@@ -1620,7 +1632,10 @@ class Handler(BaseHTTPRequestHandler):
                     project = data.get("project", "")
                     if not isinstance(project, str) or len(project) > 4096 or any(char in project for char in "\0\r\n"):
                         raise ValueError("Enter a valid project folder path.")
-                    report = opencode_diagnostics.inspect_profile(profile, search_port=port, live=True, project=project.strip())
+                    report = opencode_diagnostics.inspect_profile(
+                        profile, search_port=port, live=True, project=project.strip(),
+                        api_key=self.dashboard.manager.server_api_key(),
+                    )
                     self.send_json({"report": report})
             except (OSError, ValueError) as exc:
                 self.send_json({"error": str(exc)}, 400)
@@ -1780,8 +1795,8 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(tool, str) or tool not in CHAT_TOOLS or not isinstance(enabled, bool):
                 self.send_json({"error": "Choose Local RAG or Web Search for Llama Chat."}, 400)
                 return
-            if enabled and not local_binding(manager.env()):
-                self.send_json({"error": "Switch to local-only access before enabling Llama Chat tools."}, 409)
+            if enabled and not chat_tools_allowed(manager.env(), manager.lan_chat_key):
+                self.send_json({"error": "Opt in to LAN tools when launching the manager, or use local-only mode."}, 409)
                 return
             def save_chat_tool() -> bool:
                 manager.set_env({f"LLAMA_CHAT_{tool.upper()}": str(enabled).lower()})
@@ -2121,6 +2136,13 @@ def run(manager: Manager, *, network: bool = False) -> int:
     login = choose_network_login(manager) if network else None
     requires_login = login is not None
     dashboard = Dashboard(network, readiness_source=manager)
+    if network:
+        manager.say("\nLAN access for Llama Chat tools", "cyan")
+        manager.say("This lets people with the chat API key use enabled tools, including searching your indexed documents.")
+        if manager.ask("Allow Web Search and Local RAG in Llama Chat over the LAN? [y/N]: ", "n").strip().lower() in ("y", "yes"):
+            dashboard.manager.lan_chat_key = secrets.token_urlsafe(24)
+            if login is None:
+                manager.say("The chat will require a key. The manager dashboard is still open to anyone who can reach it.", "yellow")
     bind = "0.0.0.0" if network else "127.0.0.1"
     try:
         preferred = int(manager.env().get("LLAMA_MANAGER_PORT", "8765"))
@@ -2169,6 +2191,9 @@ def run(manager: Manager, *, network: bool = False) -> int:
                 threading.Thread(target=_report_lan_addresses, args=(port, manager.say),
                                  kwargs={"requires_login": requires_login}, daemon=True).start()
                 manager.say("Use the manager to start or restart llama.cpp. Llama Chat uses a separate port.", "cyan")
+                if dashboard.manager.lan_chat_key:
+                    manager.say(f"Llama Chat API key (this launch): {dashboard.manager.lan_chat_key}", "yellow")
+                    manager.say("Enter this key in Llama Chat Settings → API Key on each device. This is separate from the manager login.", "cyan")
                 manager.say("Use network mode only on a trusted LAN.", "yellow")
             try:
                 manager.set_env({"LLAMA_MANAGER_PORT": str(port)})

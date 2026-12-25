@@ -114,6 +114,15 @@ def local_binding(env: dict[str, str]) -> bool:
     return (env.get("LLAMA_BIND") or "127.0.0.1") == "127.0.0.1"
 
 
+def lan_api_key(env: dict[str, str], session_key: str) -> str:
+    """Expose the session key only when the selected service binding is on the LAN."""
+    return "" if local_binding(env) else session_key
+
+
+def chat_tools_allowed(env: dict[str, str], session_key: str) -> bool:
+    return local_binding(env) or bool(lan_api_key(env, session_key))
+
+
 def chat_ui_settings(runtime: dict[str, str]) -> dict[str, Any]:
     try:
         settings = json.loads(runtime.get("LLAMA_ARG_UI_CONFIG", ""))
@@ -192,8 +201,10 @@ def active_tool_names(runtime: dict[str, str]) -> dict[str, str]:
     return names
 
 
-def _post_json(base: str, path: str, payload: dict, timeout: int, *, conversation: bool = False) -> dict:
+def _post_json(base: str, path: str, payload: dict, timeout: int, *, conversation: bool = False, api_key: str = "") -> dict:
     headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     if conversation:
         headers["X-Conversation-Id"] = str(uuid4())
     request = Request(base + path, data=json.dumps(payload).encode(), headers=headers)
@@ -204,10 +215,10 @@ def _post_json(base: str, path: str, payload: dict, timeout: int, *, conversatio
     return result
 
 
-def probe_tool(base: str, tool: str, name: str | None = None) -> str:
+def probe_tool(base: str, tool: str, name: str | None = None, *, api_key: str = "") -> str:
     _, default, params = TOOL_PROBES[tool]
     name = validate_tool_name(tool, name if name is not None else default)
-    result = _post_json(base, "/tools", {"tool": name, "params": params}, 35, conversation=True)
+    result = _post_json(base, "/tools", {"tool": name, "params": params}, 35, conversation=True, api_key=api_key)
     if result.get("error"):
         raise ValueError(str(result["error"])[:400])
     output = result.get("plain_text_response")
@@ -218,11 +229,11 @@ def probe_tool(base: str, tool: str, name: str | None = None) -> str:
     return "SearXNG returned search results." if tool == "search" else "The Local RAG index answered a search request."
 
 
-def probe_model(base: str, router: bool) -> dict[str, str]:
+def probe_model(base: str, router: bool, *, api_key: str = "") -> dict[str, str]:
     """Use a synthetic function to test the parser without running another real tool."""
     model = ""
     try:
-        inventory = get_json(base + ("/models" if router else "/v1/models"))
+        inventory = get_json(base + ("/models" if router else "/v1/models"), api_key=api_key)
         rows = (inventory.get("data") or inventory.get("models") or []) if isinstance(inventory, dict) else []
         ids = [row["id"] for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)
                and (not router or (isinstance(row.get("status"), dict) and row["status"].get("value") == "loaded"))]
@@ -236,7 +247,7 @@ def probe_model(base: str, router: bool) -> dict[str, str]:
             "tools": [{"type": "function", "function": {"name": name, "description": "A test function.",
                       "parameters": {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"]}}}],
             "temperature": 0, "max_tokens": 384, "stream": False,
-        }, 35)
+        }, 35, api_key=api_key)
         choice = result["choices"][0]
         message = choice["message"]
         for call in message.get("tool_calls") or []:
@@ -345,10 +356,10 @@ class ChatTools:
             self.remove(tool)
             raise
 
-    def prepare(self, env: dict[str, str], image: str, prompts: dict[str, str], names: dict[str, str]) -> list[str]:
+    def prepare(self, env: dict[str, str], image: str, prompts: dict[str, str], names: dict[str, str], *, api_key: str = "") -> list[str]:
         """Return the tools ready to attach to the next service container."""
         requested = requested_tools(env)
-        permitted = requested if local_binding(env) else set()
+        permitted = requested if chat_tools_allowed(env, api_key) else set()
         for tool in TOOLS.keys() - permitted:
             try:
                 self.remove(tool)
@@ -357,14 +368,15 @@ class ChatTools:
         if not requested:
             return []
         if not permitted:
-            self.manager.say("Llama Chat tools require local-only access. The chat is starting without them.", "yellow")
+            self.manager.say("LAN access for Llama Chat tools was not enabled at startup. The chat is starting without them.", "yellow")
             return []
         try:
             help_text = self.checked(
                 "run", "--rm", "--pull=never", "--entrypoint", "/bin/bash", image, "-c",
                 '"${LLAMA_SERVER_BIN:-llama-server}" --help', timeout=20,
             )
-            if any(flag not in help_text for flag in ("--mcp-servers-config", "--allow-unauthenticated-tools", "--ui-config")):
+            auth_flag = "--api-key" if api_key else "--allow-unauthenticated-tools"
+            if any(flag not in help_text for flag in ("--mcp-servers-config", auth_flag, "--ui-config")):
                 raise RuntimeError("The installed llama.cpp image lacks Llama Chat MCP support. Update the server image.")
             self.check_network()
         except (RuntimeError, ValueError, OSError) as exc:

@@ -126,6 +126,7 @@ def _hub_cache_file_size(path: Path) -> int:
 
 class Manager:
     def __init__(self) -> None:
+        self.lan_chat_key = ""
         self.windows = os.name == "nt"
         self.color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
         self.colors = {"cyan": "\033[36m", "green": "\033[32m", "yellow": "\033[33m", "red": "\033[31m", "gray": "\033[90m", "reset": "\033[0m"}
@@ -172,11 +173,15 @@ class Manager:
         finally:
             termios.tcsetattr(descriptor, termios.TCSADRAIN, previous)
 
-    def run(self, args: list[str], *, capture: bool = False, quiet: bool = False, timeout: int | None = None) -> subprocess.CompletedProcess[str]:
+    def run(
+        self, args: list[str], *, capture: bool = False, quiet: bool = False,
+        timeout: int | None = None, env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         try:
             return subprocess.run(
                 args,
                 cwd=ROOT,
+                env=env,
                 text=True,
                 stdout=subprocess.PIPE if capture or quiet else None,
                 stderr=subprocess.STDOUT if capture else (subprocess.DEVNULL if quiet else None),
@@ -844,13 +849,15 @@ class Manager:
         os.environ["LLAMA_BIND"] = env.get("LLAMA_BIND") or "127.0.0.1"
         self.prepare_legacy_cache(quiet=quiet)
         command = self.compose(profile, mode)
-        from llama_chat import ChatTools, requested_tools, saved_prompts, saved_tool_names
+        from llama_chat import ChatTools, lan_api_key, local_binding, requested_tools, saved_prompts, saved_tool_names
 
         os.environ["LLAMA_CHAT_REQUESTED_TOOLS"] = ",".join(sorted(requested_tools(env)))
         existing = self.inspect()
         prompts = saved_prompts()
         names = saved_tool_names()
-        chat_tools = ChatTools(self).prepare(env, self.image_for(profile, mode), prompts, names)
+        api_key = lan_api_key(env, self.lan_chat_key)
+        os.environ["LLAMA_CHAT_ALLOW_UNAUTHENTICATED_TOOLS"] = "true" if local_binding(env) else "false"
+        chat_tools = ChatTools(self).prepare(env, self.image_for(profile, mode), prompts, names, api_key=api_key)
         os.environ["LLAMA_CHAT_ACTIVE_NAMES"] = json.dumps({tool: names[tool] for tool in chat_tools})
         os.environ["LLAMA_CHAT_ACTIVE_PROMPTS"] = json.dumps({tool: prompts[tool] for tool in chat_tools})
         os.environ["LLAMA_CHAT_ACTIVE_TOOLS"] = ",".join(chat_tools)
@@ -894,7 +901,8 @@ class Manager:
                 self.say(f"Starting llama.cpp on host port {port}...", "cyan")
             args = [*command, "up", "-d", "--force-recreate"]
             args.append("--build" if build else "--no-build")
-            result = self.run(args, capture=True)
+            compose_env = {**os.environ, "LLAMA_CHAT_COMPOSE_API_KEY": api_key}
+            result = self.run(args, capture=True, env=compose_env)
             if result.stdout and not quiet:
                 print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
             if result.returncode == 0:
@@ -978,10 +986,12 @@ class Manager:
     def model_cached(self, model: str) -> bool:
         return bool(self.model_cache_info(model)["cached"])
 
-    @staticmethod
-    def router_model_status(base_url: str, model: str) -> tuple[str, bool]:
+    def server_api_key(self) -> str:
+        return self.container_env(self.inspect()).get("LLAMA_API_KEY", "")
+
+    def router_model_status(self, base_url: str, model: str) -> tuple[str, bool]:
         """Return the router's reported state and whether the model is in its cache list."""
-        with urllib.request.urlopen(base_url + "/models", timeout=10) as response:
+        with download.open_router(base_url + "/models", timeout=10, api_key=self.server_api_key()) as response:
             payload = json.load(response)
         entries = payload.get("data", []) if isinstance(payload, dict) else []
         for item in entries if isinstance(entries, list) else []:
@@ -1221,7 +1231,10 @@ class Manager:
                 if output:
                     self.say("SERVER ACTIVITY", "cyan")
                     print(output)
-                progress = self.docker("exec", container_id, "curl", "-fsSN", "--max-time", "1", "http://127.0.0.1:8080/models/sse").stdout
+                progress = self.docker(
+                    "exec", container_id, "sh", "-c",
+                    'curl -fsSN --max-time 1 -H "Authorization: Bearer ${LLAMA_API_KEY:-}" http://127.0.0.1:8080/models/sse',
+                ).stdout
                 event = next((line for line in reversed(progress.splitlines()) if '"event":"download_progress"' in line.replace(" ", "")), "")
                 if event:
                     try:
@@ -1457,9 +1470,13 @@ class Manager:
         if container and "HF_TOKEN" in env and runtime.get("HF_TOKEN", "") != env["HF_TOKEN"]:
             self.say("Applying the saved Hugging Face access settings.", "cyan")
             force = True
-        from llama_chat import active_prompts, active_tool_names, chat_ui_settings, requested_tools, saved_prompts, saved_tool_names
+        from llama_chat import active_prompts, active_tool_names, chat_tools_allowed, chat_ui_settings, lan_api_key, requested_tools, saved_prompts, saved_tool_names
 
-        desired_chat_tools = requested_tools(env)
+        desired_key = lan_api_key(env, self.lan_chat_key)
+        if container and runtime.get("LLAMA_API_KEY", "") != desired_key:
+            self.say("Applying the Llama Chat API access settings.", "cyan")
+            force = True
+        desired_chat_tools = requested_tools(env) if chat_tools_allowed(env, desired_key) else set()
         active_chat_tools = set(filter(None, runtime.get("LLAMA_CHAT_TOOLS", "").split(",")))
         prompts = saved_prompts()
         expected_prompts = {tool: prompts[tool] for tool in active_chat_tools if tool in prompts}
@@ -1758,8 +1775,9 @@ class Manager:
         if not str(port).isdigit():
             return
         base_url = f"http://127.0.0.1:{port}"
+        api_key = self.server_api_key()
         try:
-            with urllib.request.urlopen(base_url + "/models", timeout=8) as response:
+            with download.open_router(base_url + "/models", timeout=8, api_key=api_key) as response:
                 payload = json.load(response)
         except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError, OSError):
             return
@@ -1777,7 +1795,7 @@ class Manager:
             payload = json.dumps({"model": model}).encode("utf-8")
             request = urllib.request.Request(base_url + "/models/unload", data=payload, headers={"Content-Type": "application/json"}, method="POST")
             try:
-                urllib.request.urlopen(request, timeout=10).close()
+                download.open_router(request, timeout=10, api_key=api_key).close()
             except (urllib.error.URLError, TimeoutError, OSError):
                 pass
 

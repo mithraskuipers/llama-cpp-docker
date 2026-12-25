@@ -28,6 +28,20 @@ import urllib.request
 from typing import Any
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def open_router(url, *, timeout: float, api_key: str = ""):
+    request = urllib.request.Request(url) if isinstance(url, str) else url
+    if api_key:
+        if urllib.parse.urlsplit(request.full_url).hostname not in ("127.0.0.1", "localhost", "::1"):
+            raise ValueError("The manager only sends the llama.cpp key to its local service.")
+        request.add_unredirected_header("Authorization", f"Bearer {api_key}")
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(request, timeout=timeout)
+
+
 class RouterError(RuntimeError):
     """The llama.cpp router rejected or could not complete a download."""
 
@@ -101,16 +115,16 @@ class ModelDownloader:
         self.callbacks = callbacks
 
     @staticmethod
-    def _pause(base_url: str, model: str) -> None:
+    def _pause(base_url: str, model: str, api_key: str = "") -> None:
         payload = json.dumps({"model": model}).encode("utf-8")
         request = urllib.request.Request(base_url + "/models/unload", data=payload, headers={"Content-Type": "application/json"}, method="POST")
         try:
-            urllib.request.urlopen(request, timeout=10).close()
+            open_router(request, timeout=10, api_key=api_key).close()
         except (urllib.error.URLError, TimeoutError, OSError):
             pass
 
-    def _open_sse(self, base_url: str) -> tuple[Any, "queue.Queue[str | None]", threading.Event]:
-        stream = urllib.request.urlopen(base_url + "/models/sse", timeout=3600)
+    def _open_sse(self, base_url: str, api_key: str = "") -> tuple[Any, "queue.Queue[str | None]", threading.Event]:
+        stream = open_router(base_url + "/models/sse", timeout=3600, api_key=api_key)
         events: queue.Queue[str | None] = queue.Queue()
         stop_reader = threading.Event()
 
@@ -148,8 +162,7 @@ class ModelDownloader:
     def run(self, model: str, manager: Any, *, replace_cache: bool = False) -> None:
         """Download ``model`` through the router.
 
-        ``manager`` only needs :meth:`inspect` and :meth:`container_port` to
-        locate the published router port. On success returns without raising; on
+        The manager supplies the published port and active server API key. On success returns without raising; on
         failure or timeout raises :class:`RouterError`.
         """
         if not model or model.lower().endswith(".gguf"):
@@ -158,6 +171,7 @@ class ModelDownloader:
             raise RouterError("Router downloads need a Hugging Face model in user/repository:quantization format.")
 
         base_url = f"http://127.0.0.1:{self.router_port(manager)}"
+        api_key = manager.server_api_key()
         if not self.check_health(base_url):
             raise RouterError(f"The router is not responding at {base_url}.")
 
@@ -166,7 +180,7 @@ class ModelDownloader:
             query = urllib.parse.urlencode({"model": model})
             delete = urllib.request.Request(base_url + "/models?" + query, method="DELETE")
             try:
-                with urllib.request.urlopen(delete, timeout=30) as response:
+                with open_router(delete, timeout=30, api_key=api_key) as response:
                     result = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
             except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError, OSError) as exc:
                 raise RouterError(f"llama.cpp could not remove the cached model: {exc}") from exc
@@ -187,7 +201,7 @@ class ModelDownloader:
             request = urllib.request.Request(base_url + "/models", data=payload, headers={"Content-Type": "application/json"}, method="POST")
             self.callbacks.say("Connecting to Hugging Face and checking model files")
             try:
-                with urllib.request.urlopen(request, timeout=30) as response:
+                with open_router(request, timeout=30, api_key=api_key) as response:
                     result = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
             except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError, OSError) as exc:
                 raise RouterError(self._describe_start_failure(exc)) from exc
@@ -200,7 +214,7 @@ class ModelDownloader:
                 raise RouterError(detail)
 
         try:
-            stream, events, stop_reader = self._open_sse(base_url)
+            stream, events, stop_reader = self._open_sse(base_url, api_key)
         except (OSError, ValueError) as exc:
             raise RouterError("Could not connect to download progress. Use Resume to reconnect; existing files are kept.") from exc
         try:
@@ -265,10 +279,10 @@ class ModelDownloader:
                     if model_state == "failed":
                         raise RouterError("llama.cpp could not finalize this model. Review Docker logs, then retry; completed files are kept.")
                 if finalizing_since is not None and now - finalizing_since >= self.FINALIZATION_TIMEOUT:
-                    self._pause(base_url, model)
+                    self._pause(base_url, model, api_key)
                     raise RouterError("Progress reached 100%, but llama.cpp did not confirm completion after 5 minutes. The download was paused; partial files remain. Check View downloads and retry if needed.")
                 if finalizing_since is None and now - last_progress >= self.IDLE_TIMEOUT:
-                    self._pause(base_url, model)
+                    self._pause(base_url, model, api_key)
                     raise RouterError("No download progress arrived for 10 minutes. The download was paused and partial files are kept. Check Docker logs and internet access, then retry.")
                 if stream_closed:
                     try:
@@ -280,7 +294,7 @@ class ModelDownloader:
                         break
                     raise RouterError("llama.cpp closed its progress stream before confirming completion. Check View downloads and retry if needed; existing files remain available.")
                 if self.callbacks.should_cancel():
-                    self._pause(base_url, model)
+                    self._pause(base_url, model, api_key)
                     self.callbacks.mark_paused()
                     return
                 if now - last_heartbeat >= self.HEARTBEAT_INTERVAL:

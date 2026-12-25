@@ -22,6 +22,10 @@ type LlamaProps = {
 let lastDiscoveryError = ""
 let lastDiscoveryResult = ""
 
+// Keep the chat API key out of the generated OpenCode profile files.
+const apiKey = process.env.LLAMA_CPP_API_KEY?.trim()
+const authHeaders = apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined
+
 async function readSettings(): Promise<Settings> {
   const file = join(dirname(fileURLToPath(import.meta.url)), "llama-cpp-discovery.settings.json")
   const parsed = JSON.parse(await readFile(file, "utf8")) as Partial<Settings>
@@ -76,12 +80,12 @@ async function currentWslHost(settings: Settings): Promise<string> {
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 2000)
     try {
-      const response = await fetch(`${baseURL}/health`, { signal: controller.signal })
+      const response = await fetch(`${baseURL}/health`, { signal: controller.signal, headers: authHeaders, redirect: "error" })
       if (!response.ok) continue
       const endpoints = settings.routerMode ? ["/models", "/v1/models"] : ["/v1/models", "/models"]
       for (const endpoint of endpoints) {
         try {
-          const inventory = await fetch(`${baseURL}${endpoint}`, { signal: controller.signal })
+          const inventory = await fetch(`${baseURL}${endpoint}`, { signal: controller.signal, headers: authHeaders, redirect: "error" })
           if (!inventory.ok) continue
           const payload = await inventory.json() as { data?: unknown[] }
           if (Array.isArray(payload?.data) && payload.data.length > 0) return baseURL
@@ -140,7 +144,7 @@ async function requestProps(baseURL: string, signal: AbortSignal, model?: string
   // Probing metadata must never load an idle model or evict the active one.
   const query = model ? "?" + new URLSearchParams({ model, autoload: "false" }) : ""
   try {
-    const response = await fetch(`${baseURL}/props${query}`, { signal })
+    const response = await fetch(`${baseURL}/props${query}`, { signal, headers: authHeaders, redirect: "error" })
     return response.ok ? await response.json() as LlamaProps : null
   } catch {
     return null
@@ -159,12 +163,12 @@ async function requestModels(settings: Settings) {
     let payload: any
     let rows: LlamaModel[]
     if (router) {
-      response = await fetch(`${baseURL}/models`, { signal: controller.signal })
+      response = await fetch(`${baseURL}/models`, { signal: controller.signal, headers: authHeaders, redirect: "error" })
       payload = response.ok ? await response.json() : null
       rows = Array.isArray(payload?.data) ? payload.data : []
     } else rows = []
     if (!router || rows.length === 0) {
-      response = await fetch(`${baseURL}/v1/models`, { signal: controller.signal })
+      response = await fetch(`${baseURL}/v1/models`, { signal: controller.signal, headers: authHeaders, redirect: "error" })
       if (!response.ok) return null
       payload = await response.json()
       rows = Array.isArray(payload?.data) ? payload.data : []
@@ -227,7 +231,7 @@ export default Plugin.define({
           name: "llama.cpp",
           activation: "enabled",
           package: "@opencode/ai/providers/openai-compatible",
-          settings: { baseURL: `${settings.baseURL}/v1` },
+          settings: { baseURL: `${settings.baseURL}/v1`, ...(apiKey ? { apiKey } : {}) },
         },
         models,
       })
