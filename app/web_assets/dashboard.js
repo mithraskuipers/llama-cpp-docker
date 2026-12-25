@@ -1228,7 +1228,7 @@ function operation(result) {
       if (completed && name === 'rag-search') renderRagResults(started);
       showActionFeedback(node, message, tone);
       if (completed && name === 'rag-setup') ragComputeDraft = false;
-      if (completed && name === 'reset') {
+      if (completed && name.startsWith('reset-')) {
         backendProfileEdited = false;
         imageChoiceInitialized = false;
         backendChoicePending = false;
@@ -1342,7 +1342,7 @@ function operationFeedback(name, data) {
   if (['clear-cache', 'delete-model', 'delete-download'].includes(name)) return $('#model-files-feedback');
   if (name === 'remove-rag' || name === 'reinstall-rag') return $(activeWorkspace === 'settings' ? '#maintenance-feedback' : '#rag-maintenance-feedback');
   if (name === 'remove-search' || name === 'reinstall-search') return $(activeWorkspace === 'settings' ? '#maintenance-feedback' : '#search-maintenance-feedback');
-  if (name === 'uninstall' || name === 'reset') return $('#maintenance-feedback');
+  if (name === 'uninstall' || name.startsWith('reset-')) return $('#maintenance-feedback');
   if (['install', 'check-cuda'].includes(name)) return $(name === 'install' ? '#install-feedback' : '#cuda-feedback');
   if (name === 'chat-tool') return $('#chat-action-feedback');
   if (name === 'context' || name === 'context-apply') return $('#context-check-result');
@@ -1436,7 +1436,8 @@ async function action(name, data = {}) {
     uninstall:'Removing server image', 'clear-cache':'Removing downloads', 'delete-model':'Deleting model file',
     'delete-download':'Deleting model download', 'remove-rag':'Removing Local RAG',
     'remove-search':'Removing Web Search', 'reinstall-search':'Reinstalling Web Search',
-    'reinstall-rag':'Reinstalling Local RAG', reset:'Uninstalling project resources'
+    'reinstall-rag':'Reinstalling Local RAG',
+    'reset-all':'Uninstalling all, including model files', 'reset-keep-models':'Uninstalling and keeping model files'
   };
   $('#operation').className = 'op running';
   $('#operation').textContent = 'Sending request: ' + (labels[name] || name);
@@ -1561,13 +1562,14 @@ const cleanupReviews = {
     detail:'Removes the existing SearXNG data, settings, Docker resources and managed connections, then installs and starts a fresh SearXNG service. Reconnect your apps afterward. Restart llama.cpp afterward if this tool was active.'},
   uninstall: {title:'Remove the llama.cpp server?', phrase:'REMOVE SERVER', button:'Remove server',
     detail:'Removes the llama.cpp container and project server images. Your models, settings, Local RAG and Web Search stay.'},
-  reset: {title:'Uninstall everything?', phrase:'UNINSTALL ALL', button:'Uninstall everything',
-    detail:'Removes project services, generated data, downloaded models, settings and managed OpenCode connections. Also removes Python if this project recorded installing it for RAG. Source files and Git history stay. Manually added models stay unless you select the option below.'}
+  'reset-all': {title:'Uninstall all and delete every model?', phrase:'UNINSTALL ALL', button:'Uninstall all',
+    detail:'Permanently deletes downloaded and manually added models, including legacy downloads. It also removes project services, generated data, settings and managed OpenCode connections. Project source files and Git history stay.'},
+  'reset-keep-models': {title:'Uninstall and keep model files?', phrase:'KEEP MODELS', button:'Uninstall and keep models',
+    detail:'Keeps all downloaded and manually added model files, including legacy downloads. It removes project services, generated data, settings and managed OpenCode connections. Project source files and Git history stay.'}
 };
 const cleanupDialog = $('#cleanup-dialog');
 function cleanupPhrase() {
-  return cleanupRequest?.name === 'reset' && $('#remove-models').checked
-    ? 'UNINSTALL ALL MODELS' : cleanupReviews[cleanupRequest?.name]?.phrase;
+  return cleanupReviews[cleanupRequest?.name]?.phrase;
 }
 function openCleanupReview(name, data = {}) {
   const review = cleanupReviews[name];
@@ -1581,8 +1583,6 @@ function openCleanupReview(name, data = {}) {
       ? `Deletes all cached files and variants in ${data.name} under ${data.category}. Other model downloads stay.`
       : name === 'reinstall-rag' ? review.detail.replace('selected runtime', data.mode.toUpperCase() + ' runtime') : review.detail;
   $('#cleanup-confirm').textContent = review.button;
-  $('#cleanup-manual-option').hidden = name !== 'reset';
-  $('#remove-models').checked = false;
   $('#cleanup-phrase').value = '';
   $('#cleanup-phrase-label').textContent = cleanupPhrase();
   syncActionButtons();
@@ -1593,19 +1593,13 @@ $$('[data-cleanup]').forEach(button => button.onclick = () => openCleanupReview(
 $('#cleanup-cancel').onclick = () => cleanupDialog.close();
 cleanupDialog.onclose = () => { cleanupRequest = null; };
 $('#cleanup-phrase').oninput = syncActionButtons;
-$('#remove-models').onchange = () => {
-  $('#cleanup-phrase').value = '';
-  $('#cleanup-phrase-label').textContent = cleanupPhrase();
-  syncActionButtons();
-};
 $('#cleanup-dialog-form').onsubmit = event => {
   event.preventDefault();
   const confirm = $('#cleanup-phrase').value.trim();
   if (!cleanupRequest || busy || actionPending || confirm !== cleanupPhrase()) return;
   const {name, data} = cleanupRequest;
-  const removeModels = name === 'reset' && $('#remove-models').checked;
   cleanupDialog.close();
-  action(name, {...data, confirm, ...(name === 'reset' ? {remove_models:removeModels} : {})});
+  action(name, {...data, confirm});
 };
 $('#copy-log').onclick = async () => {
   const text = visibleActivityLines.join('\n');

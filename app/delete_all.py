@@ -444,28 +444,27 @@ class Cleanup:
         self.emit("Component cleanup complete.")
         return 0
 
-    def remove_local_settings(self, *, remove_manual_models: bool) -> None:
+    def remove_local_settings(self, *, keep_models: bool) -> None:
         self.emit("\nRemoving project settings and generated data...")
-        self._remove_configured_rag_data()
+        protected = (ROOT / "models", ROOT / "cache") if keep_models else ()
+        self._remove_configured_rag_data(protected=protected)
         paths = [
             ".env",
             ".backend",
             ".image-mode",
-            "cache",
             ".data/searxng",
             ".data/llama-chat",
             ".rag",
             ".rag-venv",
-            "models/downloaded",
             "models/.download-state.json",
             "models/.web-downloads.json",
             "app/__pycache__",
             "__pycache__",
         ]
-        if remove_manual_models:
-            paths.append("models")
+        if keep_models:
+            self.emit("  Keeping downloaded and manually added models, including legacy model downloads.")
         else:
-            self.emit("  Keeping manually added model files")
+            paths.extend(("models", "cache"))
         venv_path = ROOT / ".venv"
         for relative in paths:
             self.remove_project_data(relative)
@@ -477,7 +476,7 @@ class Cleanup:
         elif venv_path.exists():
             self.problems.append("Skipped .venv because the project environment path is redirected.")
 
-    def _remove_configured_rag_data(self) -> None:
+    def _remove_configured_rag_data(self, *, protected: tuple[Path, ...] = ()) -> None:
         """Remove generated RAG data in a custom workspace without touching sources."""
         config_path = ROOT / ".rag" / "config.json"
         try:
@@ -528,6 +527,9 @@ class Cleanup:
                     or resolved.is_relative_to(source_path) for source in sources
                 ):
                     raise ValueError("the path overlaps a configured RAG source folder")
+                if any(path.resolve().is_relative_to(resolved) or resolved.is_relative_to(path.resolve())
+                       for path in protected):
+                    raise ValueError("the path overlaps a model directory selected for preservation")
                 self._force_remove(target)
                 self.emit(f"  Removed RAG {folder} from configured workspace")
             except (OSError, ValueError) as exc:
@@ -605,28 +607,30 @@ class Cleanup:
         self,
         *,
         confirmed: bool = False,
-        remove_models: bool = False,
-        remove_manual_models: bool | None = None,
+        keep_models: bool | None = None,
         ask: Callable[[str], str] = input,
     ) -> int:
         self.emit("LLAMA.CPP DOCKER FULL CLEANUP")
-        self.emit("This removes project containers and images, all models downloaded by the tool, generated indexes and search data, settings, and app-managed OpenCode connections.")
-        self.emit("Project source files and Git history are kept. Manually added model files are kept unless you choose to remove them.")
+        self.emit("This removes project containers and images, generated indexes and search data, settings, and app-managed OpenCode connections.")
+        self.emit("Project source files and Git history are kept.")
         self.emit("OpenCode files are removed only when they match this tool's saved ownership data or managed command signatures.")
         self.emit()
-        if not confirmed and ask('Type DELETE to continue: ').strip() != "DELETE":
-            self.emit("Cleanup cancelled. Nothing was removed.")
-            return 0
-        if remove_manual_models is None:
-            remove_manual_models = bool(remove_models)
-        if not confirmed and not remove_models and remove_manual_models is False:
-            remove_manual_models = ask("Also permanently delete manually added model files under models/? [y/N]: ").strip().lower() in ("y", "yes")
+        if not confirmed:
+            self.emit("Type UNINSTALL ALL to also permanently delete downloaded and manually added models.")
+            self.emit("Type KEEP MODELS to uninstall and keep every model file.")
+            choice = ask("Confirmation: ").strip()
+            if choice not in ("UNINSTALL ALL", "KEEP MODELS"):
+                self.emit("Cleanup cancelled. Nothing was removed.")
+                return 0
+            keep_models = choice == "KEEP MODELS"
+        elif keep_models is None:
+            raise ValueError("Choose whether to keep model files before confirming cleanup.")
 
         opencode_clean = self.remove_opencode_setup()
         rag_clean = self.remove_rag_connections()
         docker_clean = self.remove_docker_resources()
         if docker_clean:
-            self.remove_local_settings(remove_manual_models=bool(remove_manual_models))
+            self.remove_local_settings(keep_models=keep_models)
             rag_python_clean = self.remove_owned_rag_python()
         else:
             self.emit("Project files were kept because Docker cleanup could not be verified.")

@@ -216,7 +216,7 @@ main>.card{margin:0 0 18px}.card{border-color:var(--line);border-radius:16px;box
   main button,main .button,.activity-panel button,.cleanup-dialog button{min-height:44px}
   .actions button,.actions .button{flex:1 1 128px;max-width:100%;text-align:center;overflow-wrap:anywhere}
   .examples button{max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left}
-  .image-install-override,.rag-recursive-option,.cleanup-manual-option{min-height:44px}
+  .image-install-override,.rag-recursive-option{min-height:44px}
   details summary{display:list-item;padding-block:10px;min-height:44px}
   .search-step,.advanced-options,.feature-maintenance,.cleanup-option,.cleanup-reset{padding:12px}
   .model-download-head,.file-row,.cleanup-reset{align-items:flex-start;flex-wrap:wrap}
@@ -312,10 +312,6 @@ button.danger-filled:hover:not(:disabled){background:#9e1d2e;border-color:#89192
 .cleanup-dialog-body{padding:24px}
 .cleanup-dialog h2{margin:0 0 8px;font-size:23px;letter-spacing:-.035em}
 .cleanup-dialog-body>p{margin:0 0 18px;font-size:14px;overflow-wrap:anywhere}
-.cleanup-manual-option{display:flex;align-items:flex-start;gap:10px;padding:12px;border:1px solid #efc9cd;border-radius:11px;background:#fff5f5;margin-bottom:16px}
-.cleanup-manual-option input{appearance:auto;flex:0 0 17px;width:17px;height:17px;min-height:0;margin:1px 0 0;padding:0;accent-color:#b62638}
-.cleanup-manual-option label{margin:0;color:var(--text);font-size:13px;cursor:pointer}
-.cleanup-manual-option label span{display:block;color:var(--muted);font-weight:400;font-size:12px;margin-top:3px}
 .cleanup-dialog-actions{display:flex;justify-content:flex-end;gap:8px;padding:14px 24px;border-top:1px solid var(--line);background:#f8fafe}
 @media(max-width:640px){
   .cleanup-reset{align-items:flex-start;flex-direction:column}

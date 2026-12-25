@@ -488,7 +488,8 @@ PAGE = r'''<!doctype html>
     <article class="cleanup-option"><div><h3>Web Search</h3><p>Remove SearXNG, its local data and the managed Web Search connections.</p></div><button type="button" class="danger" data-cleanup="remove-search">Review Web Search removal</button></article>
     <article class="cleanup-option"><div><h3>llama.cpp server</h3><p>Remove the server container and images. Keep your models and settings.</p></div><button type="button" class="danger" data-cleanup="uninstall">Review server removal</button></article>
   </div>
-  <div class="cleanup-reset"><div><h3>Uninstall everything</h3><p>Remove project services, generated data, downloaded models and managed OpenCode connections.</p></div><button type="button" class="danger-filled" data-cleanup="reset">Review full uninstall</button></div>
+  <div class="cleanup-reset"><div><h3>Uninstall and keep models</h3><p>Remove the installation, settings and generated data. Keep all downloaded and manually added model files.</p></div><button type="button" class="danger" data-cleanup="reset-keep-models">Uninstall and keep models</button></div>
+  <div class="cleanup-reset"><div><h3>Uninstall all</h3><p>Remove the installation and permanently delete all downloaded and manually added model files.</p></div><button type="button" class="danger-filled" data-cleanup="reset-all">Uninstall all</button></div>
 </section>
 </div>
 </main></div>
@@ -514,10 +515,6 @@ PAGE = r'''<!doctype html>
     <div class="cleanup-dialog-body">
       <h2 id="cleanup-dialog-title"></h2>
       <p class="muted" id="cleanup-dialog-description"></p>
-      <div id="cleanup-manual-option" class="cleanup-manual-option" hidden>
-        <input id="remove-models" type="checkbox">
-        <label for="remove-models"><strong>Also delete manually added models</strong><span>Includes your own model files in the project’s models folder.</span></label>
-      </div>
       <label for="cleanup-phrase">Type <strong id="cleanup-phrase-label"></strong> to confirm</label>
       <input id="cleanup-phrase" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
     </div>
@@ -554,7 +551,8 @@ CLEANUP_PHRASES = {
     "reinstall-rag": "REINSTALL RAG",
     "reinstall-search": "REINSTALL SEARCH",
     "uninstall": "REMOVE SERVER",
-    "reset": "UNINSTALL ALL",
+    "reset-all": "UNINSTALL ALL",
+    "reset-keep-models": "KEEP MODELS",
 }
 
 MODEL_FOLDERS = {
@@ -2002,8 +2000,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path != "/api/action": self.send_json({"error": "Not found"}, 404); return
         data = self.body(); action = str(data.get("action", "")).strip()
+        if action == "reset":
+            self.send_json({"error": "Refresh the dashboard to choose one of the new uninstall options."}, 409)
+            return
         if action in CLEANUP_PHRASES:
-            phrase = "UNINSTALL ALL MODELS" if action == "reset" and data.get("remove_models") is True else CLEANUP_PHRASES[action]
+            phrase = CLEANUP_PHRASES[action]
             if data.get("confirm") != phrase:
                 self.send_json({"error": f"Type {phrase} in the cleanup review to continue."}, 400)
                 return
@@ -2358,12 +2359,13 @@ class Handler(BaseHTTPRequestHandler):
             }.get(action)
             start(name, lambda: self.dashboard.run_integration(kind, target, undo=undo, mode=mode))
             return
-        if action == "reset":
-            remove_models = data.get("remove_models") is True
+        if action in ("reset-all", "reset-keep-models"):
+            keep_models = action == "reset-keep-models"
             def reset() -> int:
                 from delete_all import Cleanup
-                return Cleanup(output=manager.say).run(confirmed=True, remove_models=remove_models)
-            start("Uninstalling tool-managed resources", reset); return
+                return Cleanup(output=manager.say).run(confirmed=True, keep_models=keep_models)
+            start("Uninstalling and keeping model files" if keep_models else "Uninstalling all, including model files", reset)
+            return
         self.send_json({"error": "Unknown action"}, 400)
 
 

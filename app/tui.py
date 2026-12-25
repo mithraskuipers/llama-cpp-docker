@@ -865,11 +865,10 @@ class ManagerTui(App[int]):
         if confirmed:
             self._run_flow("uninstall", lambda: self.manager.uninstall(confirmed=True))
 
-    def _delete_all_confirmed(self, choice: tuple[bool, bool] | None) -> None:
-        if not choice:
+    def _delete_all_confirmed(self, keep_models: bool | None) -> None:
+        if keep_models is None:
             return
-        _, remove_models = choice
-        self.push_screen(CleanupScreen(self, remove_models=remove_models))
+        self.push_screen(CleanupScreen(self, keep_models=keep_models))
 
     def begin_model_download(self, model: str, *, replace_cache: bool = False, queued: bool = False, start_when_ready: bool = False) -> None:
         model = model.strip()
@@ -3790,7 +3789,7 @@ class ConfirmClearDownloadsScreen(ModalScreen[str]):
         self.dismiss(None)
 
 
-class ConfirmDeleteAllScreen(Screen[tuple[bool, bool] | None]):
+class ConfirmDeleteAllScreen(Screen[bool | None]):
     """Confirm full cleanup in a clear, self-contained TUI page."""
 
     CSS = """
@@ -3810,25 +3809,24 @@ class ConfirmDeleteAllScreen(Screen[tuple[bool, bool] | None]):
             with Vertical(id="cleanup-confirm-card"):
                 yield Static("Full uninstall - remove tool-managed data and Docker resources", id="cleanup-confirm-title")
                 yield Static("The uninstall removes llama.cpp and SearXNG containers, their project images and networks, saved settings and tokens, RAG and search data, app virtual environments, download history, and app-managed OpenCode connections in Windows, the current macOS/Linux profile, and every registered WSL profile. A RAG-installed Python 3.12 package is removed only when its ownership record confirms the app installed it.")
-                yield Static("All downloaded models and partial downloads are removed. Manually added model files are kept unless you choose to remove them. Unrelated or modified OpenCode settings are left untouched. Project source files and Git history stay.")
-                yield Checkbox("Also delete manually added model files", id="cleanup-remove-models")
-                yield Static("This cannot be undone. Type DELETE to confirm.")
-                yield Input(placeholder="Type DELETE", id="cleanup-confirm-input")
+                yield Static("Type UNINSTALL ALL to also permanently delete all downloaded and manually added model files. Type KEEP MODELS to preserve every model file. Project source files and Git history stay.")
+                yield Input(placeholder="UNINSTALL ALL or KEEP MODELS", id="cleanup-confirm-input")
                 with Horizontal(id="cleanup-confirm-actions"):
                     yield Button("Cancel", id="cancel")
-                    yield Button("Delete resources", id="confirm", variant="error", disabled=True)
+                    yield Button("Keep models", id="keep-models", disabled=True)
+                    yield Button("Uninstall all", id="confirm", variant="error", disabled=True)
         yield Footer()
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "cleanup-confirm-input":
-            self.query_one("#confirm", Button).disabled = event.value.strip() != "DELETE"
+            self.query_one("#confirm", Button).disabled = event.value.strip() != "UNINSTALL ALL"
+            self.query_one("#keep-models", Button).disabled = event.value.strip() != "KEEP MODELS"
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "cancel":
             self.dismiss(None)
-        else:
-            remove_models = self.query_one("#cleanup-remove-models", Checkbox).value
-            self.dismiss((True, remove_models))
+        elif event.button.id in ("keep-models", "confirm"):
+            self.dismiss(event.button.id == "keep-models")
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -3844,10 +3842,10 @@ class CleanupScreen(Screen[None]):
     """
     BINDINGS = [Binding("q", "close", "Close", show=False)]
 
-    def __init__(self, manager_app: ManagerTui, *, remove_models: bool) -> None:
+    def __init__(self, manager_app: ManagerTui, *, keep_models: bool) -> None:
         super().__init__()
         self.manager_app = manager_app
-        self.remove_models = remove_models
+        self.keep_models = keep_models
         self.exit_code = 1
         self.finished = False
         self.output_lines: list[str] = []
@@ -3885,7 +3883,7 @@ class CleanupScreen(Screen[None]):
     def _run_cleanup(self) -> None:
         try:
             from delete_all import Cleanup
-            self.exit_code = Cleanup(output=self._emit).run(confirmed=True, remove_models=self.remove_models)
+            self.exit_code = Cleanup(output=self._emit).run(confirmed=True, keep_models=self.keep_models)
             message = "Cleanup complete." if self.exit_code == 0 else "Cleanup finished with items needing attention. Review the log above."
         except Exception as exc:
             self.exit_code = 1
