@@ -27,6 +27,7 @@ import tempfile
 import webbrowser
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
@@ -1426,6 +1427,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         return False
 
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            # A browser can close a long-poll or status request during navigation.
+            pass
+
     def log_message(self, _format: str, *_args: Any) -> None:
         return
 
@@ -2028,6 +2036,43 @@ def _listen(bind: str, preferred: int, handler: type[Handler]) -> ThreadingHTTPS
     raise OSError("No dashboard port found")
 
 
+def _report_lan_addresses(port: int, say: Callable[..., None]) -> None:
+    addresses = _lan_addresses()
+    if not addresses:
+        say("No LAN address was detected. Use the local URL above until this computer is connected to the LAN.", "yellow")
+        return
+    for address in addresses:
+        error = _check_listener(address, port, network=True)
+        url = f"http://{address}:{port}/"
+        if error:
+            say(f"LAN manager did not answer at {url} ({error}).", "yellow")
+        else:
+            say(f"LAN manager address: {url} (answered from this computer)", "green")
+    say("From another device, use the address on your shared LAN. A virtual adapter address may work only on this computer.", "gray")
+
+
+def _check_listener(address: str, port: int, *, network: bool, password: str | None = None) -> str:
+    """Check the manager directly, without using browser proxy or HTTPS settings."""
+    connection = HTTPConnection(address, port, timeout=2)
+    try:
+        headers = {}
+        if password is not None:
+            token = base64.b64encode(f"llama:{password}".encode()).decode("ascii")
+            headers["Authorization"] = f"Basic {token}"
+        connection.request("GET", "/", headers=headers)
+        response = connection.getresponse()
+        if network and password is None and response.status == 401 and response.getheader("WWW-Authenticate", "").startswith("Basic "):
+            return ""
+        if (not network or password is not None) and response.status == 200:
+            response.read()
+            return ""
+        return f"Unexpected response (HTTP {response.status})"
+    except (OSError, HTTPException) as exc:
+        return str(exc)
+    finally:
+        connection.close()
+
+
 def run(manager: Manager, *, network: bool = False) -> int:
     dashboard = Dashboard(network, readiness_source=manager)
     bind = "0.0.0.0" if network else "127.0.0.1"
@@ -2051,33 +2096,51 @@ def run(manager: Manager, *, network: bool = False) -> int:
     with server:
         port = server.server_port
         url = f"http://127.0.0.1:{port}/"
-        manager.say(f"Browser manager on this computer: {url}", "green")
-        if port != preferred:
-            manager.say(f"Manager port {preferred} is unavailable. Use port {port} for this launch.", "yellow")
-        if network:
-            addresses = _lan_addresses()
-            for address in addresses:
-                manager.say(f"LAN manager address: http://{address}:{port}/", "green")
-            if not addresses:
-                manager.say("No LAN address was detected. Use the local URL above until this computer is connected to the LAN.", "yellow")
-            manager.say("LAN manager username: llama", "yellow")
-            manager.say(f"LAN manager password (this session only): {DashboardHandler.network_password}", "yellow")
-            manager.say("The manager and Llama Chat use different ports. Start or restart llama.cpp in the manager to make Llama Chat reachable.", "cyan")
-            manager.say("Use network mode only on a trusted LAN. Allow the displayed manager port through the host firewall if needed.", "yellow")
-        try:
-            manager.set_env({"LLAMA_MANAGER_PORT": str(port)})
-        except OSError as exc:
-            manager.say(f"Could not save the manager port. The listener is available for this session. {exc}", "yellow")
+        startup_failed = threading.Event()
 
-        dashboard.start_operation("Checking system requirements",
-                                  lambda: dashboard.manager.requirements_preflight(interactive=False))
-        threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
-        manager.say("Keep this launcher open while using the browser manager. Press Ctrl+C to stop the dashboard.", "cyan")
+        def report_ready() -> None:
+            error = _check_listener("127.0.0.1", port, network=network)
+            if not error and network:
+                error = _check_listener("127.0.0.1", port, network=True, password=DashboardHandler.network_password)
+            if error:
+                manager.say(f"The manager could not answer at {url} ({error}).", "red")
+                startup_failed.set()
+                server.shutdown()
+                return
+            manager.say(f"Browser manager on this computer: {url}", "green")
+            manager.say("Local HTTP self-check passed.", "green")
+            if port != preferred:
+                manager.say(f"Manager port {preferred} is unavailable. Use port {port} for this launch.", "yellow")
+            if network:
+                manager.say("LAN manager username: llama", "yellow")
+                manager.say(f"LAN manager password (this session only): {DashboardHandler.network_password}", "yellow")
+                threading.Thread(target=_report_lan_addresses, args=(port, manager.say), daemon=True).start()
+                manager.say("Use the manager to start or restart llama.cpp. Llama Chat uses a separate port.", "cyan")
+                manager.say("Use network mode only on a trusted LAN.", "yellow")
+            try:
+                manager.set_env({"LLAMA_MANAGER_PORT": str(port)})
+            except OSError as exc:
+                manager.say(f"Could not save the manager port. The listener is available for this session. {exc}", "yellow")
+
+            dashboard.start_operation("Checking system requirements",
+                                      lambda: dashboard.manager.requirements_preflight(interactive=False))
+
+            def open_browser() -> None:
+                try:
+                    if webbrowser.open(url):
+                        return
+                except (OSError, webbrowser.Error):
+                    pass
+                manager.say(f"Open this HTTP address in your browser: {url}", "yellow")
+
+            threading.Thread(target=open_browser, daemon=True).start()
+            manager.say("Keep this launcher open while using the browser manager. Press Ctrl+C to stop the dashboard.", "cyan")
+        threading.Thread(target=report_ready, name="browser-manager-startup", daemon=True).start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             manager.say("Browser manager stopped.", "gray")
-    return 0
+    return int(startup_failed.is_set())
 
 
 def _lan_addresses() -> list[str]:
