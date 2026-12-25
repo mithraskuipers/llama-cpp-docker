@@ -18,6 +18,7 @@ const workspaceTitles = {overview:'Overview', chat:'Llama Chat', setup:'System s
 let activeWorkspace = '';
 const activityPanel = $('#activity-panel');
 const activityToggle = $('#activity-toggle');
+const mobileLayout = matchMedia('(max-width: 720px), (max-width: 1000px) and (max-height: 540px) and (pointer: coarse)');
 const activityLog = $('#log');
 const activityPreference = 'llama.dashboard.activityOpen';
 let activityChoice = null;
@@ -27,10 +28,12 @@ let activityUnread = false, activityPending = false;
 
 function setActivityOpen(open, {remember = false, focus = false} = {}) {
   const restoreFocus = !open && activityPanel.contains(document.activeElement);
+  if (open && mobileLayout.matches) setWorkspaceMenu(false);
   activityPanel.hidden = !open;
   document.querySelector('.studio').classList.toggle('with-activity', open);
   activityToggle.setAttribute('aria-expanded', String(open));
-  $('#activity-toggle-label').textContent = open ? 'Hide activity' : 'Show activity';
+  $('#activity-toggle-label').textContent = mobileLayout.matches ? 'Activity' : open ? 'Hide activity' : 'Show activity';
+  activityToggle.setAttribute('aria-label', open ? 'Hide activity' : 'Show activity');
   if (open) activityUnread = false;
   $('#activity-unread').hidden = !activityUnread;
   if (remember) {
@@ -135,19 +138,50 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !activityPanel.hidden && (activityPanel.contains(document.activeElement) ||
       document.activeElement === activityToggle)) setActivityOpen(false, {remember:true});
 });
-setActivityOpen(activityChoice === 'true');
-
 const workspaceMenu = $('#workspace-menu');
-function setWorkspaceMenu(open) {
+const workspaceSidebar = $('.studio-sidebar');
+const workspaceScrim = $('#workspace-menu-scrim');
+const contentHeader = $('.studio-content header');
+
+function setWorkspaceMenu(open, restoreFocus = false) {
   workspaceMenu.setAttribute('aria-expanded', String(open));
+  workspaceMenu.textContent = open ? 'Close' : 'Menu';
+  workspaceSidebar.classList.toggle('menu-open', open);
+  workspaceScrim.hidden = !open;
+  if (restoreFocus) workspaceMenu.focus({preventScroll:true});
 }
-workspaceMenu.onclick = () => setWorkspaceMenu(workspaceMenu.getAttribute('aria-expanded') !== 'true');
+workspaceMenu.onclick = () => {
+  const opening = workspaceMenu.getAttribute('aria-expanded') !== 'true';
+  if (opening && !activityPanel.hidden) setActivityOpen(false);
+  setWorkspaceMenu(opening);
+};
+workspaceScrim.onclick = () => setWorkspaceMenu(false, true);
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && workspaceMenu.getAttribute('aria-expanded') === 'true') {
-    setWorkspaceMenu(false);
-    workspaceMenu.focus();
+    setWorkspaceMenu(false, true);
   }
 });
+function updateScrollOffset() {
+  const header = mobileLayout.matches ? workspaceSidebar : contentHeader;
+  document.documentElement.style.setProperty('--workspace-scroll-offset', (header.offsetHeight + 10) + 'px');
+}
+function placeActivityButton() {
+  const wasFocused = document.activeElement === activityToggle;
+  const menuWasFocused = workspaceSidebar.contains(document.activeElement);
+  const slot = $(mobileLayout.matches ? '#mobile-activity-slot' : '#desktop-activity-slot');
+  slot.append(activityToggle);
+  setWorkspaceMenu(false);
+  setActivityOpen(!activityPanel.hidden);
+  if (wasFocused) activityToggle.focus({preventScroll:true});
+  else if (menuWasFocused && mobileLayout.matches) workspaceMenu.focus({preventScroll:true});
+  updateScrollOffset();
+}
+mobileLayout.addEventListener('change', placeActivityButton);
+const chromeSizes = new ResizeObserver(updateScrollOffset);
+chromeSizes.observe(workspaceSidebar);
+chromeSizes.observe(contentHeader);
+setActivityOpen(activityChoice === 'true');
+placeActivityButton();
 
 function showWorkspace(name) {
   if (!workspaceTitles[name] || activeWorkspace === name) return;
@@ -183,7 +217,10 @@ function focusPanel(selector, changeLocation = true) {
   if (target.dataset.workspace) showWorkspace(target.dataset.workspace);
   if (target instanceof HTMLDetailsElement) target.open = true;
   if (changeLocation && location.hash !== selector) history.pushState(null, '', selector);
-  target.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth',block:'start'});
+  const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+  const workspaceLink = $('.studio-nav [aria-current="page"]');
+  if (mobileLayout.matches && workspaceLink?.hash === selector) window.scrollTo({top:0, behavior});
+  else target.scrollIntoView({behavior, block:'start'});
   target.classList.remove('attention');
   void target.offsetWidth;
   target.classList.add('attention');

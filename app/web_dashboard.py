@@ -44,7 +44,7 @@ from llama_chat import (
 PAGE = r'''<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>llama.cpp — Local inference studio</title>
 <style>
 /* DASHBOARD_STYLES */
@@ -54,7 +54,11 @@ PAGE = r'''<!doctype html>
 <div class="studio">
 <aside class="studio-sidebar">
   <a class="studio-identity" href="#overview" aria-label="Studio overview"><span class="brand-mark" aria-hidden="true">λ</span><span><strong>llama.cpp</strong><small>Local inference studio</small></span></a>
-  <button type="button" class="workspace-menu" id="workspace-menu" aria-controls="workspace-nav" aria-expanded="false">Menu</button>
+  <div class="workspace-toolbar-actions">
+    <div id="mobile-activity-slot"></div>
+    <button type="button" class="workspace-menu" id="workspace-menu" aria-controls="workspace-nav" aria-expanded="false">Menu</button>
+  </div>
+  <div class="workspace-menu-scrim" id="workspace-menu-scrim" aria-hidden="true" hidden></div>
   <nav class="studio-nav" id="workspace-nav" aria-label="Workspace">
     <a href="#overview" data-view="overview">Overview</a>
     <div class="nav-group" role="group" aria-labelledby="nav-setup">
@@ -82,7 +86,7 @@ PAGE = r'''<!doctype html>
     </div>
   </nav>
 </aside>
-<div class="studio-content"><header><div class="header-inner"><div class="brand-copy"><h1 id="workspace-title">Overview</h1></div><div class="global-readiness attention" id="global-readiness"><span class="status-dot"></span><span id="global-readiness-label">Checking setup</span></div></div><div class="activity-ribbon"><div class="activity-live"><span id="activity-led" class="activity-led" aria-hidden="true"></span><div id="operation" class="op" aria-live="polite">Manager open. Reviewing system readiness.</div></div><div id="activity-preview" class="activity-latest">Waiting for activity.</div><button type="button" class="activity-toggle" id="activity-toggle" aria-controls="activity-panel" aria-expanded="false"><span id="activity-toggle-label">Show activity</span><span id="activity-unread" class="activity-unread" hidden>New</span></button></div></header>
+<div class="studio-content"><header><div class="header-inner"><div class="brand-copy"><h1 id="workspace-title">Overview</h1></div><div class="global-readiness attention" id="global-readiness"><span class="status-dot"></span><span id="global-readiness-label">Checking setup</span></div></div><div class="activity-ribbon"><div class="activity-live"><span id="activity-led" class="activity-led" aria-hidden="true"></span><div id="operation" class="op" aria-live="polite">Manager open. Reviewing system readiness.</div></div><div id="activity-preview" class="activity-latest">Waiting for activity.</div><div id="desktop-activity-slot"><button type="button" class="activity-toggle" id="activity-toggle" aria-controls="activity-panel" aria-expanded="false"><span id="activity-toggle-label">Show activity</span><span id="activity-unread" class="activity-unread" hidden>New</span></button></div></div></header>
 <main id="workspace-main" tabindex="-1">
 <section class="studio-hero page-target" id="overview" data-workspace="overview">
   <div class="hero-copy">
