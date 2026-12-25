@@ -246,14 +246,15 @@ class RagManager:
         }
 
     # ---- Docker image / dependency setup -----------------------------------
-    def setup(self, *, torch_mode: str = "cpu") -> bool:
+    def setup(self, *, torch_mode: str = "cpu", fresh: bool = False) -> bool:
         if torch_mode not in RAG_IMAGES:
             self.parent.say("Choose CPU or CUDA for RAG embeddings.", "yellow")
             return False
         image = self.image_for_mode(torch_mode)
         torch_index = "https://download.pytorch.org/whl/cu128" if torch_mode == "cuda" else "https://download.pytorch.org/whl/cpu"
         self.parent.say(f"Building the Dockerized RAG image ({torch_mode.upper()}). The first build downloads Python dependencies and the embedding runtime.", "cyan")
-        result = self.parent.run(["docker", "build", "--build-arg", f"RAG_TORCH_INDEX={torch_index}", "-t", image, "-f", str(RAG_DOCKERFILE), str(ROOT)], capture=False)
+        options = ["--pull", "--no-cache"] if fresh else []
+        result = self.parent.run(["docker", "build", *options, "--build-arg", f"RAG_TORCH_INDEX={torch_index}", "-t", image, "-f", str(RAG_DOCKERFILE), str(ROOT)], capture=False)
         if result.returncode == 0:
             config = self.load_config()
             previous_mode = str(config.get("compute_mode", "cpu"))

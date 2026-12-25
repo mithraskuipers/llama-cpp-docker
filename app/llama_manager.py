@@ -229,7 +229,7 @@ class Manager:
                     values[match.group(1)] = self.parse_env_value(match.group(2).split(" #", 1)[0])
         return values
 
-    def set_env(self, updates: dict[str, str]) -> None:
+    def set_env(self, updates: dict[str, str], *, remove: tuple[str, ...] = ()) -> None:
         with ENV_WRITE_LOCK:
             self.ensure_env()
             lines = ENV_FILE.read_text(encoding="utf-8-sig", errors="replace").splitlines()
@@ -237,6 +237,8 @@ class Manager:
             output: list[str] = []
             for line in lines:
                 match = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=", line)
+                if match and match.group(1) in remove:
+                    continue
                 if match and match.group(1) in updates:
                     name = match.group(1)
                     if name not in written:

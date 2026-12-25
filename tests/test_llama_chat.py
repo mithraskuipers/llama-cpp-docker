@@ -1,6 +1,7 @@
 """Check Llama Chat connector and model results independently."""
 
 from pathlib import Path
+import json
 import sys
 import tempfile
 import unittest
@@ -37,6 +38,23 @@ class ChatToolTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "server_function"):
                 llama_chat.save_tool_name("search", "websearch")
             self.assertEqual(llama_chat.saved_tool_names()["rag"], "localrag_search_notes")
+
+    def test_feature_cleanup_preserves_the_other_chat_tool(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(llama_chat, "CHAT_DATA", Path(directory)):
+            llama_chat.save_prompt("rag", "Find my project notes on")
+            llama_chat.save_prompt("search", "Find current sources on")
+            llama_chat.save_tool_name("rag", "documents_find")
+            llama_chat.save_tool_name("search", "localrag_find")
+            config = Path(directory) / "mcp.json"
+            config.write_text(json.dumps({"mcpServers": {
+                "documents": {"args": ["/llama-chat/stdio.sh", "llama-cpp-chat-rag"]},
+                "localrag": {"args": ["/llama-chat/stdio.sh", "llama-cpp-chat-search"]},
+            }}), encoding="utf-8")
+            llama_chat.clear_tool_settings("rag")
+            self.assertEqual(llama_chat.saved_prompts()["search"], "Find current sources on")
+            self.assertEqual(llama_chat.saved_tool_names()["search"], "localrag_find")
+            self.assertEqual(llama_chat.saved_prompts()["rag"], llama_chat.DEFAULT_PROMPTS["rag"])
+            self.assertEqual(set(json.loads(config.read_text(encoding="utf-8"))["mcpServers"]), {"localrag"})
 
     @patch("llama_chat._post_json", return_value={"plain_text_response": "https://www.python.org/"})
     def test_search_diagnostic_calls_the_configured_function(self, post):

@@ -69,6 +69,26 @@ def active_prompts(runtime: dict[str, str]) -> dict[str, str]:
     return active if isinstance(active, dict) else {}
 
 
+def clear_tool_settings(tool: str) -> None:
+    for filename in ("prompts.json", "names.json", "mcp.json"):
+        path = CHAT_DATA / filename
+        if not path.is_file():
+            continue
+        values = json.loads(path.read_text(encoding="utf-8"))
+        if filename == "mcp.json":
+            servers = values["mcpServers"]
+            command = ["/llama-chat/stdio.sh", container_name(tool)]
+            for name, config in list(servers.items()):
+                if isinstance(config, dict) and config.get("args") == command:
+                    del servers[name]
+        else:
+            values.pop(tool, None)
+        if values and (filename != "mcp.json" or values["mcpServers"]):
+            _write_json(path, values)
+        else:
+            path.unlink()
+
+
 def _write_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     content = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
@@ -139,7 +159,12 @@ def saved_tool_names() -> dict[str, str]:
             except ValueError:
                 pass
     if len({name.partition("_")[0] for name in names.values()}) != len(names):
-        return default_tool_names()
+        explicit = [tool for tool in names if isinstance(values, dict) and tool in values]
+        if len(explicit) != 1:
+            return default_tool_names()
+        missing = next(tool for tool in names if tool != explicit[0])
+        prefix, _, suffix = names[missing].partition("_")
+        names[missing] = f"{prefix}-2_{suffix}"
     return names
 
 

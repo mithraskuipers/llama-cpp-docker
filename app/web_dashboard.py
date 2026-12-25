@@ -36,7 +36,7 @@ import opencode_diagnostics
 import opencode_context
 from llama_chat import (
     DEFAULT_PROMPTS, TOOLS as CHAT_TOOLS, TOOL_PROBES,
-    active_prompts, active_tool_names, chat_ui_settings, default_tool_names, local_binding, probe_model, probe_tool,
+    active_prompts, active_tool_names, chat_ui_settings, clear_tool_settings, default_tool_names, local_binding, probe_model, probe_tool,
     requested_tools, save_prompt, save_tool_name, saved_prompts, saved_tool_names, validate_prompt, validate_tool_name,
 )
 
@@ -246,8 +246,8 @@ PAGE = r'''<!doctype html>
   <p id="chat-verify-result" data-chat-verify-result class="muted small" role="status"></p>
 </section>
 <section class="card page-target" id="web-search-panel" data-workspace="search">
-  <div class="section-head"><h2>Set up SearXNG</h2><span id="web-search-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
-  <p class="section-intro">Run one local search service for Llama Chat and OpenCode.</p>
+  <div class="section-head"><h2>Set up Web Search with SearXNG</h2><span id="web-search-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
+  <p class="section-intro">SearXNG is the local search engine that provides web results to Llama Chat and OpenCode.</p>
   <ol class="feature-steps">
     <li><h3>Start the search service</h3>
       <p id="searxng-state" class="muted small">Checking SearXNG status.</p>
@@ -257,6 +257,15 @@ PAGE = r'''<!doctype html>
     <li><h3>Try a search</h3><p id="searxng-address" class="muted small">Start SearXNG to open the local search page.</p></li>
     <li><h3>Connect to an app</h3><div class="actions"><a class="button" href="#chat-search-tool">Use in Llama Chat</a><a class="button" href="#opencode-web-search">Connect to OpenCode</a></div></li>
   </ol>
+<div class="feature-maintenance">
+  <h3>Web Search maintenance</h3>
+  <p class="muted small">A clean reinstall clears this feature's data and connections before installing a fresh Docker runtime.</p>
+  <div class="actions">
+    <button type="button" class="danger" data-cleanup="reinstall-search">Review clean reinstall</button>
+    <button type="button" class="danger-filled" data-cleanup="remove-search">Review complete removal</button>
+  </div>
+  <p id="search-maintenance-feedback" class="action-feedback" role="status" hidden></p>
+</div>
 </section>
 
 <section class="card page-target" id="rag-panel" data-workspace="rag">
@@ -298,6 +307,15 @@ PAGE = r'''<!doctype html>
 </li>
 <li><h3>Connect to an app</h3><div class="actions"><a class="button" href="#chat-rag-tool">Use in Llama Chat</a><a class="button" href="#opencode-local-rag">Connect to OpenCode</a></div></li>
 </ol>
+<div class="feature-maintenance">
+  <h3>Local RAG maintenance</h3>
+  <p class="muted small">A clean reinstall clears this feature's data and connections before installing a fresh Docker runtime.</p>
+  <div class="actions">
+    <button type="button" class="danger" data-cleanup="reinstall-rag">Review clean reinstall</button>
+    <button type="button" class="danger-filled" data-cleanup="remove-rag">Review complete removal</button>
+  </div>
+  <p id="rag-maintenance-feedback" class="action-feedback" role="status" hidden></p>
+</div>
 </section>
 
 <section class="card page-target" id="opencode-panel" data-workspace="opencode">
@@ -445,6 +463,8 @@ CLEANUP_PHRASES = {
     "clear-cache": "DELETE DOWNLOADS",
     "remove-rag": "REMOVE RAG",
     "remove-search": "REMOVE SEARCH",
+    "reinstall-rag": "REINSTALL RAG",
+    "reinstall-search": "REINSTALL SEARCH",
     "uninstall": "REMOVE SERVER",
     "reset": "UNINSTALL ALL",
 }
@@ -1223,6 +1243,50 @@ class Dashboard:
                 self._websearch_checked_at = 0.0
         return result.returncode == 0
 
+    def maintain_tool(self, scope: str, *, reinstall: bool) -> bool:
+        from delete_all import Cleanup
+        from rag import RagManager
+
+        manager = self.manager
+        label = CHAT_TOOLS[scope]
+        container = manager.inspect()
+        active = manager.container_env(container).get("LLAMA_CHAT_TOOLS", "").split(",")
+        refresh_chat = scope in active and bool(((container or {}).get("State") or {}).get("Running"))
+        try:
+            if Cleanup(output=manager.say).run_component(scope) != 0:
+                self.log(f"{label} removal was incomplete. Review Activity and fix the listed issues before retrying.")
+                return False
+            remove = (f"LLAMA_CHAT_{scope.upper()}",)
+            if scope == "search":
+                remove += ("SEARXNG_PORT", "SEARXNG_IMAGE")
+            manager.set_env({}, remove=remove)
+            chat_ok = True
+            if refresh_chat:
+                self.log(f"Restarting llama.cpp to clear the {label} tool from Llama Chat.")
+                chat_ok = manager.start_service(restart=True, force=True)
+            clear_tool_settings(scope)
+            if reinstall:
+                installed = (self.run_websearch_service("start") if scope == "search"
+                             else RagManager(manager).setup(torch_mode="cpu", fresh=True))
+                if not installed:
+                    self.log(f"{label} was removed, but the fresh install failed. Review Activity, then retry setup on this page.")
+                    return False
+                next_steps = ("Choose source folders, build a new index, then reconnect the apps you want."
+                              if scope == "rag" else "Reconnect the apps you want to use with Web Search.")
+                message = f"{label} was reinstalled. {next_steps}"
+            else:
+                message = f"{label} was removed."
+            if not chat_ok:
+                self.log(f"{message} llama.cpp could not restart. Review the Service page before opening Llama Chat.")
+                return False
+            self.log(f"{message} Restart any open OpenCode sessions to refresh their tools.")
+            return True
+        finally:
+            with self.websearch_lock:
+                self._websearch_checked_at = 0.0
+            with self.websearch_profiles_lock:
+                self._websearch_profiles_checked_at = 0.0
+
     def run_websearch_service(self, action: str) -> bool:
         helper = ROOT / "docker" / ("web-search.ps1" if self.manager.windows else "web-search.sh")
         args = (["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper), "-Action", action]
@@ -1646,22 +1710,11 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 start("Deleting selected model download", lambda: self.dashboard.delete_model_download(category, name))
             return
-        if action in ("remove-rag", "remove-search"):
-            scope = "rag" if action == "remove-rag" else "search"
-            prefix = "Local RAG" if scope == "rag" else "Web Search"
-            def cleanup_component() -> int:
-                from delete_all import Cleanup
-
-                result = Cleanup(output=manager.say).run_component(scope)
-                if result == 0 and scope in requested_tools(manager.env()):
-                    manager.set_env({f"LLAMA_CHAT_{scope.upper()}": "false"})
-                    manager.say("Restart llama.cpp to remove this tool from Llama Chat.", "cyan")
-                with self.dashboard.websearch_lock:
-                    self.dashboard._websearch_checked_at = 0.0
-                with self.dashboard.websearch_profiles_lock:
-                    self.dashboard._websearch_profiles_checked_at = 0.0
-                return result
-            start(f"Removing {prefix}", cleanup_component)
+        if action in ("remove-rag", "remove-search", "reinstall-rag", "reinstall-search"):
+            change, scope = action.split("-", 1)
+            label = CHAT_TOOLS[scope]
+            start(f"{'Reinstalling' if change == 'reinstall' else 'Removing'} {label}",
+                  lambda: self.dashboard.maintain_tool(scope, reinstall=change == "reinstall"))
             return
         if action in ("searxng-start", "searxng-stop", "searxng-restart"):
             state = self.dashboard.websearch_status(force=True)

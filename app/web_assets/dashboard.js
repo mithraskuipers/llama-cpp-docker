@@ -1099,9 +1099,16 @@ function operation(result) {
     led.className = 'activity-led ' + (noticeIsCurrent ? 'failed' : tone);
   }
   if (!result.running && typeof result.success === 'boolean' && diagnosticOperation !== result.started &&
-      /Installing Web Search|Repairing Web Search|Connecting Web Search|Configuring OpenCode|Connecting Local RAG|Disconnecting Local RAG|Removing Web Search|Removing Local RAG|Undoing |Making SearXNG the default|Clearing the default search/.test(result.name || '')) {
+      /Installing Web Search|Repairing Web Search|Connecting Web Search|Configuring OpenCode|Connecting Local RAG|Disconnecting Local RAG|Removing Web Search|Removing Local RAG|Reinstalling Web Search|Reinstalling Local RAG|Undoing |Making SearXNG the default|Clearing the default search/.test(result.name || '')) {
     diagnosticOperation = result.started;
-    if (result.name === 'Removing Local RAG') loadRagState(true);
+    if (['Removing Local RAG', 'Reinstalling Local RAG'].includes(result.name)) {
+      if (result.success) {
+        ragSourceDraft = false;
+        ragComputeDraft = false;
+        $('#rag-source-feedback').textContent = '';
+      }
+      loadRagState(true);
+    }
     loadOpenCodeProfiles(true);
   }
   if (integrationOperation && result.started === integrationOperation.started && !result.running) {
@@ -1232,7 +1239,9 @@ function operationFeedback(name, data) {
   if (name.startsWith('rag-') && name !== 'rag-undo') return $('#rag-index-feedback');
   if (name === 'model') return $('#model-action-feedback');
   if (['clear-cache', 'delete-model', 'delete-download'].includes(name)) return $('#model-files-feedback');
-  if (['remove-rag', 'remove-search', 'uninstall', 'reset'].includes(name)) return $('#maintenance-feedback');
+  if (name === 'remove-rag' || name === 'reinstall-rag') return $(activeWorkspace === 'settings' ? '#maintenance-feedback' : '#rag-maintenance-feedback');
+  if (name === 'remove-search' || name === 'reinstall-search') return $(activeWorkspace === 'settings' ? '#maintenance-feedback' : '#search-maintenance-feedback');
+  if (name === 'uninstall' || name === 'reset') return $('#maintenance-feedback');
   if (['install', 'check-cuda'].includes(name)) return $(name === 'install' ? '#install-feedback' : '#cuda-feedback');
   if (name === 'chat-tool') return $('#chat-action-feedback');
   if (name === 'context' || name === 'context-apply') return $('#context-check-result');
@@ -1270,7 +1279,8 @@ async function action(name, data = {}) {
     'searxng-start':'Starting SearXNG', 'searxng-stop':'Stopping SearXNG', 'searxng-restart':'Restarting SearXNG',
     uninstall:'Removing server image', 'clear-cache':'Removing downloads', 'delete-model':'Deleting model file',
     'delete-download':'Deleting model download', 'remove-rag':'Removing Local RAG',
-    'remove-search':'Removing Web Search', reset:'Uninstalling project resources'
+    'remove-search':'Removing Web Search', 'reinstall-search':'Reinstalling Web Search',
+    'reinstall-rag':'Reinstalling Local RAG', reset:'Uninstalling project resources'
   };
   $('#operation').className = 'op running';
   $('#operation').textContent = 'Sending request: ' + (labels[name] || name);
@@ -1339,10 +1349,14 @@ const cleanupReviews = {
   'delete-download': {title:'Delete this model download?', phrase:'DELETE DOWNLOAD', button:'Delete download'},
   'clear-cache': {title:'Remove downloaded models?', phrase:'DELETE DOWNLOADS', button:'Remove downloaded models',
     detail:'Removes tool-managed model downloads and cached files. Your manually added models stay.'},
-  'remove-rag': {title:'Remove Local RAG?', phrase:'REMOVE RAG', button:'Remove Local RAG',
-    detail:'Disconnects managed Local RAG entries from OpenCode and removes RAG containers, images, settings and generated index data. Your source documents, models and Web Search stay.'},
-  'remove-search': {title:'Remove Web Search?', phrase:'REMOVE SEARCH', button:'Remove Web Search',
-    detail:'Disconnects managed Web Search entries from OpenCode and removes SearXNG, its local settings and data. Local RAG and llama.cpp stay.'},
+  'remove-rag': {title:'Completely remove Local RAG?', phrase:'REMOVE RAG', button:'Remove Local RAG',
+    detail:'Removes Local RAG containers and images, the index, cached embedding model, folder settings and managed connections. Source documents stay. llama.cpp restarts if this tool is active. Restart open OpenCode sessions afterward.'},
+  'remove-search': {title:'Completely remove Web Search?', phrase:'REMOVE SEARCH', button:'Remove Web Search',
+    detail:'Removes SearXNG and Web Search connector containers and images, local search data and settings, and managed connections. llama.cpp restarts if this tool is active. Restart open OpenCode sessions afterward.'},
+  'reinstall-rag': {title:'Reinstall Local RAG from scratch?', phrase:'REINSTALL RAG', button:'Reinstall Local RAG',
+    detail:'Removes the Local RAG index, folder settings, embedding cache, Docker resources and managed connections. Your source documents stay. The CPU runtime is rebuilt. Choose your folders, build a new index and reconnect your apps afterward. llama.cpp restarts if this tool is active.'},
+  'reinstall-search': {title:'Reinstall Web Search from scratch?', phrase:'REINSTALL SEARCH', button:'Reinstall Web Search',
+    detail:'Removes the existing SearXNG data, settings, Docker resources and managed connections, then installs and starts a fresh SearXNG service. Reconnect your apps afterward. llama.cpp restarts if this tool is active.'},
   uninstall: {title:'Remove the llama.cpp server?', phrase:'REMOVE SERVER', button:'Remove server',
     detail:'Removes the llama.cpp container and project server images. Your models, settings, Local RAG and Web Search stay.'},
   reset: {title:'Uninstall everything?', phrase:'UNINSTALL ALL', button:'Uninstall everything',

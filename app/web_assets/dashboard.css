@@ -270,3 +270,7 @@ button.danger-filled:hover:not(:disabled){background:#9e1d2e;border-color:#89192
 .chat-prompt>p{margin:0 0 8px}
 .chat-example{padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);overflow-wrap:anywhere}
 .chat-prompt code{overflow-wrap:anywhere}
+
+.feature-maintenance{margin-top:16px;padding:16px;border:1px solid #ebdce0;border-radius:12px;background:#fffafb}
+.feature-maintenance h3{margin:0;color:var(--text);font-size:15px;letter-spacing:0;text-transform:none}
+.feature-maintenance p{margin:6px 0 12px}

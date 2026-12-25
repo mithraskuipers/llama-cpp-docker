@@ -256,11 +256,11 @@ class Cleanup:
             return False
         return True
 
-    def remove_docker_resources(self, scope: str = "all") -> bool:
+    def remove_docker_resources(self, scope: str = "all", *, docker_checked: bool = False) -> bool:
         if scope not in {"all", "rag", "search"}:
             raise ValueError(f"Unknown cleanup scope: {scope}")
         previous_problems = len(self.problems)
-        if not self.docker_ready():
+        if not docker_checked and not self.docker_ready():
             return False
         rag = scope in {"all", "rag"}
         search = scope in {"all", "search"}
@@ -291,7 +291,7 @@ class Cleanup:
         if search:
             for image in SEARXNG_IMAGES[1:]:
                 result = self.command([
-                    "docker", "container", "ls", "--quiet",
+                    "docker", "container", "ls", "--all", "--quiet",
                     "--filter", "network=llama-cpp-docker-websearch", "--filter", f"ancestor={image}",
                 ])
                 if result.returncode:
@@ -422,19 +422,20 @@ class Cleanup:
     def run_component(self, scope: str) -> int:
         if scope not in {"rag", "search"}:
             raise ValueError(f"Unknown cleanup component: {scope}")
-        connected = self.remove_rag_connections() if scope == "rag" else self.remove_websearch_connections()
-        if connected and self.remove_docker_resources(scope):
-            if scope == "rag":
-                from rag import RagManager
+        if self.docker_ready():
+            connected = self.remove_rag_connections() if scope == "rag" else self.remove_websearch_connections()
+            if connected and self.remove_docker_resources(scope, docker_checked=True):
+                if scope == "rag":
+                    from rag import RagManager
 
-                config = RagManager(None).load_config()
-                sources = tuple(Path(source).expanduser().resolve() for source in RagManager.configured_sources(config))
-                self._remove_configured_rag_data()
-                if not self.problems:
-                    for folder in (".rag-venv", ".rag"):
-                        self.remove_project_data(folder, protected=sources)
-            else:
-                self.remove_project_data(".data/searxng")
+                    config = RagManager(None).load_config()
+                    sources = tuple(Path(source).expanduser().resolve() for source in RagManager.configured_sources(config))
+                    self._remove_configured_rag_data()
+                    if not self.problems:
+                        for folder in (".rag-venv", ".rag"):
+                            self.remove_project_data(folder, protected=sources)
+                else:
+                    self.remove_project_data(".data/searxng")
         if self.problems:
             self.emit("Cleanup needs attention:")
             for problem in self.problems:
@@ -481,9 +482,13 @@ class Cleanup:
         config_path = ROOT / ".rag" / "config.json"
         try:
             config = json.loads(config_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, json.JSONDecodeError):
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as exc:
+            self.problems.append(f"Could not read the RAG workspace settings. Its generated data was kept: {exc}")
             return
         if not isinstance(config, dict):
+            self.problems.append("Could not verify the RAG workspace settings. Its generated data was kept.")
             return
         sources = config.get("source_dirs") or ([config.get("source_dir")] if config.get("source_dir") else [])
         source = str(sources[0]).strip() if sources else ""
@@ -494,7 +499,10 @@ class Cleanup:
             return
         workspace = Path(str(config.get("workspace_root", ROOT / "rag-workspace"))).expanduser()
         project = workspace / "projects" / name
-        if project.is_symlink() or not project.is_dir():
+        if project.is_symlink():
+            self.problems.append("The RAG project folder is redirected. Its generated data was kept.")
+            return
+        if not project.is_dir():
             return
         resolved_project = project.resolve()
         if resolved_project != workspace.resolve() / "projects" / name:
