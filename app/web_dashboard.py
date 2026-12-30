@@ -48,7 +48,7 @@ from voice_setup import install_fish_checkpoint
 from llama_chat import (
     DEFAULT_PROMPTS, TOOLS as CHAT_TOOLS, TOOL_PROBES,
     active_prompts, active_tool_names, append_json_sources, append_stream_sources, chat_tools_allowed, chat_ui_settings,
-    clear_tool_settings, container_name, default_tool_names, explicit_search_query, local_binding, probe_model, probe_tool,
+    clear_tool_settings, complete_voice_turn, container_name, default_tool_names, explicit_search_query, local_binding, probe_model, probe_tool,
     rag_source_files, recent_search_results, requested_tools, save_prompt, save_tool_name, saved_prompts, saved_tool_names,
     search_failure_detail, search_source_urls, sources_footer, validate_prompt, validate_tool_name,
 )
@@ -219,6 +219,11 @@ PAGE = r'''<!doctype html>
     <a href="https://huggingface.co/fishaudio/s2-pro" target="_blank" rel="noopener noreferrer">Model terms and access</a>
     · <a href="#hf-settings-panel">Hugging Face token settings</a></p>
   <label class="voice-setting">Speech language <select id="voice-language"><option value="auto">Auto detect</option><option value="en">English</option><option value="nl">Dutch</option></select></label>
+  <div class="actions">
+    <label><input type="checkbox" id="voice-search"> Search the web on my next question</label>
+    <label><input type="checkbox" id="voice-rag"> Search my documents on my next question</label>
+  </div>
+  <p class="muted small">Set up <a href="#chat-search-tool">Web Search</a> or <a href="#chat-rag-tool">Local RAG</a> for Llama Chat first. You can also say “search the web for…”</p>
   <p id="voice-status" role="status" class="action-feedback">Voice services are optional and off by default.</p>
   <div id="voice-transcript" class="voice-transcript" aria-live="polite"></div>
 </section>
@@ -2146,18 +2151,45 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc: self.send_json({"error": f"Local Whisper transcription failed: {exc}"}, 502)
             return
         if path == "/api/voice/chat":
-            data = self.body(); messages = data.get("messages")
-            if not isinstance(messages, list) or not messages: self.send_json({"error": "Conversation is empty."}, 400); return
-            env = self.dashboard.manager.env(); port = env.get("LLAMA_PORT", "8080")
-            payload = json.dumps({"messages": messages, "stream": False}).encode()
-            headers = {"Content-Type": "application/json"}
-            key = self.dashboard.manager.server_api_key()
-            if key: headers["Authorization"] = f"Bearer {key}"
+            if not self.ui_request_allowed():
+                return
+            data = self.body()
+            messages = data.get("messages")
+            if (not isinstance(messages, list) or not messages or len(messages) > 40
+                    or any(not isinstance(message, dict)
+                           or message.get("role") not in ("user", "assistant")
+                           or not isinstance(message.get("content"), str)
+                           or len(message["content"]) > 16000 for message in messages)
+                    or messages[-1]["role"] != "user" or not messages[-1]["content"].strip()):
+                self.send_json({"error": "A voice transcript is required."}, 400); return
+            manager = self.dashboard.manager
+            if manager.env().get("VOICE_ENABLED", "false").strip().lower() not in ("true", "1", "yes", "on"):
+                self.send_json({"error": "Enable voice services before starting a conversation."}, 409); return
+            container = manager.inspect()
+            port = manager.container_port(container) if (container or {}).get("State", {}).get("Running") else ""
+            if not port.isdecimal() or not 1 <= int(port) <= 65535 or int(port) == self.server.server_port:
+                self.send_json({"error": "Start llama.cpp with a selected model first."}, 503); return
+            runtime = manager.container_env(container)
+            lan_tools = bool(self.dashboard.network and manager.lan_chat_key and runtime.get("LLAMA_API_KEY")
+                             and manager.container_bind(container) == "0.0.0.0")
+            evidence = data.get("evidence")
             try:
-                with urlopen(Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=payload, headers=headers), timeout=300) as response:
-                    result = json.loads(response.read())
-                self.send_json({"text": result["choices"][0]["message"].get("content", "")})
-            except Exception as exc: self.send_json({"error": f"llama.cpp chat request failed: {exc}"}, 502)
+                reply = complete_voice_turn(
+                    f"http://127.0.0.1:{port}",
+                    [{"role": message["role"], "content": message["content"]} for message in messages],
+                    runtime,
+                    use_search=data.get("search") is True,
+                    use_rag=data.get("rag") is True,
+                    previous_evidence=evidence[:11000] if isinstance(evidence, str) else "",
+                    tools_allowed=lan_tools or (self._diagnostics_local() and manager.container_bind(container) == "127.0.0.1"),
+                )
+            except PermissionError as exc:
+                self.send_json({"error": str(exc)}, 403); return
+            except ValueError as exc:
+                self.send_json({"error": str(exc)}, 409); return
+            except (OSError, KeyError, TypeError, IndexError):
+                self.send_json({"error": "The voice request failed. Check llama.cpp and the selected chat tools."}, 502); return
+            self.send_json(reply, no_store=True)
             return
         if path == "/api/voice/speak":
             data = self.body(); text = data.get("text", "")

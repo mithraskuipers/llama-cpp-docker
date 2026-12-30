@@ -3,6 +3,8 @@
   const status = $('#voice-status'), transcript = $('#voice-transcript');
   const enable = $('#voice-enable'), start = $('#voice-start'), stop = $('#voice-stop');
   const disable = $('#voice-disable');
+  const search = $('#voice-search'), rag = $('#voice-rag');
+  let evidence = '';
   if (!status || !transcript) return;
   let stream, context, analyser, recorder, chunks = [], active = false, speaking = false;
   let audio = null, controller = null, messages = [], busy = false, speechStarted = 0, quietAt = 0;
@@ -81,20 +83,99 @@
     }; tick();
   }
   async function processUtterance(blob) {
-    if (!active || busy) return; busy=true;
+    if (!active || busy) return;
+    busy = true;
+    const turn = new AbortController();
+    controller = turn;
     try {
-      status.textContent='Transcribing locally…'; const form=new FormData(); form.append('file',blob,'speech.webm'); form.append('language',language()==='auto'?'':language());
-      const tr=await fetch('/api/voice/transcribe',{method:'POST',body:form}); const td=await tr.json(); if(!tr.ok) throw Error(td.error||'Transcription failed.');
-      const text=(td.text||'').trim(); if(!text) return; transcript.insertAdjacentHTML('beforeend',`<p><b>You:</b> ${escapeText(text)}</p>`);
-      messages.push({role:'user',content:text}); status.textContent='Thinking with the selected llama.cpp model…';
-      controller=new AbortController(); const cr=await fetch('/api/voice/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({messages}),signal:controller.signal}); const cd=await cr.json(); if(!cr.ok) throw Error(cd.error||'Chat request failed.');
-      messages.push({role:'assistant',content:cd.text}); transcript.insertAdjacentHTML('beforeend',`<p><b>Assistant:</b> ${escapeText(cd.text)}</p>`); transcript.scrollTop=transcript.scrollHeight; busy=false;
-      status.textContent='Speaking. You can interrupt by talking.'; speaking=true;
-      const sr=await fetch('/api/voice/speak',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:cd.text})}); if(!sr.ok){const err=await sr.json();throw Error(err.error||'Speech synthesis failed.');}
-      audio=new Audio(URL.createObjectURL(await sr.blob())); audio.onended=()=>{speaking=false;if(active)status.textContent='Listening. Microphone remains active.';}; await audio.play();
-    } catch(e) { if(e.name!=='AbortError') status.textContent=e.message; speaking=false; }
-    finally {busy=false;}
+      status.textContent = 'Transcribing locally.';
+      const form = new FormData();
+      form.append('file', blob, 'speech.webm');
+      if (language() !== 'auto') form.append('language', language());
+      const transcription = await fetch('/api/voice/transcribe', {method: 'POST', body: form, signal: turn.signal});
+      const result = await transcription.json();
+      if (!transcription.ok) throw Error(result.error || 'Transcription failed.');
+      const text = (result.text || '').trim();
+      if (!text || turn.signal.aborted) return;
+      addMessage('You', text);
+      const next = [...messages.slice(-18), {role: 'user', content: text}];
+      status.textContent = search.checked || rag.checked ? 'Looking up sources…' : 'Thinking with the selected llama.cpp model.';
+      const response = await fetch('/api/voice/chat', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, signal: turn.signal,
+        body: JSON.stringify({messages: next, search: search.checked, rag: rag.checked, evidence}),
+      });
+      const reply = await response.json();
+      if (!response.ok) throw Error(reply.error || 'Chat request failed.');
+      if (turn.signal.aborted) return;
+      search.checked = false;
+      rag.checked = false;
+      evidence = reply.evidence || '';
+      messages = [...next, {role: 'assistant', content: reply.text.slice(0, 16000)}];
+      addMessage('Assistant', reply.text);
+      showSources(reply.sources);
+      transcript.scrollTop = transcript.scrollHeight;
+
+      busy = false;
+      speaking = true;
+      status.textContent = 'Preparing spoken reply. You can interrupt by talking.';
+      const speech = await fetch('/api/voice/speak', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, signal: turn.signal,
+        body: JSON.stringify({text: reply.text.slice(0, 12000)}),
+      });
+      if (!speech.ok) throw Error((await speech.json()).error || 'Speech synthesis failed.');
+      const audioBlob = await speech.blob();
+      if (turn.signal.aborted) return;
+      const url = URL.createObjectURL(audioBlob);
+      audio = new Audio(url);
+      turn.signal.addEventListener('abort', () => URL.revokeObjectURL(url), {once: true});
+      audio.onended = () => {
+        URL.revokeObjectURL(url);
+        if (controller !== turn) return;
+        speaking = false;
+        if (active) status.textContent = 'Listening. Microphone remains active.';
+      };
+      status.textContent = 'Speaking. You can interrupt by talking.';
+      try { await audio.play(); } catch (error) { URL.revokeObjectURL(url); throw error; }
+    } catch (error) {
+      if (controller === turn && !turn.signal.aborted) {
+        status.textContent = error.message;
+        speaking = false;
+      }
+    } finally {
+      if (controller === turn) busy = false;
+    }
   }
-  function escapeText(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+
+  function addMessage(role, text) {
+    const paragraph = document.createElement('p'), label = document.createElement('strong');
+    label.textContent = role + ': ';
+    paragraph.append(label, text);
+    transcript.append(paragraph);
+  }
+
+  function showSources(sources) {
+    const list = document.createElement('ul');
+    for (const source of sources?.web || []) {
+      let url;
+      try { url = new URL(source); } catch { continue; }
+      if (!['http:', 'https:'].includes(url.protocol)) continue;
+      const entry = document.createElement('li'), link = document.createElement('a');
+      link.href = url.href;
+      link.textContent = source;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      entry.append(link);
+      list.append(entry);
+    }
+    for (const path of sources?.documents || []) {
+      const entry = document.createElement('li');
+      entry.textContent = path;
+      list.append(entry);
+    }
+    if (!list.childElementCount) return;
+    const label = document.createElement('strong');
+    label.textContent = 'Sources';
+    transcript.append(label, list);
+  }
   refresh();
 })();

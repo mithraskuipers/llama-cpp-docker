@@ -130,6 +130,8 @@ Choose English, Dutch, or automatic language detection, then start a voice sessi
 
 Fish Speech weights have separate licensing terms from the code. Review the current model license before use or redistribution. Voice services are not exposed to the LAN by default. Microphone support requires a secure browser context (localhost or HTTPS) and permission.
 
+To look up information by voice, set up **Web Search** or **Local RAG**, turn them on for Llama Chat, and restart llama.cpp to load the connectors. In **Voice Assistant**, say “search the web for…” or check **Search the web on my next question**. For indexed documents, check **Search my documents on my next question**. You can check both. The assistant speaks the answer, displays sources beneath it, and keeps the latest results available for spoken follow-ups. OpenCode continues to use its own chat and tool controls.
+
 ## GPU/model notes
 
 The source-built CUDA profile builds llama.cpp with `GGML_CUDA=ON` and uses NVIDIA CUDA 12.6 container libraries. The prebuilt CUDA profile uses the upstream CUDA-enabled server image. Both request all GPUs through Compose `gpus: all`. The CPU source profile compiles a CPU build. Driver compatibility and available VRAM depend on the host; scripts verify the container sees the NVIDIA GPU but cannot guarantee a particular model fits. CUDA defaults to 99 GPU layers, CPU to 0; set `LLAMA_NGL` in `.env` to adjust.
