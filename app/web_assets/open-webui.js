@@ -39,10 +39,15 @@
     start.disabled = stop.disabled = search.disabled = voice.disabled = true;
     status.textContent = action.endsWith('stop') ? 'Stopping Open WebUI…' : 'Preparing Open WebUI…';
     try {
+      const needsVoice = action === 'open-webui-start' && voice.checked;
+      if (needsVoice && !await reviewVoiceDownloads()) {
+        await refresh();
+        return;
+      }
       const {started} = await request('/api/action', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({action, search: search.checked, voice: voice.checked}),
+        body: JSON.stringify({action, search: search.checked, voice: voice.checked, downloads_approved: needsVoice}),
       });
       while (true) {
         await new Promise(resolve => setTimeout(resolve, 1500));

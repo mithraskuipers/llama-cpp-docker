@@ -1,9 +1,45 @@
+async function reviewVoiceDownloads(preference) {
+  const response = await fetch('/api/voice/status', {cache: 'no-store'});
+  if (!response.ok) throw Error('Could not check which voice files are already installed.');
+  const state = await response.json();
+  const mode = preference || state.preference;
+  const dialog = document.querySelector('#voice-download-dialog');
+  const fish = mode !== 'piper';
+  const needsFish = fish && state.fish_download_needed;
+  const parts = ['Docker images and the Whisper model may be downloaded if they are missing. Their sizes vary.'];
+  if (needsFish) parts.unshift('Fish Speech S2-Pro may download up to 11 GB. Setup checks the exact amount still needed and your free disk space before downloading.');
+  else if (fish) parts.unshift('Setup will reuse your existing Fish Speech checkpoint.');
+  if (mode === 'auto') parts.push('If Fish Speech fails, setup may download the smaller English and Dutch Piper voices.');
+  if (mode === 'piper') parts.push('Setup may download the smaller English and Dutch Piper voices.');
+  document.querySelector('#voice-download-plan').textContent = parts.join(' ');
+  document.querySelector('#voice-download-terms').hidden = !fish;
+  dialog.querySelector('[value="approve"]').textContent = needsFish ? 'Approve download and continue' : 'Continue setup';
+  dialog.returnValue = '';
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'approve'), {once: true});
+    dialog.showModal();
+  });
+}
+
+function renderVoiceDownload(operation) {
+  const section = document.querySelector('#voice-progress');
+  const download = operation?.voice_download;
+  section.hidden = !download;
+  if (!download) return;
+  const percent = 100 * download.bytes / download.total;
+  document.querySelector('#voice-download-bar').value = percent;
+  document.querySelector('#voice-download-label').textContent = `Fish Speech download · ${percent.toFixed(1)}%`;
+  document.querySelector('#voice-download-detail').textContent =
+    `${(download.bytes / 1e9).toFixed(2)} of ${(download.total / 1e9).toFixed(2)} GB · file ${download.index} of ${download.count} · ${download.file}`;
+}
+
 (() => {
   const $ = (s) => document.querySelector(s);
   const status = $('#voice-status'), transcript = $('#voice-transcript');
   const enable = $('#voice-enable'), start = $('#voice-start'), stop = $('#voice-stop');
   const disable = $('#voice-disable');
   const provider = $('#voice-provider');
+  const diagnostics = $('#voice-diagnostics'), diagnosticOutput = $('#voice-diagnostic-output');
   const search = $('#voice-search'), rag = $('#voice-rag');
   let evidence = '';
   let voiceState, changingServices = false;
@@ -15,6 +51,8 @@
     try { const r = await fetch('/api/voice/status'); const v = await r.json();
       voiceState = v;
       provider.value = v.preference;
+      setReadiness('voice-readiness', v.ready ? 'ok' : v.enabled ? 'error' : 'neutral',
+        v.ready ? 'Ready' : v.enabled ? 'Needs attention' : 'Off');
       updateEnable();
       disable.hidden = !v.enabled;
       start.disabled = !v.ready || active;
@@ -30,13 +68,26 @@
   }
   provider.onchange = updateEnable;
   enable.onclick = async () => {
+    enable.disabled = true;
+    try {
+      if (!await reviewVoiceDownloads(provider.value)) {
+        updateEnable();
+        return;
+      }
+    } catch (error) {
+      status.textContent = error.message;
+      updateEnable();
+      return;
+    }
     if (active) stop.click();
     changingServices = provider.disabled = disable.disabled = start.disabled = true;
+    setReadiness('voice-readiness', 'neutral', 'Setting up');
     updateEnable();
     status.textContent = 'Preparing voice services. First setup downloads the speech models.';
     try {
       const response = await fetch('/api/voice/enable', {
-        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({provider: provider.value}),
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({provider: provider.value, downloads_approved: true}),
       });
       const setup = await response.json();
       if (!response.ok) throw Error(setup.error || 'Could not enable voice services.');
@@ -45,6 +96,7 @@
         const reply = await fetch('/api/operation', {cache: 'no-store'});
         if (!reply.ok) throw Error('Could not read setup progress. See the activity log.');
         const operation = await reply.json();
+        renderVoiceDownload(operation);
         if (operation.started !== setup.started) {
           await refresh();
           break;
@@ -54,14 +106,29 @@
           if (!operation.success) throw Error(operation.latest || 'Voice setup failed.');
           break;
         }
-        status.textContent = operation.latest || 'Preparing voice services…';
+        status.textContent = (operation.latest || 'Preparing voice services') + ' · ' + Math.floor(operation.elapsed || 0) + 's elapsed';
       }
     } catch (error) {
       status.textContent = error.message;
+      setReadiness('voice-readiness', 'error', 'Setup failed');
     } finally {
       changingServices = provider.disabled = disable.disabled = false;
       start.disabled = !voiceState?.ready || active;
       updateEnable();
+    }
+  };
+  diagnostics.onclick = async () => {
+    diagnostics.disabled = true;
+    diagnosticOutput.hidden = false;
+    diagnosticOutput.textContent = 'Reading container state and recent startup output…';
+    try {
+      const response = await fetch('/api/voice/diagnostics', {cache: 'no-store'});
+      const data = await response.json();
+      diagnosticOutput.textContent = data.details || data.error || 'No startup details were returned.';
+    } catch {
+      diagnosticOutput.textContent = 'Could not read the startup details.';
+    } finally {
+      diagnostics.disabled = false;
     }
   };
   disable.onclick = async () => {

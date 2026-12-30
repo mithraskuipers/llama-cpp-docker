@@ -1179,6 +1179,7 @@ document.addEventListener('click', event => {
 });
 let diagnosticOperation = null;
 function operation(result) {
+  renderVoiceDownload(result);
   const blocked = result.status === 'blocked';
   const warning = result.status === 'warning';
   busy = Boolean(result.running);

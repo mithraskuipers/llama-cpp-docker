@@ -46,7 +46,10 @@ import opencode_diagnostics
 import opencode_context
 import open_webui
 from fish_speech import speech_request
-from voice_setup import active_voice_provider, start_voice_services, stop_voice_services, voice_services_ready
+from voice_setup import (
+    VoiceSetupError, active_voice_provider, fish_download_needed,
+    start_voice_services, stop_voice_services, voice_diagnostics, voice_services_ready,
+)
 from llama_chat import (
     DEFAULT_PROMPTS, TOOLS as CHAT_TOOLS, TOOL_PROBES,
     active_prompts, active_tool_names, append_json_sources, append_stream_sources, chat_tools_allowed, chat_ui_settings,
@@ -266,6 +269,13 @@ PAGE = r'''<!doctype html>
   </div>
   <p class="muted small">Set up <a href="#chat-search-tool">Web Search</a> or <a href="#chat-rag-tool">Local RAG</a> for Llama Chat first. You can also say “search the web for…”</p>
   <p id="voice-status" role="status" class="action-feedback">Voice services are optional and off by default.</p>
+  <div id="voice-progress" hidden>
+    <label for="voice-download-bar" id="voice-download-label">Fish Speech download</label>
+    <progress id="voice-download-bar" max="100"></progress>
+    <p id="voice-download-detail" class="muted small"></p>
+  </div>
+  <div class="actions"><button type="button" id="voice-diagnostics">View startup details</button></div>
+  <pre id="voice-diagnostic-output" class="voice-diagnostic-output" tabindex="0" hidden></pre>
   <div id="voice-transcript" class="voice-transcript" aria-live="polite"></div>
 </section>
 <section class="card page-target" id="llama-chat-panel" data-workspace="chat" aria-labelledby="llama-chat-heading">
@@ -598,6 +608,18 @@ PAGE = r'''<!doctype html>
     <button type="button" class="primary" id="restart-now">Restart llama.cpp</button>
   </form>
 </dialog>
+<dialog id="voice-download-dialog" class="cleanup-dialog" aria-labelledby="voice-download-title" aria-describedby="voice-download-plan">
+  <div class="cleanup-dialog-body">
+    <h2 id="voice-download-title">Review voice downloads</h2>
+    <p id="voice-download-plan"></p>
+    <p class="muted small">Model files stay on this computer so later starts can reuse them.</p>
+    <p id="voice-download-terms"><a href="https://huggingface.co/fishaudio/s2-pro" target="_blank" rel="noopener noreferrer">Fish Speech model terms and access</a></p>
+  </div>
+  <form method="dialog" class="cleanup-dialog-actions">
+    <button value="cancel" autofocus>Cancel</button>
+    <button class="primary" value="approve">Continue setup</button>
+  </form>
+</dialog>
 <script>
 /* DASHBOARD_SCRIPT */
 </script></body></html>'''
@@ -765,6 +787,11 @@ class Dashboard:
                 if self.operation.get("running"):
                     self.operation["latest"] = text.splitlines()[-1]
                     self.operation["updated"] = time.time()
+
+    def update_voice_download(self, progress: dict[str, Any] | None) -> None:
+        with self.operation_lock:
+            if self.operation.get("running"):
+                self.operation["voice_download"] = progress
 
     def activity_snapshot(self, after: str = "") -> dict[str, Any]:
         with self.log_changed:
@@ -1388,6 +1415,9 @@ class Dashboard:
                     self.log(f"{name}: {warning}", update_operation=False)
                 else:
                     self.log(f"{name}: {'completed successfully' if success else 'failed'}", update_operation=False)
+            except VoiceSetupError as exc:
+                success = False
+                self.log(str(exc))
             except Exception as exc:  # Keep the web server alive and show the actual error.
                 success = False
                 self.log(f"{name}: {type(exc).__name__}: {exc}")
@@ -1672,7 +1702,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authorized(): return
         if path == "/":
             raw = PAGE.encode("utf-8")
-            self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw); return
+            self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Cache-Control", "no-store"); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw); return
         if path == "/api/integration-diagnostics":
             if not self._diagnostics_local():
                 self.send_json({"error": "Open the manager in a browser on the host computer to inspect local profiles."}, 403)
@@ -1717,9 +1747,16 @@ class Handler(BaseHTTPRequestHandler):
             provider = active_voice_provider(env)
             self.send_json({"enabled": enabled, "ready": enabled and voice_services_ready(manager, provider),
                             "provider": provider, "preference": env.get("VOICE_TTS_PROVIDER") or "auto",
+                            "fish_download_needed": fish_download_needed(ROOT, env),
                             "stt_model": env.get("VOICE_STT_MODEL") or "Systran/faster-whisper-small",
                             "stt_port": env.get("VOICE_STT_PORT", "9000"), "tts_port": env.get("VOICE_TTS_PORT", "8081")},
                            no_store=True)
+            return
+        if path == "/api/voice/diagnostics":
+            if not self._diagnostics_local():
+                self.send_json({"error": "Open the manager on the host computer to view Docker startup details."}, 403)
+            else:
+                self.send_json({"details": voice_diagnostics(self.dashboard.manager)}, no_store=True)
             return
         if path == "/api/llama-chat/tools": self.send_json(self.dashboard.llama_chat_tools_report()); return
         if path == "/api/context-window": self.send_json(self.dashboard.context_report()); return
@@ -1757,7 +1794,7 @@ class Handler(BaseHTTPRequestHandler):
             force = parse_qs(parsed.query).get("refresh", [""])[0] == "1"
             result = self.dashboard.rag_profiles(force=force)
             self.send_json(result, 503 if result["error"] else 200); return
-        if path == "/api/operation": self.send_json(self.dashboard.operation_snapshot()); return
+        if path == "/api/operation": self.send_json(self.dashboard.operation_snapshot(), no_store=True); return
         if path == "/api/models": self.send_json({"items": self.dashboard.models()}); return
         if path == "/api/suggestions": self.send_json({"items": self.dashboard.suggestions()}); return
         if path == "/api/logs":
@@ -2158,14 +2195,20 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"ok": True}); return
         if path == "/api/voice/enable":
             manager = self.dashboard.manager
-            provider = self.body().get("provider")
+            data = self.body()
+            provider = data.get("provider")
             if provider is not None and provider not in ("auto", "fish", "piper"):
                 self.send_json({"error": "Choose Automatic, Fish Speech, or Piper."}, 400); return
+            if data.get("downloads_approved") is not True:
+                self.send_json({"error": "Review and approve the voice downloads first. Refresh this page if you do not see the review."}, 409); return
             container = manager.inspect()
             if not (container or {}).get("State", {}).get("Running"):
                 self.send_json({"error": "Start llama.cpp with a selected model first, then enable voice services."}, 409); return
             started = self.dashboard.start_operation(
-                "Enabling local voice services", lambda: start_voice_services(manager, self.dashboard.log, ROOT, provider=provider)
+                "Enabling local voice services", lambda: start_voice_services(
+                    manager, self.dashboard.log, ROOT, provider=provider, downloads_approved=True,
+                    progress=self.dashboard.update_voice_download,
+                )
             )
             if started is None: self.send_json({"error": "Another operation is already running."}, 409)
             else: self.send_json({"ok": True, "started": started})
@@ -2375,7 +2418,8 @@ class Handler(BaseHTTPRequestHandler):
                 if action == "voice-stop":
                     manager.set_env({"VOICE_ENABLED": "false"})
                 else:
-                    start_voice_services(manager, self.dashboard.log, ROOT, reuse_active=True)
+                    start_voice_services(manager, self.dashboard.log, ROOT, reuse_active=True,
+                                         progress=self.dashboard.update_voice_download)
                 return True
 
             start("Restarting voice services" if action == "voice-restart" else "Stopping voice services", manage_voice)
@@ -2398,13 +2442,18 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 search, voice = data.get("search") is True, data.get("voice") is True
             key = manager.container_env(container).get("LLAMA_API_KEY", "")
+            voice_ready = voice and voice_services_ready(manager, active_voice_provider(manager.env()))
+            if voice and not voice_ready and not restarting and data.get("downloads_approved") is not True:
+                self.send_json({"error": "Review and approve the voice downloads before connecting voice to Open WebUI."}, 409); return
 
             def setup_open_webui() -> bool:
                 if search and not self.dashboard.websearch_status(force=True).get("running"):
                     if not self.dashboard.run_websearch_service("start"):
                         raise RuntimeError("SearXNG did not start. See the activity log for details.")
-                if voice and not voice_services_ready(manager, active_voice_provider(manager.env())):
-                    start_voice_services(manager, self.dashboard.log, ROOT)
+                if voice and not voice_ready:
+                    start_voice_services(manager, self.dashboard.log, ROOT,
+                                         downloads_approved=data.get("downloads_approved") is True,
+                                         reuse_active=restarting, progress=self.dashboard.update_voice_download)
                 return open_webui.start(manager, key=key, search=search, voice=voice, log=self.dashboard.log, recreate=restarting)
 
             start("Restarting Open WebUI" if restarting else "Setting up Open WebUI", setup_open_webui)
