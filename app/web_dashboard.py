@@ -44,6 +44,7 @@ from llama_manager import Manager, ROOT
 from download import is_hf_model
 import opencode_diagnostics
 import opencode_context
+from voice_setup import install_fish_checkpoint
 from llama_chat import (
     DEFAULT_PROMPTS, TOOLS as CHAT_TOOLS, TOOL_PROBES,
     active_prompts, active_tool_names, append_json_sources, append_stream_sources, chat_tools_allowed, chat_ui_settings,
@@ -214,6 +215,9 @@ PAGE = r'''<!doctype html>
   <div class="section-head"><div><h2 id="voice-heading">Voice Assistant</h2></div><span class="status-chip neutral" id="voice-readiness"><span class="status-dot"></span><span class="status-copy">Disabled</span></span></div>
   <p class="muted">Talk continuously with the selected llama.cpp model. Audio is transcribed locally by Whisper and spoken locally by Fish Speech.</p>
   <div class="actions"><button type="button" class="primary" id="voice-enable">Enable voice services</button><button type="button" id="voice-disable" hidden>Disable voice services</button><button type="button" id="voice-start" disabled>Start listening</button><button type="button" id="voice-stop" disabled>Stop session</button></div>
+  <p class="muted small">First setup downloads about 11 GB for Fish Speech S2-Pro.
+    <a href="https://huggingface.co/fishaudio/s2-pro" target="_blank" rel="noopener noreferrer">Model terms and access</a>
+    · <a href="#hf-settings-panel">Hugging Face token settings</a></p>
   <label class="voice-setting">Speech language <select id="voice-language"><option value="auto">Auto detect</option><option value="en">English</option><option value="nl">Dutch</option></select></label>
   <p id="voice-status" role="status" class="action-feedback">Voice services are optional and off by default.</p>
   <div id="voice-transcript" class="voice-transcript" aria-live="polite"></div>
@@ -2101,8 +2105,19 @@ class Handler(BaseHTTPRequestHandler):
             if not (container or {}).get("State", {}).get("Running"):
                 self.send_json({"error": "Start llama.cpp with a selected model first, then enable voice services."}, 409); return
             def enable_voice() -> bool:
+                install_fish_checkpoint(ROOT, manager.env(), self.dashboard.log)
+                self.dashboard.log("Starting Whisper and Fish Speech. Waiting for both services to be ready.")
+                compose = ("compose", "--env-file", ".env", "--profile", "voice",
+                           "-f", "docker/docker-compose.yml", "-f", "docker/docker-compose.voice.yml")
+                services = ("whisper-stt", "fish-tts")
+                result = manager.docker(*compose, "up", "-d", "--wait", "--wait-timeout", "300", *services)
+                if result.returncode:
+                    if result.stdout:
+                        self.dashboard.log(result.stdout)
+                    manager.docker(*compose, "stop", *services, quiet=True, timeout=30)
+                    raise RuntimeError("The voice services could not start. See the activity log for Docker details.")
                 manager.set_env({"VOICE_ENABLED": "true"})
-                return manager.start_service(restart=True, force=True)
+                return True
             started = self.dashboard.start_operation("Enabling local voice services", enable_voice)
             if started is None: self.send_json({"error": "Another operation is already running."}, 409)
             else: self.send_json({"ok": True, "started": started})

@@ -15,10 +15,32 @@
     } catch { status.textContent = 'Could not read voice service status.'; }
   }
   enable.onclick = async () => {
-    enable.disabled = true; status.textContent = 'Starting Whisper and Fish Speech. First startup may download their models.';
-    try { const r = await fetch('/api/voice/enable', {method:'POST'}), data = await r.json(); if (!r.ok) throw Error(data.error || 'Could not enable voice services.');
-      const timer = setInterval(async () => { try { const op = await (await fetch('/api/operation')).json(); if (!op.running) { clearInterval(timer); await refresh(); status.textContent = 'Voice services started. Start a session when ready.'; } } catch {} }, 1500);
-    } catch (e) { status.textContent = e.message; enable.disabled = false; }
+    enable.disabled = true;
+    status.textContent = 'Preparing voice services. First setup downloads the speech models.';
+    try {
+      const response = await fetch('/api/voice/enable', {method: 'POST'});
+      const setup = await response.json();
+      if (!response.ok) throw Error(setup.error || 'Could not enable voice services.');
+      while (true) {
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        const reply = await fetch('/api/operation', {cache: 'no-store'});
+        if (!reply.ok) throw Error('Could not read setup progress. See the activity log.');
+        const operation = await reply.json();
+        if (operation.started !== setup.started) {
+          await refresh();
+          break;
+        }
+        if (!operation.running) {
+          await refresh();
+          if (!operation.success) throw Error(operation.latest || 'Voice setup failed.');
+          break;
+        }
+        status.textContent = operation.latest || 'Preparing voice services…';
+      }
+    } catch (error) {
+      status.textContent = error.message;
+      enable.disabled = false;
+    }
   };
   disable.onclick = async () => {
     if (active) stop.click(); disable.disabled=true; status.textContent='Stopping voice services…';

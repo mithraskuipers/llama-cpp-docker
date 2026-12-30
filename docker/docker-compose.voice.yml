@@ -37,7 +37,7 @@ services:
     ports:
       - "${VOICE_TTS_BIND:-127.0.0.1}:${VOICE_TTS_PORT:-8081}:8080"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/v1/health', timeout=5)"]
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/v1/health"]
       interval: 30s
       timeout: 10s
       retries: 3
