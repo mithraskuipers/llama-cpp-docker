@@ -11,9 +11,12 @@
   const language = () => $('#voice-language').value;
   async function refresh() {
     try { const r = await fetch('/api/voice/status'); const v = await r.json();
-      enable.disabled = v.enabled; enable.textContent = v.enabled ? 'Voice services enabled' : 'Enable voice services';
+      enable.disabled = v.ready;
+      enable.textContent = v.ready ? 'Voice services enabled' : v.enabled ? 'Start or retry voice services' : 'Enable voice services';
       disable.hidden = !v.enabled;
-      start.disabled = !v.enabled || active; if (!active) status.textContent = v.enabled ? 'Ready. Start a session to enable the microphone.' : 'Voice services are optional and off by default.';
+      start.disabled = !v.ready || active;
+      if (!active) status.textContent = v.ready ? 'Ready. Start a session to enable the microphone.' :
+        v.enabled ? 'The speech services are not ready. Start or retry them here.' : 'Voice services are optional and off by default.';
     } catch { status.textContent = 'Could not read voice service status.'; }
   }
   enable.onclick = async () => {

@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -15,22 +16,80 @@ FILES = (
     "tokenizer.json", "tokenizer_config.json", "model.safetensors.index.json", "codec.pth",
     "model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors",
 )
+VOICE_PORT_DEFAULTS = {"VOICE_STT_PORT": 9000, "VOICE_TTS_PORT": 8081}
+PORT_BIND_ERROR = re.compile(
+    r"port is already allocated|address already in use|ports are not available|failed to bind host port"
+    r"|only one usage of each socket address|cannot assign requested address", re.IGNORECASE,
+)
 
 
-def start_voice_services(manager, log, root: Path):
-    install_fish_checkpoint(root, manager.env(), log)
-    log("Starting Whisper and Fish Speech. Waiting for both services to be ready.")
+def start_voice_services(manager, log, root: Path, *, wait: bool = True):
+    settings = manager.env()
+    install_fish_checkpoint(root, settings, log)
+    log("Starting Whisper and Fish Speech." + (" Waiting for both services to be ready." if wait else ""))
     compose = ("compose", "--env-file", ".env", "--profile", "voice",
                "-f", "docker/docker-compose.yml", "-f", "docker/docker-compose.voice.yml")
     services = ("whisper-stt", "fish-tts")
-    result = manager.docker(*compose, "up", "-d", "--wait", "--wait-timeout", "300", *services)
-    if result.returncode:
-        if result.stdout:
-            log(result.stdout)
-        if manager.env().get("VOICE_ENABLED", "false").strip().lower() not in ("true", "1", "yes", "on"):
-            manager.docker(*compose, "stop", *services, quiet=True, timeout=30)
+    ready = ("--wait", "--wait-timeout", "300") if wait else ()
+    ports = {}
+    for key, default in VOICE_PORT_DEFAULTS.items():
+        try:
+            port = int(settings.get(key) or default)
+        except ValueError:
+            port = default
+        ports[key] = port if 1 <= port <= 65535 else default
+    try:
+        for attempt in range(12):
+            bindings = {key: str(port) for key, port in ports.items()}
+            result = manager.run(
+                ["docker", *compose, "up", "-d", *ready, *services],
+                capture=True, env={**os.environ, **bindings},
+            )
+            if not result.returncode:
+                manager.set_env({**bindings, "VOICE_ENABLED": "true"})
+                return
+            output = result.stdout or ""
+            if not PORT_BIND_ERROR.search(output) or attempt == 11:
+                break
+            # Docker usually names the failing endpoint and includes its host
+            # port. Replace only that port so the other container can be reused.
+            conflict = next((key for key, label in (("VOICE_TTS_PORT", "llama-cpp-fish-tts"),
+                                                    ("VOICE_STT_PORT", "llama-cpp-whisper-stt"))
+                             if any(label in line and PORT_BIND_ERROR.search(line)
+                                    for line in output.splitlines())), None)
+            if conflict is None:
+                conflict = next((key for key, port in ports.items()
+                                 if re.search(rf":{port}(?!\d)", output)), None)
+            for key in ((conflict,) if conflict else tuple(ports)):
+                previous = ports[key]
+                reserved = set(ports.values())
+                llama_port = settings.get("LLAMA_PORT") or "8080"
+                if llama_port.isdecimal():
+                    reserved.add(int(llama_port))
+                published = manager.published_host_ports()
+                for offset in range(1, 257):
+                    candidate = (previous - 1 + offset) % 65535 + 1
+                    if not manager.port_in_use(candidate, published=published, reserved=reserved):
+                        ports[key] = candidate
+                        log(f"Voice port {previous} is occupied. Trying {candidate} for {key}.")
+                        break
+                else:
+                    raise RuntimeError(f"No free voice port was found near {previous}.")
+        if output:
+            log(output)
         raise RuntimeError("The voice services could not start. See the activity log for Docker details.")
-    manager.set_env({"VOICE_ENABLED": "true"})
+    except Exception:
+        if settings.get("VOICE_ENABLED", "false").strip().lower() not in ("true", "1", "yes", "on"):
+            manager.docker(*compose, "stop", *services, quiet=True, timeout=30)
+        raise
+
+
+def voice_services_ready(manager):
+    states = manager.docker(
+        "inspect", "--format", "{{if and .State.Running .State.Health}}{{.State.Health.Status}}{{end}}",
+        "llama-cpp-whisper-stt", "llama-cpp-fish-tts", timeout=5,
+    )
+    return states.returncode == 0 and states.stdout.split() == ["healthy", "healthy"]
 
 
 def _request(url, token):

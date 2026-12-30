@@ -742,11 +742,7 @@ class Manager:
             files.append("docker/docker-compose.cuda.yml")
         if mode == "prebuilt":
             files.append(f"docker/docker-compose.prebuilt{'.cuda' if profile == 'cuda' else ''}.yml")
-        if self.env().get("VOICE_ENABLED", "false").strip().lower() in ("true", "yes", "1", "on"):
-            files.append("docker/docker-compose.voice.yml")
         args = ["docker", "compose", "--env-file", ".env"]
-        if self.env().get("VOICE_ENABLED", "false").strip().lower() in ("true", "yes", "1", "on"):
-            args.extend(("--profile", "voice"))
         for file in files:
             args.extend(("-f", file))
         return args
@@ -927,6 +923,7 @@ class Manager:
                 profile_mode = f"{profile}-{mode}"
                 (ROOT / ".backend").write_text(profile_mode + "\n", encoding="utf-8")
                 (ROOT / ".image-mode").write_text(mode + "\n", encoding="utf-8")
+                self.start_configured_voice()
                 return True
             output = result.stdout or ""
             if re.search(r"port is already allocated|address already in use|ports are not available|failed to bind host port|only one usage of each socket address|cannot assign requested address", output, re.I):
@@ -1522,14 +1519,26 @@ class Manager:
             self.say("Restarting the existing container; model files remain in ./models/downloaded.")
             result = self.docker("restart", "--time", "10", "llama-cpp")
             if result.returncode == 0:
+                self.start_configured_voice()
                 return self.wait_ready()
         elif container and state.get("Status") in ("exited", "created") and self.container_port(container) and not force and selected_image_matches:
             result = self.docker("start", "llama-cpp")
             if result.returncode == 0:
+                self.start_configured_voice()
                 return self.wait_ready()
         if not self.start_compose(profile, mode, build=False):
             return False
         return self.wait_ready()
+
+    def start_configured_voice(self) -> None:
+        if self.env().get("VOICE_ENABLED", "false").strip().lower() not in ("true", "yes", "1", "on"):
+            return
+        from voice_setup import start_voice_services
+
+        try:
+            start_voice_services(self, self.say, ROOT, wait=False)
+        except (OSError, RuntimeError) as exc:
+            self.say(f"Voice services are unavailable. Retry from Voice Assistant. {exc}", "yellow")
 
     def stop_service(self) -> bool:
         container = self.inspect()

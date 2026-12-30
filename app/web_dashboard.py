@@ -46,7 +46,7 @@ import opencode_diagnostics
 import opencode_context
 import open_webui
 from fish_speech import pack_speech
-from voice_setup import start_voice_services
+from voice_setup import start_voice_services, voice_services_ready
 from llama_chat import (
     DEFAULT_PROMPTS, TOOLS as CHAT_TOOLS, TOOL_PROBES,
     active_prompts, active_tool_names, append_json_sources, append_stream_sources, chat_tools_allowed, chat_ui_settings,
@@ -1682,9 +1682,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(open_webui.status(self.dashboard.manager), no_store=True)
             return
         if path == "/api/voice/status":
-            env = self.dashboard.manager.env()
+            manager = self.dashboard.manager
+            env = manager.env()
             enabled = env.get("VOICE_ENABLED", "false").lower() in ("true", "1", "yes", "on")
-            self.send_json({"enabled": enabled, "stt_port": env.get("VOICE_STT_PORT", "9000"), "tts_port": env.get("VOICE_TTS_PORT", "8081")}); return
+            self.send_json({"enabled": enabled, "ready": enabled and voice_services_ready(manager),
+                            "stt_port": env.get("VOICE_STT_PORT", "9000"), "tts_port": env.get("VOICE_TTS_PORT", "8081")},
+                           no_store=True)
+            return
         if path == "/api/llama-chat/tools": self.send_json(self.dashboard.llama_chat_tools_report()); return
         if path == "/api/context-window": self.send_json(self.dashboard.context_report()); return
         if path == "/api/context-profile":

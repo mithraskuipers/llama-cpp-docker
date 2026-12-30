@@ -130,6 +130,8 @@ Choose English, Dutch, or automatic language detection, then start a voice sessi
 
 Fish Speech weights have separate licensing terms from the code. Review the current model license before use or redistribution. Voice services are not exposed to the LAN by default. Microphone support requires a secure browser context (localhost or HTTPS) and permission.
 
+Voice setup tries the preferred local ports (9000 for Whisper and 8081 for Fish Speech) and automatically saves replacements if either port is occupied. If a speech service is unavailable, you can retry it from **Voice Assistant**.
+
 To look up information by voice, set up **Web Search** or **Local RAG**, turn them on for Llama Chat, and restart llama.cpp to load the connectors. In **Voice Assistant**, say “search the web for…” or check **Search the web on my next question**. For indexed documents, check **Search my documents on my next question**. You can check both. The assistant speaks the answer, displays sources beneath it, and keeps the latest results available for spoken follow-ups. OpenCode continues to use its own chat and tool controls.
 
 ## Optional Open WebUI
