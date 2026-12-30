@@ -188,6 +188,7 @@ function showWorkspace(name) {
   if (!workspaceTitles[name] || activeWorkspace === name) return;
   setWorkspaceMenu(false);
   activeWorkspace = name;
+  document.dispatchEvent(new CustomEvent('workspace-change', {detail:name}));
   $$('[data-workspace]').forEach(panel => panel.hidden = panel.dataset.workspace !== name);
   $$('.studio-nav [data-view]').forEach(link => {
     if (link.dataset.view === name) link.setAttribute('aria-current', 'page');
@@ -241,7 +242,7 @@ window.addEventListener('popstate', openWorkspaceFromLocation);
 window.addEventListener('hashchange', openWorkspaceFromLocation);
 openWorkspaceFromLocation();
 $('#overview-next').onclick = () => focusPanel($('#overview-next').dataset.target);
-async function get(path){let r=await fetch(path);return r.json()}
+async function get(path){let r=await fetch(path,{signal:AbortSignal.timeout(20000)});return r.json()}
 async function post(path,data){let r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data||{})});return r.json()}
 function updateRagIntegrationButtons(){
   const connect=$('[data-integration="rag"]'), disconnect=$('[data-integration="rag-undo"]');
@@ -868,6 +869,8 @@ function syncActionButtons() {
   const serviceBlocked = !$('#service-next').classList.contains('hidden') &&
     $('#service-next').getAttribute('href') !== '#activity-panel';
   for (const button of $$('button')) {
+    // These controls own their state. The global operation lock must never block Stop.
+    if (button.closest('#voice-panel, #voice-download-dialog, #open-webui-panel, [data-overview-action]')) continue;
     if (['restart-review', 'restart-now', 'restart-later'].includes(button.id)) continue;
     if (button.closest('[data-chat-prompt], [data-chat-name]') || button.dataset.chatCopy) continue;
     if (['workspace-menu', 'activity-toggle', 'activity-close', 'activity-follow', 'copy-log', 'clear-log', 'overview-next'].includes(button.id)) continue;
@@ -1180,6 +1183,20 @@ document.addEventListener('click', event => {
 let diagnosticOperation = null;
 function operation(result) {
   renderVoiceDownload(result);
+  const progress = $('#task-progress'), bar = $('#task-bar');
+  progress.hidden = !result.running;
+  if (result.running) {
+    const download = result.voice_download;
+    const quiet = Math.floor(result.quiet || 0);
+    const delay = quiet >= 10 ? ' / No new output for ' + quiet + 's' : '';
+    const model = result.latest?.match(/^(?:MODEL DOWNLOAD\s+)?\s*\[[#.]{24}\]\s*(\d+)%/);
+    if (download?.total) bar.value = 100 * download.bytes / download.total;
+    else if (model) bar.value = Number(model[1]);
+    else bar.removeAttribute('value');
+    $('#task-detail').textContent = (download?.total ? bar.value.toFixed(1) + '% / ' : '') +
+      (model ? result.latest.slice(model[0].length).trim() + ' / ' + model[1] + '%' :
+        result.latest || result.name) + delay;
+  }
   const blocked = result.status === 'blocked';
   const warning = result.status === 'warning';
   busy = Boolean(result.running);
@@ -1314,23 +1331,21 @@ async function refresh(forceModels = false) {
     const shouldLoadModels = forceModels || Date.now() - lastModelRefresh > 15000;
     const shouldLoadRag = forceModels || Date.now() - lastRagRefresh > 10000;
     const results = await Promise.allSettled([
-      get('/api/status'), get('/api/operation'),
+      get('/api/status'),
       shouldLoadModels ? get('/api/models') : null,
       suggestionsLoaded ? null : get('/api/suggestions'),
       shouldLoadRag ? get('/api/rag/state') : null,
       activeWorkspace === 'overview' ? get('/api/service-controls') : null
     ]);
-    const [state, currentOperation, modelList, examples, rag, serviceControls] = results.map(result => result.value);
+    const [state, modelList, examples, rag, serviceControls] = results.map(result => result.value);
     if (serviceControls) overviewServiceState = serviceControls;
     if (state) status(state);
-    if (currentOperation) operation(currentOperation);
-    if (!state && !currentOperation) throw new Error('Status unavailable');
+    if (!state) throw new Error('Status unavailable');
     if (modelList) { models(modelList.items || []); lastModelRefresh = Date.now(); }
     if (rag) { renderRagState(rag); lastRagRefresh = Date.now(); }
     if (examples) { suggestions(examples.items || []); suggestionsLoaded = true; }
   } catch {
-    $('#operation').textContent = 'Dashboard status unavailable. Retrying…';
-    $('#activity-led').className = 'activity-led failed';
+    $('#global-readiness-label').textContent = 'Status unavailable. Retrying...';
   } finally {
     refreshing = false;
   }
@@ -1877,5 +1892,18 @@ for (const button of $$('[data-overview-action]')) {
     action(name, {fromOverview: true});
   };
 }
+async function watchOperation() {
+  try {
+    const response = await fetch('/api/operation', {cache:'no-store', signal:AbortSignal.timeout(8000)});
+    if (!response.ok) throw Error('Progress unavailable');
+    operation(await response.json());
+  } catch {
+    $('#operation').textContent = 'Lost contact with the manager. Retrying...';
+    $('#task-progress').hidden = true;
+  } finally {
+    setTimeout(watchOperation, 1000);
+  }
+}
+watchOperation();
 watchActivity();
 refresh(true);loadOpenCodeProfiles();setInterval(()=>refresh(false),4000);

@@ -1,5 +1,5 @@
 async function reviewVoiceDownloads(preference) {
-  const response = await fetch('/api/voice/status', {cache: 'no-store'});
+  const response = await fetch('/api/voice/status', {cache: 'no-store', signal:AbortSignal.timeout(20000)});
   if (!response.ok) throw Error('Could not check which voice files are already installed.');
   const state = await response.json();
   const mode = preference || state.preference;
@@ -44,48 +44,104 @@ function renderVoiceDownload(operation) {
   let evidence = '';
   let voiceState, changingServices = false;
   if (!status || !transcript) return;
-  let stream, context, analyser, recorder, active = false, speaking = false;
-  let audio = null, controller = null, messages = [], busy = false, speechStarted = 0, quietAt = 0;
+  const model = $('#voice-model'), reload = $('#voice-reload'), send = $('#voice-send');
+  const interrupt = $('#voice-interrupt'), playback = $('#voice-playback'), progress = $('#voice-turn');
+  let stream, context, analyser, recorder, active = false, session = 0, refreshId = 0;
+  let controller = null, messages = [], audioURL = '', timer;
   const language = () => $('#voice-language').value;
-  async function refresh() {
-    try { const r = await fetch('/api/voice/status'); const v = await r.json();
-      voiceState = v;
-      provider.value = v.preference;
-      setReadiness('voice-readiness', v.ready ? 'ok' : v.enabled ? 'error' : 'neutral',
-        v.ready ? 'Ready' : v.enabled ? 'Needs attention' : 'Off');
-      updateEnable();
-      disable.hidden = !v.enabled;
-      start.disabled = !v.ready || active;
-      if (!active) status.textContent = v.ready ? `Ready. Spoken replies use ${v.provider === 'piper' ? 'Piper' : 'Fish Speech'}.` :
-        v.enabled ? 'The speech services are not ready. Start or retry them here.' : 'Voice services are optional and off by default.';
-    } catch { status.textContent = 'Could not read voice service status.'; }
+
+  function controls() {
+    start.disabled = active || changingServices || !voiceState?.ready || !model.value;
+    stop.disabled = !active;
+    model.disabled = active || !model.options.length;
+    reload.disabled = active || changingServices;
+    provider.disabled = active || changingServices;
+    disable.disabled = changingServices;
+    send.hidden = recorder?.state !== 'recording';
+    interrupt.hidden = !controller;
+    updateEnable();
   }
+
+  function report(message, pending = false, error = false) {
+    clearInterval(timer);
+    const since = Date.now();
+    status.dataset.tone = error ? 'error' : '';
+    progress.hidden = !pending;
+    status.textContent = message;
+    if (pending) timer = setInterval(() => {
+      status.textContent = message + ' / ' + Math.floor((Date.now() - since)/1000) + 's';
+    }, 1000);
+  }
+
+  async function refresh() {
+    const id = ++refreshId;
+    start.disabled = reload.disabled = true;
+    report('Checking voice services and llama.cpp models.', true);
+    try {
+      const [state, inventory] = await Promise.all(['/api/voice/status', '/api/voice/models'].map(async path => {
+        const response = await fetch(path, {cache:'no-store', signal:AbortSignal.timeout(20000)});
+        return response.json();
+      }));
+      if (id !== refreshId || active) return;
+      if (state.error) throw Error(state.error);
+      voiceState = state;
+      provider.value = state.preference;
+      disable.hidden = !state.enabled;
+      const previous = model.value;
+      const items = inventory.models || [];
+      model.replaceChildren(...items.map(item => new Option(item.id, item.id)));
+      const loaded = items.filter(item => item.loaded);
+      if (items.some(item => item.id === previous)) model.value = previous;
+      else if (loaded.length === 1) model.value = loaded[0].id;
+      else if (items.length > 1) model.prepend(new Option('Choose a model', '', true, true));
+      setReadiness('voice-readiness', state.ready ? 'ok' : state.enabled ? 'error' : 'neutral',
+        state.ready ? 'Services ready' : state.enabled ? 'Needs attention' : 'Off');
+      if (!items.length) throw Error(inventory.error || 'No model found. Add one in Models, then refresh models.');
+      report(state.ready ? 'Choose your model and start listening. Replies use ' +
+        (state.provider === 'piper' ? 'Piper.' : 'Fish Speech.') :
+        state.enabled ? 'Retry voice services below.' : 'Enable voice services below to start.');
+    } catch (error) {
+      if (id === refreshId) {
+        model.replaceChildren();
+        report(error.message, false, true);
+      }
+    } finally {
+      if (id === refreshId) controls();
+    }
+  }
+  reload.onclick = refresh;
+  model.onchange = () => { messages = []; evidence = ''; controls(); };
   function updateEnable() {
     const changed = Boolean(voiceState?.enabled && provider.value !== voiceState.preference);
-    enable.disabled = changingServices || (voiceState?.ready && !changed);
+    enable.disabled = active || changingServices || (voiceState?.ready && !changed);
     enable.textContent = changed ? 'Apply speech provider' : voiceState?.ready ? 'Voice services enabled' :
       voiceState?.enabled ? 'Start or retry voice services' : 'Enable voice services';
   }
   provider.onchange = updateEnable;
   enable.onclick = async () => {
-    enable.disabled = true;
+    ++refreshId;
+    report('Checking the download plan.', true);
+    changingServices = true;
+    controls();
     try {
       if (!await reviewVoiceDownloads(provider.value)) {
-        updateEnable();
+        changingServices = false;
+        report('Setup cancelled.');
+        controls();
         return;
       }
     } catch (error) {
-      status.textContent = error.message;
-      updateEnable();
+      changingServices = false;
+      report(error.message, false, true);
+      controls();
       return;
     }
-    if (active) stop.click();
-    changingServices = provider.disabled = disable.disabled = start.disabled = true;
     setReadiness('voice-readiness', 'neutral', 'Setting up');
     updateEnable();
-    status.textContent = 'Preparing voice services. First setup downloads the speech models.';
+    report('Preparing voice services.', true);
     try {
       const response = await fetch('/api/voice/enable', {
+        signal: AbortSignal.timeout(30000),
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({provider: provider.value, downloads_approved: true}),
       });
@@ -93,7 +149,7 @@ function renderVoiceDownload(operation) {
       if (!response.ok) throw Error(setup.error || 'Could not enable voice services.');
       while (true) {
         await new Promise(resolve => setTimeout(resolve, 1500));
-        const reply = await fetch('/api/operation', {cache: 'no-store'});
+        const reply = await fetch('/api/operation', {cache: 'no-store', signal:AbortSignal.timeout(20000)});
         if (!reply.ok) throw Error('Could not read setup progress. See the activity log.');
         const operation = await reply.json();
         renderVoiceDownload(operation);
@@ -106,15 +162,15 @@ function renderVoiceDownload(operation) {
           if (!operation.success) throw Error(operation.latest || 'Voice setup failed.');
           break;
         }
+        clearInterval(timer);
         status.textContent = (operation.latest || 'Preparing voice services') + ' · ' + Math.floor(operation.elapsed || 0) + 's elapsed';
       }
     } catch (error) {
-      status.textContent = error.message;
+      report(error.message, false, true);
       setReadiness('voice-readiness', 'error', 'Setup failed');
     } finally {
-      changingServices = provider.disabled = disable.disabled = false;
-      start.disabled = !voiceState?.ready || active;
-      updateEnable();
+      changingServices = false;
+      controls();
     }
   };
   diagnostics.onclick = async () => {
@@ -122,7 +178,7 @@ function renderVoiceDownload(operation) {
     diagnosticOutput.hidden = false;
     diagnosticOutput.textContent = 'Reading container state and recent startup output…';
     try {
-      const response = await fetch('/api/voice/diagnostics', {cache: 'no-store'});
+      const response = await fetch('/api/voice/diagnostics', {cache: 'no-store', signal:AbortSignal.timeout(20000)});
       const data = await response.json();
       diagnosticOutput.textContent = data.details || data.error || 'No startup details were returned.';
     } catch {
@@ -132,65 +188,130 @@ function renderVoiceDownload(operation) {
     }
   };
   disable.onclick = async () => {
-    if (active) stop.click(); disable.disabled=true; status.textContent='Stopping voice services…';
-    try { const r=await fetch('/api/voice/disable',{method:'POST'}),d=await r.json(); if(!r.ok)throw Error(d.error||'Could not disable voice services.');
-      const timer=setInterval(async()=>{try{const op=await(await fetch('/api/operation')).json();if(!op.running){clearInterval(timer);disable.disabled=false;await refresh();}}catch{}},1200);
-    } catch(e) { status.textContent=e.message; disable.disabled=false; }
+    if (active) stopSession();
+    ++refreshId;
+    changingServices = true;
+    controls();
+    report('Stopping voice services.', true);
+    try {
+      const response = await fetch('/api/voice/disable', {method:'POST', signal:AbortSignal.timeout(20000)});
+      const data = await response.json();
+      if (!response.ok) throw Error(data.error);
+      for (;;) {
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        const op = await get('/api/operation');
+        if (op.started !== data.started || !op.running) {
+          await refresh();
+          if (op.started === data.started && !op.success) throw Error(op.latest);
+          break;
+        }
+      }
+    } catch (error) { report(error.message, false, true); }
+    finally { changingServices = false; controls(); }
   };
+  function cancelTurn() {
+    controller?.abort();
+    controller = null;
+    playback.pause();
+    playback.onended = playback.onerror = playback.onplay = null;
+    playback.hidden = true;
+    playback.removeAttribute('src');
+    if (audioURL) URL.revokeObjectURL(audioURL);
+    audioURL = '';
+  }
+  function stopSession(message = 'Session stopped. Microphone released.', failed = false) {
+    ++session;
+    active = false;
+    stream?.getTracks().forEach(track => track.stop());
+    stream = null;
+    recorder = null;
+    context?.close().catch(() => {});
+    context = null;
+    cancelTurn();
+    controls();
+    report(message, false, failed);
+  }
+  stop.onclick = () => stopSession();
+  function resumeListening() {
+    cancelTurn();
+    stream.getAudioTracks().forEach(track => track.enabled = true);
+    controls();
+    report('Listening. Pause to send your question.');
+  }
+  interrupt.onclick = resumeListening;
+  send.onclick = () => { if (recorder?.state === 'recording') recorder.stop(); };
   start.onclick = async () => {
-    start.disabled = true;
+    const id = ++session;
+    active = true;
+    controls();
+    report('Waiting for microphone permission.', true);
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw Error('Open the dashboard on localhost or HTTPS.');
-      stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
-      context = new AudioContext(); analyser = context.createAnalyser(); analyser.fftSize = 512;
-      context.createMediaStreamSource(stream).connect(analyser); active = true; start.disabled = true; stop.disabled = false;
-      status.textContent = 'Listening. Microphone is active; use Stop session to end.'; listenLoop();
+      const input = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+      if (id !== session) { input.getTracks().forEach(track => track.stop()); return; }
+      stream = input;
+      stream.getAudioTracks()[0].onended = () => {
+        if (session === id) stopSession('Microphone disconnected. Reconnect and start again.', true);
+      };
+      context = new AudioContext();
+      await context.resume();
+      if (id !== session) return;
+      analyser = context.createAnalyser();
+      analyser.fftSize = 512;
+      context.createMediaStreamSource(stream).connect(analyser);
+      resumeListening();
+      listenLoop(id);
     } catch (e) {
-      stream?.getTracks().forEach(track => track.stop());
-      context?.close();
-      start.disabled = false;
-      status.textContent = `Microphone unavailable: ${e.message}`;
+      if (id === session) stopSession('Microphone unavailable. ' + e.message, true);
     }
   };
-  stop.onclick = () => { active = false; if (recorder?.state === 'recording') recorder.stop(); stream?.getTracks().forEach(t=>t.stop()); context?.close(); audio?.pause(); controller?.abort(); start.disabled = false; stop.disabled = true; status.textContent = 'Voice session stopped; microphone released.'; };
-  function listenLoop() {
-    const session = stream;
+  function listenLoop(id) {
     const data = new Uint8Array(analyser.fftSize);
-    const tick = () => {
-      if (!active || stream !== session) return;
-      analyser.getByteTimeDomainData(data); let sum = 0;
-      for (const x of data) { const n=(x-128)/128; sum += n*n; }
-      const level = Math.sqrt(sum/data.length), now=Date.now();
-      if (level > 0.026) {
-        quietAt = 0;
-        if (!recorder || recorder.state === 'inactive') {
-          if (speaking) { audio?.pause(); controller?.abort(); speaking=false; }
-          const chunks = [];
-          const recording = new MediaRecorder(stream);
-          recorder = recording;
-          recording.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
-          recording.onstop = () => {
-            if (active && stream === session && chunks.length && Date.now() - now >= 250) {
-              processUtterance(new Blob(chunks, {type: recording.mimeType || 'audio/webm'}));
-            }
-          };
-          recorder.start(250); speechStarted=now; status.textContent='Listening to your utterance…';
-        }
-      } else if (recorder?.state === 'recording') {
-        if (!quietAt) quietAt=now;
-        if (now-quietAt>=850) { recorder.stop(); quietAt=0; }
-      }
-      if (recorder?.state === 'recording' && now-speechStarted > 30000) recorder.stop();
+    let quietAt = 0, speechStarted = 0;
+    function tick() {
+      if (session !== id) return;
       requestAnimationFrame(tick);
-    }; tick();
+      if (controller || (recorder && recorder.state !== 'recording')) return;
+      analyser.getByteTimeDomainData(data);
+      let sum = 0;
+      for (const x of data) sum += ((x-128)/128)**2;
+      const now = Date.now();
+      if (Math.sqrt(sum/data.length) > 0.026) {
+        quietAt = 0;
+        if (!recorder) {
+          const chunks = [];
+          try {
+            const recording = new MediaRecorder(stream);
+            recorder = recording;
+            recording.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+            recording.onerror = () => { if (id === session) stopSession('Audio recording failed.', true); };
+            recording.onstop = () => {
+              if (id !== session) return;
+              recorder = null;
+              controls();
+              if (chunks.length) processUtterance(new Blob(chunks, {type: recording.mimeType || 'audio/webm'}));
+              else report('No audio captured. Listening again.');
+            };
+            recording.start(250);
+            speechStarted = now;
+            controls();
+            report('Recording. Pause or press Send now.', true);
+          } catch (error) { stopSession('Recording failed. ' + error.message, true); return; }
+        }
+      } else if (recorder && !quietAt) quietAt = now;
+      if (recorder && ((quietAt && now-quietAt >= 850) || now-speechStarted >= 30000)) recorder.stop();
+    }
+    tick();
   }
   async function processUtterance(blob) {
-    if (!active || busy) return;
-    busy = true;
+    if (!active || controller) return;
+    stream.getAudioTracks().forEach(track => track.enabled = false);
     const turn = new AbortController();
     controller = turn;
+    controls();
+    let phase = 'Transcription';
     try {
-      status.textContent = 'Transcribing locally.';
+      report('Transcribing locally.', true);
       const form = new FormData();
       form.append('file', blob, blob.type.includes('mp4') ? 'speech.mp4' : 'speech.webm');
       form.append('model', voiceState?.stt_model || 'Systran/faster-whisper-small');
@@ -199,13 +320,14 @@ function renderVoiceDownload(operation) {
       const result = await transcription.json();
       if (!transcription.ok) throw Error(result.error || 'Transcription failed.');
       const text = (result.text || '').trim();
-      if (!text || turn.signal.aborted) return;
+      if (turn.signal.aborted) return;
+      if (!text) { resumeListening(); return; }
       addMessage('You', text);
       const next = [...messages.slice(-18), {role: 'user', content: text}];
       status.textContent = search.checked || rag.checked ? 'Looking up sources…' : 'Thinking with the selected llama.cpp model.';
       const response = await fetch('/api/voice/chat', {
         method: 'POST', headers: {'Content-Type': 'application/json'}, signal: turn.signal,
-        body: JSON.stringify({messages: next, search: search.checked, rag: rag.checked, evidence}),
+        body: JSON.stringify({model: model.value, messages: next, search: search.checked, rag: rag.checked, evidence}),
       });
       const reply = await response.json();
       if (!response.ok) throw Error(reply.error || 'Chat request failed.');
@@ -218,9 +340,8 @@ function renderVoiceDownload(operation) {
       showSources(reply.sources);
       transcript.scrollTop = transcript.scrollHeight;
 
-      busy = false;
-      speaking = true;
-      status.textContent = 'Preparing spoken reply. You can interrupt by talking.';
+      phase = 'Spoken reply';
+      report('Generating speech.', true);
       const speech = await fetch('/api/voice/speak', {
         method: 'POST', headers: {'Content-Type': 'application/json'}, signal: turn.signal,
         body: JSON.stringify({text: reply.text.slice(0, 12000), language: language()}),
@@ -228,24 +349,26 @@ function renderVoiceDownload(operation) {
       if (!speech.ok) throw Error((await speech.json()).error || 'Speech synthesis failed.');
       const audioBlob = await speech.blob();
       if (turn.signal.aborted) return;
-      const url = URL.createObjectURL(audioBlob);
-      audio = new Audio(url);
-      turn.signal.addEventListener('abort', () => URL.revokeObjectURL(url), {once: true});
-      audio.onended = () => {
-        URL.revokeObjectURL(url);
-        if (controller !== turn) return;
-        speaking = false;
-        if (active) status.textContent = 'Listening. Microphone remains active.';
+      if (!audioBlob.size) throw Error('The speech service returned no audio.');
+      audioURL = URL.createObjectURL(audioBlob);
+      playback.src = audioURL;
+      playback.hidden = false;
+      playback.onended = () => { if (controller === turn) resumeListening(); };
+      playback.onplay = () => report('Speaking. Press Interrupt reply to ask another question.');
+      playback.onerror = () => {
+        if (controller === turn) stopSession('Could not decode the spoken reply. Check voice service details.', true);
       };
-      status.textContent = 'Speaking. You can interrupt by talking.';
-      try { await audio.play(); } catch (error) { URL.revokeObjectURL(url); throw error; }
+      try { await playback.play(); }
+      catch (error) {
+        if (error.name !== 'NotAllowedError') throw error;
+        if (controller === turn) report('Your browser blocked autoplay. Press Play below to hear the answer.');
+      }
     } catch (error) {
       if (controller === turn && !turn.signal.aborted) {
-        status.textContent = error.message;
-        speaking = false;
+        const message = phase + ' failed. ' + error.message;
+        addMessage('Error', message);
+        stopSession(message, true);
       }
-    } finally {
-      if (controller === turn) busy = false;
     }
   }
 
@@ -254,6 +377,7 @@ function renderVoiceDownload(operation) {
     label.textContent = role + ': ';
     paragraph.append(label, text);
     transcript.append(paragraph);
+    transcript.scrollTop = transcript.scrollHeight;
   }
 
   function showSources(sources) {
@@ -280,9 +404,12 @@ function renderVoiceDownload(operation) {
     label.textContent = 'Sources';
     transcript.append(label, list);
   }
-  document.addEventListener('voice-services-changing', () => { if (active) stop.click(); });
-  window.addEventListener('hashchange', () => {
-    if (location.hash === '#voice-panel' && !changingServices) refresh();
+  document.addEventListener('voice-services-changing', () => { if (active) stopSession(); });
+  window.addEventListener('pagehide', () => { if (active) stopSession(); });
+  document.addEventListener('workspace-change', event => {
+    if (event.detail !== 'voice') {
+      if (active) stopSession();
+    } else if (!changingServices) refresh();
   });
-  refresh();
+  if (activeWorkspace === 'voice') refresh();
 })();

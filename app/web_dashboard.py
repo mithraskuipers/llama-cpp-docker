@@ -53,7 +53,7 @@ from voice_setup import (
 from llama_chat import (
     DEFAULT_PROMPTS, TOOLS as CHAT_TOOLS, TOOL_PROBES,
     active_prompts, active_tool_names, append_json_sources, append_stream_sources, chat_tools_allowed, chat_ui_settings,
-    clear_tool_settings, complete_voice_turn, container_name, default_tool_names, explicit_search_query, local_binding, probe_model, probe_tool,
+    clear_tool_settings, complete_voice_turn, voice_models, container_name, default_tool_names, explicit_search_query, local_binding, probe_model, probe_tool,
     rag_source_files, recent_search_results, requested_tools, save_prompt, save_tool_name, saved_prompts, saved_tool_names,
     search_failure_detail, search_source_urls, sources_footer, validate_prompt, validate_tool_name,
 )
@@ -106,7 +106,11 @@ PAGE = r'''<!doctype html>
     </div>
   </nav>
 </aside>
-<div class="studio-content"><header><div class="header-inner"><div class="brand-copy"><h1 id="workspace-title">Overview</h1></div><div class="global-readiness attention" id="global-readiness"><span class="status-dot"></span><span id="global-readiness-label">Checking setup</span></div></div><div class="activity-ribbon"><div class="activity-live"><span id="activity-led" class="activity-led" aria-hidden="true"></span><div id="operation" class="op" aria-live="polite">Manager open. Reviewing system readiness.</div></div><div id="activity-preview" class="activity-latest">Waiting for activity.</div><div id="desktop-activity-slot"><button type="button" class="activity-toggle" id="activity-toggle" aria-controls="activity-panel" aria-expanded="false"><span id="activity-toggle-label">Show activity</span><span id="activity-unread" class="activity-unread" hidden>New</span></button></div></div></header>
+<div class="studio-content"><header><div class="header-inner"><div class="brand-copy"><h1 id="workspace-title">Overview</h1></div><div class="global-readiness attention" id="global-readiness"><span class="status-dot"></span><span id="global-readiness-label">Checking setup</span></div></div><div class="activity-ribbon"><div class="activity-live"><span id="activity-led" class="activity-led" aria-hidden="true"></span><div id="operation" class="op" aria-live="polite">Manager open. Reviewing system readiness.</div></div><div id="activity-preview" class="activity-latest">Waiting for activity.</div><div id="desktop-activity-slot"><button type="button" class="activity-toggle" id="activity-toggle" aria-controls="activity-panel" aria-expanded="false"><span id="activity-toggle-label">Show activity</span><span id="activity-unread" class="activity-unread" hidden>New</span></button></div></div>
+<div id="task-progress" hidden>
+  <progress id="task-bar" max="100" aria-label="Current operation"></progress>
+  <div id="task-detail"></div>
+</div></header>
 <main id="workspace-main" tabindex="-1">
 <aside id="restart-notice" class="restart-notice" aria-label="Pending service changes" hidden>
   <div><strong>llama.cpp restart required</strong><p id="restart-notice-detail" aria-live="polite"></p></div>
@@ -243,6 +247,7 @@ PAGE = r'''<!doctype html>
   <h2 id="open-webui-heading">Open WebUI</h2>
   <p>Use your llama.cpp models in one conversation for text, documents, web search, and voice.</p>
   <form id="open-webui-form">
+    <h3>Optional connections</h3>
     <p><label><input id="open-webui-search" type="checkbox"> Connect SearXNG web search</label></p>
     <p><label><input id="open-webui-voice" type="checkbox"> Connect local voice (Whisper and speech synthesis)</label></p>
     <p class="muted small">Documents are optional. Attach a file or select a Knowledge collection in Open WebUI. For voice, <a href="https://huggingface.co/fishaudio/s2-pro" target="_blank" rel="noopener noreferrer">review the Fish Speech terms</a> and use <a href="#hf-settings-panel">Hugging Face token settings</a> if access is required.</p>
@@ -252,23 +257,41 @@ PAGE = r'''<!doctype html>
       <a id="open-webui-launch" class="button hidden" target="_blank" rel="noopener noreferrer">Open WebUI</a>
     </div>
   </form>
+  <progress id="open-webui-progress" max="100" hidden aria-label="Open WebUI setup"></progress>
   <p id="open-webui-status" class="action-feedback" role="status">Open WebUI is optional and available on this computer.</p>
 </section>
 <section class="card page-target" id="voice-panel" data-workspace="voice" aria-labelledby="voice-heading">
   <div class="section-head"><div><h2 id="voice-heading">Voice Assistant</h2></div><span class="status-chip neutral" id="voice-readiness"><span class="status-dot"></span><span class="status-copy">Disabled</span></span></div>
-  <p class="muted">Talk continuously with the selected llama.cpp model. Whisper transcribes locally, and Fish Speech or Piper speaks the reply.</p>
-  <label class="voice-setting">Spoken replies <select id="voice-provider"><option value="auto">Automatic (Fish Speech, then Piper)</option><option value="piper">Piper (CPU)</option><option value="fish">Fish Speech (GPU)</option></select></label>
-  <div class="actions"><button type="button" class="primary" id="voice-enable">Enable voice services</button><button type="button" id="voice-disable" hidden>Disable voice services</button><button type="button" id="voice-start" disabled>Start listening</button><button type="button" id="voice-stop" disabled>Stop session</button></div>
-  <p class="muted small">Fish Speech setup downloads about 11 GB. Select Piper to skip the Fish Speech download.
-    <a href="https://huggingface.co/fishaudio/s2-pro" target="_blank" rel="noopener noreferrer">Model terms and access</a>
-    · <a href="#hf-settings-panel">Hugging Face token settings</a></p>
-  <label class="voice-setting">Speech language <select id="voice-language"><option value="auto">Auto detect</option><option value="en">English</option><option value="nl">Dutch</option></select></label>
+  <p>Ask a question, then pause. The assistant will answer aloud and listen again. Leaving this page ends the session.</p>
+  <div class="voice-console">
+    <div class="actions">
+      <label class="voice-setting">Chat model <select id="voice-model" disabled></select></label>
+      <button type="button" id="voice-reload">Refresh models</button>
+    </div>
+    <div class="actions">
+      <button type="button" class="primary" id="voice-start" disabled>Start listening</button>
+      <button type="button" id="voice-send" hidden>Send now</button>
+      <button type="button" id="voice-interrupt" hidden>Interrupt reply</button>
+      <button type="button" id="voice-stop" disabled>Stop session</button>
+    </div>
+    <progress id="voice-turn" aria-label="Processing question" hidden></progress>
+    <p id="voice-status" role="status" class="action-feedback">Checking voice services.</p>
+    <div id="voice-transcript" class="voice-transcript" aria-live="polite"></div>
+    <audio id="voice-playback" controls hidden></audio>
+  </div>
+  <h3>Next question</h3>
   <div class="actions">
     <label><input type="checkbox" id="voice-search"> Search the web on my next question</label>
     <label><input type="checkbox" id="voice-rag"> Search my documents on my next question</label>
   </div>
   <p class="muted small">Set up <a href="#chat-search-tool">Web Search</a> or <a href="#chat-rag-tool">Local RAG</a> for Llama Chat first. You can also say “search the web for…”</p>
-  <p id="voice-status" role="status" class="action-feedback">Voice services are optional and off by default.</p>
+  <h3>Voice services</h3>
+  <label class="voice-setting">Speech language <select id="voice-language"><option value="auto">Auto detect</option><option value="en">English</option><option value="nl">Dutch</option></select></label>
+  <label class="voice-setting">Spoken replies <select id="voice-provider"><option value="auto">Automatic (Fish Speech, then Piper)</option><option value="piper">Piper (CPU)</option><option value="fish">Fish Speech (GPU)</option></select></label>
+  <div class="actions"><button type="button" class="primary" id="voice-enable">Enable voice services</button><button type="button" id="voice-disable" hidden>Disable voice services</button></div>
+  <p class="muted small">Fish Speech setup downloads about 11 GB. Select Piper to skip the Fish Speech download.
+    <a href="https://huggingface.co/fishaudio/s2-pro" target="_blank" rel="noopener noreferrer">Model terms and access</a>
+    · <a href="#hf-settings-panel">Hugging Face token settings</a></p>
   <div id="voice-progress" hidden>
     <label for="voice-download-bar" id="voice-download-label">Fish Speech download</label>
     <progress id="voice-download-bar" max="100"></progress>
@@ -276,7 +299,6 @@ PAGE = r'''<!doctype html>
   </div>
   <div class="actions"><button type="button" id="voice-diagnostics">View startup details</button></div>
   <pre id="voice-diagnostic-output" class="voice-diagnostic-output" tabindex="0" hidden></pre>
-  <div id="voice-transcript" class="voice-transcript" aria-live="polite"></div>
 </section>
 <section class="card page-target" id="llama-chat-panel" data-workspace="chat" aria-labelledby="llama-chat-heading">
   <div class="section-head"><div><h2 id="llama-chat-heading">Start a conversation</h2></div><span id="llama-chat-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
@@ -1376,6 +1398,7 @@ class Dashboard:
             snapshot = dict(self.operation)
         started = float(snapshot.get("started") or 0)
         if started:
+            snapshot["quiet"] = max(0, time.time() - snapshot["updated"]) if snapshot.get("updated") else 0
             snapshot["elapsed"] = max(0.0, (time.monotonic() if snapshot.get("running") else float(snapshot.get("finished") or time.monotonic())) - started)
         return snapshot
 
@@ -1751,6 +1774,18 @@ class Handler(BaseHTTPRequestHandler):
                             "stt_model": env.get("VOICE_STT_MODEL") or "Systran/faster-whisper-small",
                             "stt_port": env.get("VOICE_STT_PORT", "9000"), "tts_port": env.get("VOICE_TTS_PORT", "8081")},
                            no_store=True)
+            return
+        if path == "/api/voice/models":
+            manager = self.dashboard.manager
+            container = manager.inspect()
+            port = manager.container_port(container) if (container or {}).get("State", {}).get("Running") else ""
+            if not port.isdecimal() or not 1 <= int(port) <= 65535 or int(port) == self.server.server_port:
+                self.send_json({"error": "Start llama.cpp with a selected model first."}, 503); return
+            try:
+                models = voice_models(f"http://127.0.0.1:{port}", manager.container_env(container))
+            except (OSError, ValueError, TypeError, AttributeError):
+                self.send_json({"error": "Cannot list llama.cpp models yet. Check the service and retry."}, 503); return
+            self.send_json({"models": models}, no_store=True)
             return
         if path == "/api/voice/diagnostics":
             if not self._diagnostics_local():
@@ -2228,6 +2263,7 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0") or 0)
             if length < 1 or length > 25 * 1024 * 1024:
                 self.send_json({"error": "Audio must be between 1 byte and 25 MB."}, 413); return
+            self.dashboard.log("Voice session / Transcribing with Whisper", update_operation=False)
             audio_body = self.rfile.read(length)
             port = self.dashboard.manager.env().get("VOICE_STT_PORT", "9000")
             req = Request(f"http://127.0.0.1:{port}/v1/audio/transcriptions", data=audio_body, method="POST",
@@ -2260,10 +2296,12 @@ class Handler(BaseHTTPRequestHandler):
                              and manager.container_bind(container) == "0.0.0.0")
             evidence = data.get("evidence")
             try:
+                self.dashboard.log("Voice session / Requesting a llama.cpp answer", update_operation=False)
                 reply = complete_voice_turn(
                     f"http://127.0.0.1:{port}",
                     [{"role": message["role"], "content": message["content"]} for message in messages],
                     runtime,
+                    model=data.get("model", ""),
                     use_search=data.get("search") is True,
                     use_rag=data.get("rag") is True,
                     previous_evidence=evidence[:11000] if isinstance(evidence, str) else "",
@@ -2273,8 +2311,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": str(exc)}, 403); return
             except ValueError as exc:
                 self.send_json({"error": str(exc)}, 409); return
-            except (OSError, KeyError, TypeError, IndexError):
-                self.send_json({"error": "The voice request failed. Check llama.cpp and the selected chat tools."}, 502); return
+            except HTTPError as exc:
+                detail = ""
+                try:
+                    detail = json.loads(exc.read(8192))["error"]["message"][:400]
+                except (ValueError, KeyError, TypeError, OSError):
+                    pass
+                self.send_json({"error": f"llama.cpp returned HTTP {exc.code}. {detail}"}, 502); return
+            except TimeoutError:
+                self.send_json({"error": "llama.cpp timed out. Check model loading and GPU memory."}, 504); return
+            except (OSError, KeyError, TypeError, IndexError, AttributeError) as exc:
+                self.send_json({"error": f"Unable to get a llama.cpp answer ({type(exc).__name__}). Check the model in Llama Chat."}, 502); return
             self.send_json(reply, no_store=True)
             return
         if path == "/api/voice/speak":
@@ -2285,8 +2332,10 @@ class Handler(BaseHTTPRequestHandler):
             port = env.get("VOICE_TTS_PORT", "8081")
             provider = active_voice_provider(env)
             try:
+                self.dashboard.log(f"Voice session / Generating speech with {provider}", update_operation=False)
                 req = speech_request(f"http://127.0.0.1:{port}", provider, text, language=data.get("language"))
                 with urlopen(req, timeout=240) as response: audio = response.read()
+                self.dashboard.log("Voice session / Audio ready for playback", update_operation=False)
                 self.send_response(200); self.send_header("Content-Type", "audio/wav"); self.send_header("Content-Length", str(len(audio))); self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(audio)
             except OSError as exc: self.send_json({"error": f"Local speech synthesis failed: {exc}"}, 502)
             return
@@ -2447,6 +2496,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "Review and approve the voice downloads before connecting voice to Open WebUI."}, 409); return
 
             def setup_open_webui() -> bool:
+                self.dashboard.log("Checking the selected Open WebUI connections.")
                 if search and not self.dashboard.websearch_status(force=True).get("running"):
                     if not self.dashboard.run_websearch_service("start"):
                         raise RuntimeError("SearXNG did not start. See the activity log for details.")

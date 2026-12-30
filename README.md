@@ -132,7 +132,7 @@ The Fish download reuses the Hugging Face token saved in Settings if present. If
 
 Fish Speech uses a Docker volume for its writable reference audio directory. If you have custom recordings in the previous `.data/voice/fish-references/` folder, you can import them through Fish Speech or explicitly set `VOICE_FISH_REFERENCES=../.data/voice/fish-references` in `.env`. A custom directory must be writable by the Fish Speech container user.
 
-Choose English, Dutch, or automatic transcription language detection, then start a voice session. Select **Dutch** explicitly for Piper's Dutch voice. The browser requests microphone access only after you start. It detects utterances and uses echo cancellation and noise suppression. Whisper sends the transcript through the existing llama.cpp chat API and Fish Speech or Piper speaks the answer. You can interrupt playback by speaking or stop the session to release the microphone. The speech ports bind to localhost by default. Models and checkpoints persist under `.data/voice/`.
+Choose English, Dutch, or automatic transcription language detection, then start a voice session. Select **Dutch** explicitly for Piper's Dutch voice. The browser requests microphone access only after you start. It detects utterances and uses echo cancellation and noise suppression. Whisper sends the transcript through the existing llama.cpp chat API and Fish Speech or Piper speaks the answer. Choose a **Chat model** from the running server. Pause after speaking or press **Send now**. While the model answers and audio plays, microphone input is muted to prevent feedback. Use **Interrupt reply** to ask another question immediately. **Stop session** and navigating away both release the microphone. If autoplay is blocked, press Play below the transcript. The speech ports bind to localhost by default. Models and checkpoints persist under `.data/voice/`.
 
 Fish Speech weights have separate licensing terms from the code. Review the current model license before use or redistribution. Voice services are not exposed to the LAN by default. Microphone support requires a secure browser context (localhost or HTTPS) and permission.
 
@@ -144,7 +144,7 @@ To look up information by voice, set up **Web Search** or **Local RAG**, turn th
 
 ## Optional Open WebUI
 
-Start llama.cpp with a model in the browser manager. Open **Use → Open WebUI**, choose any connections you want, and click **Set up and start Open WebUI**. Click **Open WebUI** and create the first local account, which becomes the administrator. The frontend is available on the host computer only (port 3000 by default). Additional signups remain pending until an administrator approves them.
+Start llama.cpp with a model in the browser manager. Open **Use → Open WebUI**, choose any connections you want, and click **Set up and start Open WebUI**. The dashboard shows elapsed time and live Docker output during setup. Open **Activity** for the full sequence. Click **Open WebUI** and create the first local account, which becomes the administrator. The frontend is available on the host computer only (port 3000 by default). Additional signups remain pending until an administrator approves them.
 
 | What you want | Where to do it |
 | --- | --- |

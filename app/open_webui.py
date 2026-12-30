@@ -3,6 +3,9 @@
 import json
 import os
 import secrets
+from pathlib import Path
+
+from voice_setup import stream_compose
 
 
 SERVICE = "llama-cpp-open-webui"
@@ -36,7 +39,7 @@ def status(manager):
 
 
 def start(manager, *, key, search, voice, log, recreate=False):
-    args = ["docker", "compose", "--env-file", ".env", "--profile", "open-webui",
+    args = ["docker", "compose", "--ansi", "never", "--progress", "plain", "--env-file", ".env", "--profile", "open-webui",
             "-f", "docker/docker-compose.yml", "-f", "docker/docker-compose.open-webui.yml"]
     services = ["open-webui"]
     if search:
@@ -52,14 +55,18 @@ def start(manager, *, key, search, voice, log, recreate=False):
     up = ["up", "-d", "--wait", "--wait-timeout", "240"]
     if recreate:
         up.append("--force-recreate")
-    result = manager.run(
-        [*args, *up, *services],
-        capture=True, env={**os.environ, "OPEN_WEBUI_LLAMA_KEY": key or "local", "OPEN_WEBUI_SECRET_KEY": secret},
-    )
+    env = {**os.environ, "OPEN_WEBUI_LLAMA_KEY": key or "local", "OPEN_WEBUI_SECRET_KEY": secret}
+
+    def redact(line):
+        line = line.replace(secret, "[redacted]")
+        return line.replace(key, "[redacted]") if key else line
+
+    result = stream_compose([*args, *up, *services], Path(__file__).resolve().parents[1], env,
+                            lambda line: log(redact(line)))
     if result.returncode:
-        if result.stdout:
-            log(result.stdout)
-        raise RuntimeError("Open WebUI failed to start. See the activity log for Docker details.")
+        detail = (result.stdout or "Docker returned no output.").strip().splitlines()[-1]
+        raise RuntimeError("Open WebUI startup failed. " + redact(detail))
+    log("Open WebUI passed its health check. Saving the connections.")
     if not voice:
         _stop(manager, SPEECH_SERVICE)
     manager.set_env({"OPEN_WEBUI_SEARCH": str(search).lower(), "OPEN_WEBUI_VOICE": str(voice).lower()})

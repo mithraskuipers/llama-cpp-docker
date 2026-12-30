@@ -335,5 +335,78 @@ class SearchServer(BaseHTTPRequestHandler):
         self.end_headers()
 
 
+class VoiceServer(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def send_data(self, data, status=200):
+        self.send_response(status)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.headers.get("Authorization") != "Bearer running-key":
+            self.send_error(401)
+        elif self.path == "/models":
+            self.send_data(b'{"data":[{"id":"first"},{"id":"second","status":{"value":"loaded"}}]}')
+        elif self.path == "/v1/models":
+            self.send_data(b'{"data":[{"id":"single"}]}')
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/v1/audio/transcriptions":
+            self.send_data(b'{"text":"Six times seven?"}')
+        elif self.path == "/v1/chat/completions" and self.headers.get("Authorization") == "Bearer running-key":
+            request = json.loads(body)
+            if request["model"] == "first":
+                self.send_data(b'{"error":{"message":"Insufficient context"}}', 400)
+            elif request["model"] in ("second", "single") and request["messages"][-1]["content"] == "Six times seven?":
+                self.send_data(b'{"choices":[{"message":{"content":"Forty-two"}}]}')
+            else:
+                self.send_error(422)
+        elif self.path == "/v1/tts" and b"Forty-two" in body:
+            self.send_data(b"RIFF-test-audio")
+        else:
+            self.send_error(404)
+
+
+class VoiceRoutes(unittest.TestCase):
+    request = BrowserChatTests.request
+
+    def test_voice_round_trip(self):
+        dashboard = Dashboard(network=False)
+        handler = type("VoiceDashboard", (Handler,), {"dashboard": dashboard})
+        with serve(VoiceServer) as upstream, serve(handler) as manager:
+            dashboard.manager.env = lambda: {"VOICE_ENABLED": "true", "VOICE_STT_PORT": str(upstream),
+                                            "VOICE_TTS_PORT": str(upstream), "VOICE_TTS_PROVIDER": "fish"}
+            dashboard.manager.inspect = lambda: {
+                "State": {"Running": True},
+                "Config": {"Env": ["LLAMA_API_KEY=running-key", "LLAMA_ROUTER_MODE=" + router]},
+                "NetworkSettings": {"Ports": {"8080/tcp": [{"HostPort": str(upstream)}]}},
+                "HostConfig": {"PortBindings": {"8080/tcp": [{"HostIp": "127.0.0.1"}]}},
+            }
+            for router, name in (("true", "second"), ("false", "single")):
+                code, _, data = self.request(manager, "/api/voice/models")
+                self.assertEqual(code, 200, data)
+                self.assertIn({"id": name, "loaded": True}, json.loads(data)["models"])
+                code, _, data = self.request(manager, "/api/voice/transcribe", body=b"audio")
+                self.assertEqual(code, 200, data)
+                question = {"messages": [{"role": "user", "content": json.loads(data)["text"]}], "model": name}
+                code, _, data = self.request(manager, "/api/voice/chat", body=json.dumps(question))
+                self.assertEqual(code, 200, data)
+                self.assertEqual(json.loads(data)["text"], "Forty-two")
+                code, _, data = self.request(manager, "/api/voice/speak", body=data)
+                self.assertEqual((code, data), (200, b"RIFF-test-audio"))
+            router = "true"
+            question["model"] = "first"
+            code, _, data = self.request(manager, "/api/voice/chat", body=json.dumps(question))
+            self.assertEqual(code, 502)
+            self.assertIn(b"Insufficient context", data)
+            question["model"] = "unknown"
+            self.assertEqual(self.request(manager, "/api/voice/chat", body=json.dumps(question))[0], 409)
+
+
 if __name__ == "__main__":
     unittest.main()

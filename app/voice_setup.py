@@ -128,7 +128,7 @@ def start_voice_services(manager, log, root: Path, *, wait: bool = True, provide
         raise
 
 
-def _run_compose(args, root, env, log):
+def stream_compose(args, root, env, log):
     """Stream plain Docker output while retaining a bounded tail for errors."""
     lines = deque(maxlen=150)
     timed_out = threading.Event()
@@ -170,7 +170,7 @@ def _start_container(manager, log, settings, ports, service, port_key, wait, roo
         compose_env = {**os.environ, **bindings}
         if settings.get("VOICE_FISH_REFERENCES"):
             compose_env["VOICE_FISH_REFERENCES"] = settings["VOICE_FISH_REFERENCES"]
-        result = _run_compose(
+        result = stream_compose(
             ["docker", "compose", "--ansi", "never", "--progress", "plain",
              *VOICE_COMPOSE[1:], "up", "-d", *ready, *extra, service],
             root, compose_env, log,

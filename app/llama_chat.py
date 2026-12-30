@@ -282,9 +282,26 @@ def run_chat_connector(base: str, name: str, params: dict, *, api_key: str) -> s
     return output
 
 
-def complete_voice_turn(base, messages, runtime, *, use_search, use_rag, previous_evidence, tools_allowed):
+def voice_models(base, runtime):
+    router = runtime.get("LLAMA_ROUTER_MODE", "").lower() in ("true", "1", "on", "yes")
+    inventory = get_json(base + ("/models" if router else "/v1/models"), api_key=runtime.get("LLAMA_API_KEY", ""))
+    rows = inventory.get("data") or inventory.get("models") or []
+    return [{"id": row["id"], "loaded": not router or (row.get("status") or {}).get("value") == "loaded"}
+            for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]]
+
+
+def complete_voice_turn(base, messages, runtime, *, use_search, use_rag, previous_evidence, tools_allowed, model=""):
     """Run only the existing read-only chat connectors requested for this turn."""
     key = runtime.get("LLAMA_API_KEY", "")
+    models = voice_models(base, runtime)
+    if not model:
+        loaded = [item["id"] for item in models if item["loaded"]]
+        if len(loaded) == 1:
+            model = loaded[0]
+        elif len(models) == 1:
+            model = models[0]["id"]
+    if model not in [item["id"] for item in models]:
+        raise ValueError("Select an available llama.cpp model and try again.")
     trigger = active_prompts(runtime).get("search") or DEFAULT_PROMPTS["search"]
     explicit = explicit_search_query(messages, trigger)
     question = messages[-1]["content"]
@@ -323,7 +340,11 @@ def complete_voice_turn(base, messages, runtime, *, use_search, use_rag, previou
             "For questions about these results, use only facts supported by the excerpts and say if evidence is missing. "
             "Answer conversationally for spoken playback. The dashboard displays source links separately."
         )})
-    result = _post_json(base, "/v1/chat/completions", {"messages": prompt, "stream": False}, 300, api_key=key)
+    else:
+        prompt.insert(0, {"role": "system", "content": "Answer briefly and conversationally for spoken playback."})
+    result = _post_json(base, "/v1/chat/completions", {
+        "model": model, "messages": prompt, "stream": False, "chat_template_kwargs": {"enable_thinking": False},
+    }, 300, api_key=key)
     answer = result["choices"][0]["message"].get("content")
     if not isinstance(answer, str) or not answer.strip():
         raise ValueError("llama.cpp returned an empty reply.")
