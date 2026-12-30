@@ -1,0 +1,14 @@
+services:
+  open-webui:
+    environment:
+      ENABLE_WEB_SEARCH: "true"
+      WEB_SEARCH_ENGINE: searxng
+      SEARXNG_QUERY_URL: http://searxng:8080/search?q=<query>&format=json
+    networks:
+      - default
+      - open-webui-search
+
+networks:
+  open-webui-search:
+    external: true
+    name: llama-cpp-docker-websearch

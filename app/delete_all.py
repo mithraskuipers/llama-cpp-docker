@@ -265,7 +265,7 @@ class Cleanup:
         rag = scope in {"all", "rag"}
         search = scope in {"all", "search"}
         self.emit("\nRemoving project containers...")
-        containers = ["llama-cpp"] if scope == "all" else []
+        containers = ["llama-cpp", "llama-cpp-open-webui", "llama-cpp-open-webui-speech"] if scope == "all" else []
         if search:
             containers.append("llama-cpp-searxng")
         for name in containers:
@@ -454,6 +454,7 @@ class Cleanup:
             ".image-mode",
             ".data/searxng",
             ".data/llama-chat",
+            ".data/open-webui",
             ".rag",
             ".rag-venv",
             "models/.download-state.json",

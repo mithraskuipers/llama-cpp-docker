@@ -1,0 +1,26 @@
+services:
+  open-webui:
+    environment:
+      AUDIO_STT_ENGINE: openai
+      AUDIO_STT_OPENAI_API_BASE_URL: http://whisper-stt:8000/v1
+      AUDIO_STT_OPENAI_API_KEY: local
+      AUDIO_STT_MODEL: ${VOICE_STT_MODEL:-Systran/faster-whisper-small}
+      AUDIO_TTS_ENGINE: openai
+      AUDIO_TTS_OPENAI_API_BASE_URL: http://open-webui-speech:8080/v1
+      AUDIO_TTS_OPENAI_API_KEY: local
+      AUDIO_TTS_MODEL: fish-speech
+      AUDIO_TTS_VOICE: default
+      USER_PERMISSIONS_CHAT_CALL: "true"
+  open-webui-speech:
+    image: python:3.12-slim
+    container_name: llama-cpp-open-webui-speech
+    profiles: [open-webui]
+    restart: unless-stopped
+    command: ["python", "/speech.py"]
+    volumes:
+      - ../app/fish_speech.py:/speech.py:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 5

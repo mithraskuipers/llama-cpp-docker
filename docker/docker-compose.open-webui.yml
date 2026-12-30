@@ -1,0 +1,26 @@
+services:
+  open-webui:
+    image: ${OPEN_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:v0.14.3}
+    container_name: llama-cpp-open-webui
+    profiles: [open-webui]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${OPEN_WEBUI_PORT:-3000}:8080"
+    environment:
+      ENABLE_OLLAMA_API: "false"
+      OPENAI_API_BASE_URL: http://llama:8080/v1
+      OPENAI_API_KEY: ${OPEN_WEBUI_LLAMA_KEY:-local}
+      WEBUI_SECRET_KEY: ${OPEN_WEBUI_SECRET_KEY:?Start Open WebUI from the browser manager}
+      ENABLE_PERSISTENT_CONFIG: "false"
+      DEFAULT_USER_ROLE: pending
+      ENABLE_WEB_SEARCH: "false"
+      AUDIO_STT_ENGINE: web
+      USER_PERMISSIONS_CHAT_CALL: "false"
+    volumes:
+      - ../.data/open-webui:/app/backend/data
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 60s

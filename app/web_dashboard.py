@@ -44,7 +44,9 @@ from llama_manager import Manager, ROOT
 from download import is_hf_model
 import opencode_diagnostics
 import opencode_context
-from voice_setup import install_fish_checkpoint
+import open_webui
+from fish_speech import pack_speech
+from voice_setup import start_voice_services
 from llama_chat import (
     DEFAULT_PROMPTS, TOOLS as CHAT_TOOLS, TOOL_PROBES,
     active_prompts, active_tool_names, append_json_sources, append_stream_sources, chat_tools_allowed, chat_ui_settings,
@@ -83,6 +85,7 @@ PAGE = r'''<!doctype html>
     <div class="nav-group" role="group" aria-labelledby="nav-use">
       <p id="nav-use">Use</p>
       <a href="#llama-chat-panel" data-view="chat">Llama Chat</a>
+      <a href="#open-webui-panel" data-view="open-webui">Open WebUI</a>
     </div>
     <div class="nav-group" role="group" aria-labelledby="nav-tools">
       <p id="nav-tools">Optional tools</p>
@@ -211,6 +214,21 @@ PAGE = r'''<!doctype html>
     <div class="actions"><a class="button" href="#context-window-panel">Change the context window</a></div>
   </section>
 </article>
+<section class="card page-target" id="open-webui-panel" data-workspace="open-webui" aria-labelledby="open-webui-heading">
+  <h2 id="open-webui-heading">Open WebUI</h2>
+  <p>Use your llama.cpp models in one conversation for text, documents, web search, and voice.</p>
+  <form id="open-webui-form">
+    <p><label><input id="open-webui-search" type="checkbox"> Connect SearXNG web search</label></p>
+    <p><label><input id="open-webui-voice" type="checkbox"> Connect local Whisper and Fish Speech</label></p>
+    <p class="muted small">Documents are optional. Attach a file or select a Knowledge collection in Open WebUI. For voice, <a href="https://huggingface.co/fishaudio/s2-pro" target="_blank" rel="noopener noreferrer">review the Fish Speech terms</a> and use <a href="#hf-settings-panel">Hugging Face token settings</a> if access is required.</p>
+    <div class="actions">
+      <button class="primary" id="open-webui-start" type="submit">Set up and start Open WebUI</button>
+      <button id="open-webui-stop" type="button" class="hidden">Stop Open WebUI</button>
+      <a id="open-webui-launch" class="button hidden" target="_blank" rel="noopener noreferrer">Open WebUI</a>
+    </div>
+  </form>
+  <p id="open-webui-status" class="action-feedback" role="status">Open WebUI is optional and available on this computer.</p>
+</section>
 <section class="card page-target" id="voice-panel" data-workspace="voice" aria-labelledby="voice-heading">
   <div class="section-head"><div><h2 id="voice-heading">Voice Assistant</h2></div><span class="status-chip neutral" id="voice-readiness"><span class="status-dot"></span><span class="status-copy">Disabled</span></span></div>
   <p class="muted">Talk continuously with the selected llama.cpp model. Audio is transcribed locally by Whisper and spoken locally by Fish Speech.</p>
@@ -562,8 +580,10 @@ PAGE = r'''<!doctype html>
 </script></body></html>'''
 _ASSETS = Path(__file__).with_name("web_assets")
 PAGE = PAGE.replace("/* DASHBOARD_STYLES */", (_ASSETS / "dashboard.css").read_text(encoding="utf-8"))
-PAGE = PAGE.replace("/* DASHBOARD_SCRIPT */", (_ASSETS / "dashboard.js").read_text(encoding="utf-8"))
-PAGE = PAGE.replace("</script></body></html>", "\n" + (_ASSETS / "voice.js").read_text(encoding="utf-8") + "\n</script></body></html>")
+PAGE = PAGE.replace("/* DASHBOARD_SCRIPT */", "\n".join(
+    (_ASSETS / name).read_text(encoding="utf-8")
+    for name in ("dashboard.js", "voice.js", "open-webui.js")
+))
 
 CLEANUP_PHRASES = {
     "delete-model": "DELETE MODEL",
@@ -1557,16 +1577,6 @@ def choose_network_login(manager: Manager) -> NetworkLogin | None:
         return NetworkLogin(username, password)
 
 
-def _msgpack_tts(text: str) -> bytes:
-    def string(value: str) -> bytes:
-        raw = value.encode("utf-8"); size = len(raw)
-        if size < 32: return bytes([0xA0 | size]) + raw
-        if size < 256: return b"\xd9" + bytes([size]) + raw
-        return b"\xda" + size.to_bytes(2, "big") + raw
-    # Fish Speech's local /v1/tts endpoint consumes a MessagePack map.
-    return b"\x82" + string("text") + string(text) + string("format") + string("wav")
-
-
 class Handler(BaseHTTPRequestHandler):
     dashboard: Dashboard
     network_login: NetworkLogin | None = None
@@ -1665,6 +1675,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"profiles": reports, "warning": warning})
             return
         if path == "/api/status": self.send_json(self.dashboard.snapshot()); return
+        if path == "/api/open-webui":
+            if not self._diagnostics_local():
+                self.send_json({"error": "Open the manager on the host computer to use Open WebUI."}, 403)
+            else:
+                self.send_json(open_webui.status(self.dashboard.manager), no_store=True)
+            return
         if path == "/api/voice/status":
             env = self.dashboard.manager.env()
             enabled = env.get("VOICE_ENABLED", "false").lower() in ("true", "1", "yes", "on")
@@ -2109,21 +2125,9 @@ class Handler(BaseHTTPRequestHandler):
             container = manager.inspect()
             if not (container or {}).get("State", {}).get("Running"):
                 self.send_json({"error": "Start llama.cpp with a selected model first, then enable voice services."}, 409); return
-            def enable_voice() -> bool:
-                install_fish_checkpoint(ROOT, manager.env(), self.dashboard.log)
-                self.dashboard.log("Starting Whisper and Fish Speech. Waiting for both services to be ready.")
-                compose = ("compose", "--env-file", ".env", "--profile", "voice",
-                           "-f", "docker/docker-compose.yml", "-f", "docker/docker-compose.voice.yml")
-                services = ("whisper-stt", "fish-tts")
-                result = manager.docker(*compose, "up", "-d", "--wait", "--wait-timeout", "300", *services)
-                if result.returncode:
-                    if result.stdout:
-                        self.dashboard.log(result.stdout)
-                    manager.docker(*compose, "stop", *services, quiet=True, timeout=30)
-                    raise RuntimeError("The voice services could not start. See the activity log for Docker details.")
-                manager.set_env({"VOICE_ENABLED": "true"})
-                return True
-            started = self.dashboard.start_operation("Enabling local voice services", enable_voice)
+            started = self.dashboard.start_operation(
+                "Enabling local voice services", lambda: start_voice_services(manager, self.dashboard.log, ROOT)
+            )
             if started is None: self.send_json({"error": "Another operation is already running."}, 409)
             else: self.send_json({"ok": True, "started": started})
             return
@@ -2196,7 +2200,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(text, str) or not text.strip() or len(text) > 12000:
                 self.send_json({"error": "Speech text must contain 1 to 12,000 characters."}, 400); return
             port = self.dashboard.manager.env().get("VOICE_TTS_PORT", "8081")
-            packed = _msgpack_tts(text)
+            packed = pack_speech(text)
             try:
                 req = Request(f"http://127.0.0.1:{port}/v1/tts", data=packed, headers={"Content-Type": "application/msgpack"})
                 with urlopen(req, timeout=240) as response: audio = response.read()
@@ -2324,6 +2328,30 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "Another operation is already running."}, 409)
             else:
                 self.send_json({"ok": True, "started": started})
+        if action in ("open-webui-start", "open-webui-stop"):
+            if not self._diagnostics_local():
+                self.send_json({"error": "Open the manager on the host computer to use Open WebUI."}, 403)
+                return
+            if action == "open-webui-stop":
+                start("Stopping Open WebUI", lambda: open_webui.stop(manager))
+                return
+            container = manager.inspect()
+            if not (container or {}).get("State", {}).get("Running"):
+                self.send_json({"error": "Start llama.cpp with a selected model first."}, 409)
+                return
+            search, voice = data.get("search") is True, data.get("voice") is True
+            key = manager.container_env(container).get("LLAMA_API_KEY", "")
+
+            def setup_open_webui() -> bool:
+                if search and not self.dashboard.websearch_status(force=True).get("running"):
+                    if not self.dashboard.run_websearch_service("start"):
+                        raise RuntimeError("SearXNG did not start. See the activity log for details.")
+                if voice:
+                    start_voice_services(manager, self.dashboard.log, ROOT)
+                return open_webui.start(manager, key=key, search=search, voice=voice, log=self.dashboard.log)
+
+            start("Setting up Open WebUI", setup_open_webui)
+            return
         if action in ("start", "restart"):
             container = manager.inspect()
             if action == "start" and bool((container or {}).get("State", {}).get("Running")):

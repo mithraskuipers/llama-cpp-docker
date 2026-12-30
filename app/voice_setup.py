@@ -17,6 +17,22 @@ FILES = (
 )
 
 
+def start_voice_services(manager, log, root: Path):
+    install_fish_checkpoint(root, manager.env(), log)
+    log("Starting Whisper and Fish Speech. Waiting for both services to be ready.")
+    compose = ("compose", "--env-file", ".env", "--profile", "voice",
+               "-f", "docker/docker-compose.yml", "-f", "docker/docker-compose.voice.yml")
+    services = ("whisper-stt", "fish-tts")
+    result = manager.docker(*compose, "up", "-d", "--wait", "--wait-timeout", "300", *services)
+    if result.returncode:
+        if result.stdout:
+            log(result.stdout)
+        if manager.env().get("VOICE_ENABLED", "false").strip().lower() not in ("true", "1", "yes", "on"):
+            manager.docker(*compose, "stop", *services, quiet=True, timeout=30)
+        raise RuntimeError("The voice services could not start. See the activity log for Docker details.")
+    manager.set_env({"VOICE_ENABLED": "true"})
+
+
 def _request(url, token):
     request = Request(url)
     if token:

@@ -132,6 +132,19 @@ Fish Speech weights have separate licensing terms from the code. Review the curr
 
 To look up information by voice, set up **Web Search** or **Local RAG**, turn them on for Llama Chat, and restart llama.cpp to load the connectors. In **Voice Assistant**, say “search the web for…” or check **Search the web on my next question**. For indexed documents, check **Search my documents on my next question**. You can check both. The assistant speaks the answer, displays sources beneath it, and keeps the latest results available for spoken follow-ups. OpenCode continues to use its own chat and tool controls.
 
+## Optional Open WebUI
+
+Start llama.cpp with a model in the browser manager. Open **Use → Open WebUI**, choose any connections you want, and click **Set up and start Open WebUI**. Click **Open WebUI** and create the first local account, which becomes the administrator. The frontend is available on the host computer only (port 3000 by default). Additional signups remain pending until an administrator approves them.
+
+| What you want | Where to do it |
+| --- | --- |
+| Chat with a custom GGUF | Add or load the model under **Models** in the project manager. Pick an available llama.cpp model in Open WebUI. |
+| Search the web | Check **Connect SearXNG web search** in the manager. It starts the existing SearXNG service if needed. Enable **Web Search** in the Open WebUI chat before asking a question. |
+| Ask about documents | Attach files to the chat or use a Knowledge collection in Open WebUI. This uses Open WebUI’s document index. Add the files there even if they are already indexed by the project's Local RAG. |
+| Talk and hear replies | Check **Connect local Whisper and Fish Speech** in the manager, then open a chat with one model and use the voice call button. Whisper and Fish Speech use the same local services and Fish model download as the manager's Voice Assistant. |
+
+Use **Apply settings and start** to change the optional connections. Stopping Open WebUI preserves chats, accounts, and files in `.data/open-webui/` and keeps shared services available to other project features. Open WebUI reads its managed connection settings from the project at startup. If your LAN llama.cpp API key changes after a restart, apply the Open WebUI settings again to reconnect it.
+
 ## GPU/model notes
 
 The source-built CUDA profile builds llama.cpp with `GGML_CUDA=ON` and uses NVIDIA CUDA 12.6 container libraries. The prebuilt CUDA profile uses the upstream CUDA-enabled server image. Both request all GPUs through Compose `gpus: all`. The CPU source profile compiles a CPU build. Driver compatibility and available VRAM depend on the host; scripts verify the container sees the NVIDIA GPU but cannot guarantee a particular model fits. CUDA defaults to 99 GPU layers, CPU to 0; set `LLAMA_NGL` in `.env` to adjust.
