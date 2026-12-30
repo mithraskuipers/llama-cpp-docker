@@ -742,7 +742,11 @@ class Manager:
             files.append("docker/docker-compose.cuda.yml")
         if mode == "prebuilt":
             files.append(f"docker/docker-compose.prebuilt{'.cuda' if profile == 'cuda' else ''}.yml")
+        if self.env().get("VOICE_TTS_ENABLED", "false").strip().lower() in ("true", "yes", "1", "on"):
+            files.append("docker/docker-compose.voice.yml")
         args = ["docker", "compose", "--env-file", ".env"]
+        if self.env().get("VOICE_TTS_ENABLED", "false").strip().lower() in ("true", "yes", "1", "on"):
+            args.extend(("--profile", "voice"))
         for file in files:
             args.extend(("-f", file))
         return args
@@ -1539,6 +1543,8 @@ class Manager:
         if result.returncode:
             self.say("Could not stop llama.cpp. Check Docker output.", "red")
             return False
+        if self.env().get("VOICE_TTS_ENABLED", "false").strip().lower() in ("true", "yes", "1", "on"):
+            self.docker("stop", "--time", "10", "llama-cpp-fish-tts", quiet=True)
         self.say("llama.cpp stopped. Models and image are preserved.", "green")
         return True
 

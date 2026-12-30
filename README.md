@@ -122,6 +122,14 @@ curl "http://localhost:${PORT}/v1/chat/completions" \
 - After an interruption, use **Continue a download** in the browser or **View downloads → Resume** in the terminal interface. Closing the browser tab lets the manager keep working. If the manager or Docker stops, Resume uses any partial files still on disk.
 - `docker compose -f docker/docker-compose.yml down` stops the CPU service without deleting model files under `models/`. Include both compose files as above for CUDA. `--rmi local` also removes the built image.
 
+## Optional Fish Speech TTS service
+
+The project can start the Fish Speech S2-Pro API server alongside llama.cpp. It is disabled by default and does not replace the selected GGUF model. Enable it by setting `VOICE_TTS_ENABLED=true` in `.env`, then start or restart the service from the manager. The Compose overlay uses Fish Audio's `fishaudio/fish-speech:server-cuda` image and binds its API to localhost on port `8081` by default; it is not exposed to the LAN by default.
+
+Before enabling it, accept the model terms and download the S2-Pro checkpoint from Fish Audio into `.data/voice/fish-checkpoints/s2-pro/`, including `codec.pth`. Model files are not downloaded automatically. The official install guide lists 24 GB GPU memory as the S2-Pro requirement; GPU runtime support must already work in Docker. Fish Speech's model weights have separate licensing terms, so review those terms for your use before downloading or redistributing them. To turn the service off, set `VOICE_TTS_ENABLED=false` and restart llama.cpp through the manager.
+
+This adds the TTS service only. It does not yet add microphone capture, speech recognition, a voice-session controller, or voice controls to llama.cpp's upstream chat page.
+
 ## GPU/model notes
 
 The source-built CUDA profile builds llama.cpp with `GGML_CUDA=ON` and uses NVIDIA CUDA 12.6 container libraries. The prebuilt CUDA profile uses the upstream CUDA-enabled server image. Both request all GPUs through Compose `gpus: all`. The CPU source profile compiles a CPU build. Driver compatibility and available VRAM depend on the host; scripts verify the container sees the NVIDIA GPU but cannot guarantee a particular model fits. CUDA defaults to 99 GPU layers, CPU to 0; set `LLAMA_NGL` in `.env` to adjust.
