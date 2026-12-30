@@ -265,7 +265,10 @@ class Cleanup:
         rag = scope in {"all", "rag"}
         search = scope in {"all", "search"}
         self.emit("\nRemoving project containers...")
-        containers = ["llama-cpp", "llama-cpp-open-webui", "llama-cpp-open-webui-speech"] if scope == "all" else []
+        containers = [
+            "llama-cpp", "llama-cpp-open-webui", "llama-cpp-open-webui-speech",
+            "llama-cpp-whisper-stt", "llama-cpp-fish-tts", "llama-cpp-piper-tts",
+        ] if scope == "all" else []
         if search:
             containers.append("llama-cpp-searxng")
         for name in containers:

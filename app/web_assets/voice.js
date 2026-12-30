@@ -3,27 +3,41 @@
   const status = $('#voice-status'), transcript = $('#voice-transcript');
   const enable = $('#voice-enable'), start = $('#voice-start'), stop = $('#voice-stop');
   const disable = $('#voice-disable');
+  const provider = $('#voice-provider');
   const search = $('#voice-search'), rag = $('#voice-rag');
   let evidence = '';
+  let voiceState, changingServices = false;
   if (!status || !transcript) return;
-  let stream, context, analyser, recorder, chunks = [], active = false, speaking = false;
+  let stream, context, analyser, recorder, active = false, speaking = false;
   let audio = null, controller = null, messages = [], busy = false, speechStarted = 0, quietAt = 0;
   const language = () => $('#voice-language').value;
   async function refresh() {
     try { const r = await fetch('/api/voice/status'); const v = await r.json();
-      enable.disabled = v.ready;
-      enable.textContent = v.ready ? 'Voice services enabled' : v.enabled ? 'Start or retry voice services' : 'Enable voice services';
+      voiceState = v;
+      provider.value = v.preference;
+      updateEnable();
       disable.hidden = !v.enabled;
       start.disabled = !v.ready || active;
-      if (!active) status.textContent = v.ready ? 'Ready. Start a session to enable the microphone.' :
+      if (!active) status.textContent = v.ready ? `Ready. Spoken replies use ${v.provider === 'piper' ? 'Piper' : 'Fish Speech'}.` :
         v.enabled ? 'The speech services are not ready. Start or retry them here.' : 'Voice services are optional and off by default.';
     } catch { status.textContent = 'Could not read voice service status.'; }
   }
+  function updateEnable() {
+    const changed = Boolean(voiceState?.enabled && provider.value !== voiceState.preference);
+    enable.disabled = changingServices || (voiceState?.ready && !changed);
+    enable.textContent = changed ? 'Apply speech provider' : voiceState?.ready ? 'Voice services enabled' :
+      voiceState?.enabled ? 'Start or retry voice services' : 'Enable voice services';
+  }
+  provider.onchange = updateEnable;
   enable.onclick = async () => {
-    enable.disabled = true;
+    if (active) stop.click();
+    changingServices = provider.disabled = disable.disabled = start.disabled = true;
+    updateEnable();
     status.textContent = 'Preparing voice services. First setup downloads the speech models.';
     try {
-      const response = await fetch('/api/voice/enable', {method: 'POST'});
+      const response = await fetch('/api/voice/enable', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({provider: provider.value}),
+      });
       const setup = await response.json();
       if (!response.ok) throw Error(setup.error || 'Could not enable voice services.');
       while (true) {
@@ -44,7 +58,10 @@
       }
     } catch (error) {
       status.textContent = error.message;
-      enable.disabled = false;
+    } finally {
+      changingServices = provider.disabled = disable.disabled = false;
+      start.disabled = !voiceState?.ready || active;
+      updateEnable();
     }
   };
   disable.onclick = async () => {
@@ -54,18 +71,26 @@
     } catch(e) { status.textContent=e.message; disable.disabled=false; }
   };
   start.onclick = async () => {
+    start.disabled = true;
     try {
+      if (!navigator.mediaDevices?.getUserMedia) throw Error('Open the dashboard on localhost or HTTPS.');
       stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
       context = new AudioContext(); analyser = context.createAnalyser(); analyser.fftSize = 512;
       context.createMediaStreamSource(stream).connect(analyser); active = true; start.disabled = true; stop.disabled = false;
       status.textContent = 'Listening. Microphone is active; use Stop session to end.'; listenLoop();
-    } catch (e) { status.textContent = `Microphone unavailable: ${e.message}`; }
+    } catch (e) {
+      stream?.getTracks().forEach(track => track.stop());
+      context?.close();
+      start.disabled = false;
+      status.textContent = `Microphone unavailable: ${e.message}`;
+    }
   };
   stop.onclick = () => { active = false; if (recorder?.state === 'recording') recorder.stop(); stream?.getTracks().forEach(t=>t.stop()); context?.close(); audio?.pause(); controller?.abort(); start.disabled = false; stop.disabled = true; status.textContent = 'Voice session stopped; microphone released.'; };
   function listenLoop() {
-    const data = new Uint8Array(analyser.frequencyBinCount);
+    const session = stream;
+    const data = new Uint8Array(analyser.fftSize);
     const tick = () => {
-      if (!active) return;
+      if (!active || stream !== session) return;
       analyser.getByteTimeDomainData(data); let sum = 0;
       for (const x of data) { const n=(x-128)/128; sum += n*n; }
       const level = Math.sqrt(sum/data.length), now=Date.now();
@@ -73,15 +98,22 @@
         quietAt = 0;
         if (!recorder || recorder.state === 'inactive') {
           if (speaking) { audio?.pause(); controller?.abort(); speaking=false; }
-          chunks=[]; recorder = new MediaRecorder(stream); recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
-          recorder.onstop=()=>{if(chunks.length && Date.now()-speechStarted>=250) processUtterance(new Blob(chunks,{type:recorder.mimeType||'audio/webm'}));};
+          const chunks = [];
+          const recording = new MediaRecorder(stream);
+          recorder = recording;
+          recording.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+          recording.onstop = () => {
+            if (active && stream === session && chunks.length && Date.now() - now >= 250) {
+              processUtterance(new Blob(chunks, {type: recording.mimeType || 'audio/webm'}));
+            }
+          };
           recorder.start(250); speechStarted=now; status.textContent='Listening to your utterance…';
         }
       } else if (recorder?.state === 'recording') {
         if (!quietAt) quietAt=now;
         if (now-quietAt>=850) { recorder.stop(); quietAt=0; }
-        if (now-speechStarted>30000) recorder.stop();
       }
+      if (recorder?.state === 'recording' && now-speechStarted > 30000) recorder.stop();
       requestAnimationFrame(tick);
     }; tick();
   }
@@ -93,7 +125,8 @@
     try {
       status.textContent = 'Transcribing locally.';
       const form = new FormData();
-      form.append('file', blob, 'speech.webm');
+      form.append('file', blob, blob.type.includes('mp4') ? 'speech.mp4' : 'speech.webm');
+      form.append('model', voiceState?.stt_model || 'Systran/faster-whisper-small');
       if (language() !== 'auto') form.append('language', language());
       const transcription = await fetch('/api/voice/transcribe', {method: 'POST', body: form, signal: turn.signal});
       const result = await transcription.json();
@@ -123,7 +156,7 @@
       status.textContent = 'Preparing spoken reply. You can interrupt by talking.';
       const speech = await fetch('/api/voice/speak', {
         method: 'POST', headers: {'Content-Type': 'application/json'}, signal: turn.signal,
-        body: JSON.stringify({text: reply.text.slice(0, 12000)}),
+        body: JSON.stringify({text: reply.text.slice(0, 12000), language: language()}),
       });
       if (!speech.ok) throw Error((await speech.json()).error || 'Speech synthesis failed.');
       const audioBlob = await speech.blob();
@@ -180,5 +213,9 @@
     label.textContent = 'Sources';
     transcript.append(label, list);
   }
+  document.addEventListener('voice-services-changing', () => { if (active) stop.click(); });
+  window.addEventListener('hashchange', () => {
+    if (location.hash === '#voice-panel' && !changingServices) refresh();
+  });
   refresh();
 })();

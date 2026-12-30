@@ -24,7 +24,7 @@ services:
     image: fishaudio/fish-speech:server-cuda
     container_name: llama-cpp-fish-tts
     profiles: [voice]
-    restart: unless-stopped
+    restart: "no"
     gpus: all
     environment:
       LLAMA_CHECKPOINT_PATH: ${VOICE_FISH_CHECKPOINT:-checkpoints/s2-pro}
@@ -33,12 +33,33 @@ services:
       API_SERVER_PORT: 8080
     volumes:
       - ../.data/voice/fish-checkpoints:/app/checkpoints
-      - ../.data/voice/fish-references:/app/references
+      - ${VOICE_FISH_REFERENCES:-fish-references}:/app/references
     ports:
       - "${VOICE_TTS_BIND:-127.0.0.1}:${VOICE_TTS_PORT:-8081}:8080"
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/v1/health"]
-      interval: 30s
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:8080/v1/health"]
+      interval: 10s
       timeout: 10s
       retries: 3
-      start_period: 120s
+      start_period: 180s
+  piper-tts:
+    build:
+      context: .
+      dockerfile: piper.Dockerfile
+    image: local/llama-cpp-piper:1.9.3
+    container_name: llama-cpp-piper-tts
+    profiles: [voice-piper]
+    restart: "no"
+    volumes:
+      - ../.data/voice/piper-voices:/voices
+    ports:
+      - "${VOICE_TTS_BIND:-127.0.0.1}:${VOICE_TTS_PORT:-8081}:5000"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=4)"]
+      interval: 5s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+
+volumes:
+  fish-references:

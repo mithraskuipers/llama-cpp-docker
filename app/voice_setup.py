@@ -6,7 +6,9 @@ import re
 import shutil
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener, urlopen
+
+from fish_speech import speech_request
 
 
 MODEL_URL = "https://huggingface.co/fishaudio/s2-pro"
@@ -23,14 +25,29 @@ PORT_BIND_ERROR = re.compile(
 )
 
 
-def start_voice_services(manager, log, root: Path, *, wait: bool = True):
+VOICE_COMPOSE = ("compose", "--env-file", ".env", "--profile", "voice", "--profile", "voice-piper",
+                 "-f", "docker/docker-compose.yml", "-f", "docker/docker-compose.voice.yml")
+TTS_SERVICES = {"fish": "fish-tts", "piper": "piper-tts"}
+VOICE_SERVICES = ("whisper-stt", *TTS_SERVICES.values())
+
+
+def active_voice_provider(settings):
+    return "piper" if settings.get("VOICE_TTS_ACTIVE") == "piper" else "fish"
+
+
+def stop_voice_services(manager):
+    return manager.docker(*VOICE_COMPOSE, "stop", *VOICE_SERVICES, timeout=40).returncode == 0
+
+
+def start_voice_services(manager, log, root: Path, *, wait: bool = True, provider: str | None = None,
+                         reuse_active: bool = False):
     settings = manager.env()
-    install_fish_checkpoint(root, settings, log)
-    log("Starting Whisper and Fish Speech." + (" Waiting for both services to be ready." if wait else ""))
-    compose = ("compose", "--env-file", ".env", "--profile", "voice",
-               "-f", "docker/docker-compose.yml", "-f", "docker/docker-compose.voice.yml")
-    services = ("whisper-stt", "fish-tts")
-    ready = ("--wait", "--wait-timeout", "300") if wait else ()
+    preference = provider or settings.get("VOICE_TTS_PROVIDER") or "auto"
+    if preference not in ("auto", "fish", "piper"):
+        raise ValueError("Choose automatic, Fish Speech, or Piper for spoken replies.")
+    selected = preference
+    if preference == "auto" and (not wait or reuse_active) and active_voice_provider(settings) == "piper":
+        selected = "piper"
     ports = {}
     for key, default in VOICE_PORT_DEFAULTS.items():
         try:
@@ -38,56 +55,130 @@ def start_voice_services(manager, log, root: Path, *, wait: bool = True):
         except ValueError:
             port = default
         ports[key] = port if 1 <= port <= 65535 else default
+
     try:
-        for attempt in range(12):
-            bindings = {key: str(port) for key, port in ports.items()}
-            result = manager.run(
-                ["docker", *compose, "up", "-d", *ready, *services],
-                capture=True, env={**os.environ, **bindings},
-            )
-            if not result.returncode:
-                manager.set_env({**bindings, "VOICE_ENABLED": "true"})
-                return
-            output = result.stdout or ""
-            if not PORT_BIND_ERROR.search(output) or attempt == 11:
-                break
-            # Docker usually names the failing endpoint and includes its host
-            # port. Replace only that port so the other container can be reused.
-            conflict = next((key for key, label in (("VOICE_TTS_PORT", "llama-cpp-fish-tts"),
-                                                    ("VOICE_STT_PORT", "llama-cpp-whisper-stt"))
-                             if any(label in line and PORT_BIND_ERROR.search(line)
-                                    for line in output.splitlines())), None)
-            if conflict is None:
-                conflict = next((key for key, port in ports.items()
-                                 if re.search(rf":{port}(?!\d)", output)), None)
-            for key in ((conflict,) if conflict else tuple(ports)):
-                previous = ports[key]
-                reserved = set(ports.values())
-                llama_port = settings.get("LLAMA_PORT") or "8080"
-                if llama_port.isdecimal():
-                    reserved.add(int(llama_port))
-                published = manager.published_host_ports()
-                for offset in range(1, 257):
-                    candidate = (previous - 1 + offset) % 65535 + 1
-                    if not manager.port_in_use(candidate, published=published, reserved=reserved):
-                        ports[key] = candidate
-                        log(f"Voice port {previous} is occupied. Trying {candidate} for {key}.")
-                        break
-                else:
-                    raise RuntimeError(f"No free voice port was found near {previous}.")
-        if output:
-            log(output)
-        raise RuntimeError("The voice services could not start. See the activity log for Docker details.")
-    except Exception:
+        log("Starting Whisper for transcription.")
+        _start_container(manager, log, settings, ports, "whisper-stt", "VOICE_STT_PORT", wait)
+        if selected in ("auto", "fish"):
+            try:
+                legacy_references = root / ".data/voice/fish-references"
+                if legacy_references.is_dir() and any(legacy_references.iterdir()):
+                    settings.setdefault("VOICE_FISH_REFERENCES", "../.data/voice/fish-references")
+                install_fish_checkpoint(root, settings, log)
+                manager.docker(*VOICE_COMPOSE, "stop", "piper-tts", quiet=True, timeout=30)
+                log("Starting Fish Speech. Loading S2-Pro can take several minutes.")
+                _start_container(manager, log, settings, ports, "fish-tts", "VOICE_TTS_PORT", wait)
+                if wait:
+                    _check_synthesis(manager, log, ports["VOICE_TTS_PORT"], "fish")
+                selected = "fish"
+            except (OSError, RuntimeError) as error:
+                if selected != "auto":
+                    raise
+                log(f"{error} Switching to Piper for local speech.")
+                selected = "piper"
+
+        if selected == "piper":
+            manager.docker(*VOICE_COMPOSE, "stop", "fish-tts", quiet=True, timeout=30)
+            log("Starting Piper. It downloads the English and Dutch voices on first use.")
+            _start_container(manager, log, settings, ports, "piper-tts", "VOICE_TTS_PORT", wait)
+            if wait:
+                _check_synthesis(manager, log, ports["VOICE_TTS_PORT"], "piper")
+        manager.set_env({**{key: str(port) for key, port in ports.items()}, "VOICE_ENABLED": "true",
+                         "VOICE_TTS_PROVIDER": preference, "VOICE_TTS_ACTIVE": selected})
+        log(f"Spoken replies use {'Piper' if selected == 'piper' else 'Fish Speech'}.")
+    except (OSError, RuntimeError):
         if settings.get("VOICE_ENABLED", "false").strip().lower() not in ("true", "1", "yes", "on"):
-            manager.docker(*compose, "stop", *services, quiet=True, timeout=30)
+            stop_voice_services(manager)
         raise
 
 
-def voice_services_ready(manager):
+def _start_container(manager, log, settings, ports, service, port_key, wait):
+    ready = ("--wait", "--wait-timeout", "300") if wait else ()
+    extra = ("--build",) if service == "piper-tts" else ()
+    for attempt in range(12):
+        bindings = {key: str(port) for key, port in ports.items()}
+        compose_env = {**os.environ, **bindings}
+        if settings.get("VOICE_FISH_REFERENCES"):
+            compose_env["VOICE_FISH_REFERENCES"] = settings["VOICE_FISH_REFERENCES"]
+        result = manager.run(
+            ["docker", *VOICE_COMPOSE, "up", "-d", *ready, *extra, service],
+            capture=True, env=compose_env,
+        )
+        if result.returncode == 0:
+            return
+        output = result.stdout or ""
+        if not PORT_BIND_ERROR.search(output) or attempt == 11:
+            break
+
+        previous = ports[port_key]
+        reserved = set(ports.values())
+        llama_port = settings.get("LLAMA_PORT") or "8080"
+        if llama_port.isdecimal():
+            reserved.add(int(llama_port))
+        published = manager.published_host_ports()
+        for offset in range(1, 257):
+            candidate = (previous - 1 + offset) % 65535 + 1
+            if not manager.port_in_use(candidate, published=published, reserved=reserved):
+                ports[port_key] = candidate
+                log(f"{service} port {previous} is occupied. Trying {candidate}.")
+                break
+        else:
+            raise RuntimeError(f"No free port was found near {previous} for {service}.")
+
+    if output.strip():
+        log(output.strip())
+    detail = _log_container_failure(manager, log, service)
+    raise RuntimeError(f"{service} could not start.{(' ' + detail) if detail else ''} See the activity log for details.")
+
+
+def _log_container_failure(manager, log, service):
+    name = f"llama-cpp-{service}"
+    state = manager.docker(
+        "inspect", "--format",
+        "{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} {{.State.Error}} "
+        "{{if .State.Health}}{{range .State.Health.Log}}{{println .Output}}{{end}}{{end}}",
+        name, timeout=8,
+    )
+    logs = manager.docker("logs", "--tail", "45", name, timeout=8)
+    state_text = state.stdout.strip() if state.returncode == 0 else ""
+    logs_text = logs.stdout.strip() if logs.returncode == 0 else ""
+    if state_text:
+        log(f"{service} container state and health checks:\n{state_text[-2000:]}")
+    if logs_text:
+        log(f"{service} startup log:\n{logs_text[-6500:]}")
+    detail = (state_text + " " + logs_text).lower()
+    if "out of memory" in detail or "oom=true" in detail:
+        return "The container ran out of memory. Fish Speech and llama.cpp may be sharing GPU memory."
+    if "driver version is insufficient" in detail or "cuda driver" in detail:
+        return "The log reports a CUDA driver or runtime problem."
+    if "permission denied" in detail or "cannot write to" in detail:
+        return "The container could not access a mounted file or directory."
+    return ""
+
+
+def _check_synthesis(manager, log, port, provider):
+    log("Checking that the speech provider can generate audio.")
+    opener = build_opener(ProxyHandler({}))
+    try:
+        languages = ("en", "nl") if provider == "piper" else ("en",)
+        for language in languages:
+            sample = "Hallo." if language == "nl" else "Hello."
+            request = speech_request(f"http://127.0.0.1:{port}", provider, sample, language=language)
+            with opener.open(request, timeout=60) as response:
+                header = response.read(12)
+                if header[:4] != b"RIFF" or header[8:] != b"WAVE" or not response.read(1):
+                    raise ValueError("No WAV audio returned.")
+                while response.read(65536):
+                    pass
+    except (OSError, ValueError) as error:
+        detail = _log_container_failure(manager, log, TTS_SERVICES[provider])
+        raise RuntimeError(f"{TTS_SERVICES[provider]} could not produce test audio. {detail or error}") from None
+
+
+def voice_services_ready(manager, provider):
     states = manager.docker(
         "inspect", "--format", "{{if and .State.Running .State.Health}}{{.State.Health.Status}}{{end}}",
-        "llama-cpp-whisper-stt", "llama-cpp-fish-tts", timeout=5,
+        "llama-cpp-whisper-stt", f"llama-cpp-{TTS_SERVICES[provider]}", timeout=5,
     )
     return states.returncode == 0 and states.stdout.split() == ["healthy", "healthy"]
 

@@ -35,7 +35,7 @@ def status(manager):
     }
 
 
-def start(manager, *, key, search, voice, log):
+def start(manager, *, key, search, voice, log, recreate=False):
     args = ["docker", "compose", "--env-file", ".env", "--profile", "open-webui",
             "-f", "docker/docker-compose.yml", "-f", "docker/docker-compose.open-webui.yml"]
     services = ["open-webui"]
@@ -49,8 +49,11 @@ def start(manager, *, key, search, voice, log):
         secret = secrets.token_hex(32)
         manager.set_env({"OPEN_WEBUI_SECRET_KEY": secret})
     log("Starting Open WebUI. The first run downloads its Docker image.")
+    up = ["up", "-d", "--wait", "--wait-timeout", "240"]
+    if recreate:
+        up.append("--force-recreate")
     result = manager.run(
-        [*args, "up", "-d", "--wait", "--wait-timeout", "240", *services],
+        [*args, *up, *services],
         capture=True, env={**os.environ, "OPEN_WEBUI_LLAMA_KEY": key or "local", "OPEN_WEBUI_SECRET_KEY": secret},
     )
     if result.returncode:

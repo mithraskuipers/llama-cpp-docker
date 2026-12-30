@@ -1537,7 +1537,7 @@ class Manager:
 
         try:
             start_voice_services(self, self.say, ROOT, wait=False)
-        except (OSError, RuntimeError) as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             self.say(f"Voice services are unavailable. Retry from Voice Assistant. {exc}", "yellow")
 
     def stop_service(self) -> bool:
@@ -1553,8 +1553,10 @@ class Manager:
             self.say("Could not stop llama.cpp. Check Docker output.", "red")
             return False
         if self.env().get("VOICE_ENABLED", "false").strip().lower() in ("true", "yes", "1", "on"):
-            self.docker("stop", "--time", "10", "llama-cpp-fish-tts", quiet=True)
-            self.docker("stop", "--time", "10", "llama-cpp-whisper-stt", quiet=True)
+            from voice_setup import stop_voice_services
+
+            if not stop_voice_services(self):
+                self.say("Some speech services could not be stopped. Check Docker status.", "yellow")
         self.say("llama.cpp stopped. Models and image are preserved.", "green")
         return True
 

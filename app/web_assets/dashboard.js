@@ -16,6 +16,7 @@ function renderCudaDiagnostics(d){d=d||{};let category=d.category||'unknown';if(
 const workspaceTitles = {overview:'Overview', chat:'Llama Chat', setup:'System setup', models:'Models', service:'llama.cpp Service', opencode:'OpenCode',
   search:'Web Search', rag:'Local RAG', voice:'Voice Assistant', 'open-webui':'Open WebUI', settings:'Settings'};
 let activeWorkspace = '';
+let overviewServiceState = {};
 const activityPanel = $('#activity-panel');
 const activityToggle = $('#activity-toggle');
 const mobileLayout = matchMedia('(max-width: 720px), (max-width: 1000px) and (max-height: 540px) and (pointer: coarse)');
@@ -848,6 +849,13 @@ function syncActionButtons() {
   const running = Boolean(window.currentStatus?.service_running);
   const search = window.currentStatus?.searxng || {};
   const locked = busy || actionPending || ragSettingsSaving;
+  for (const button of $$('[data-overview-action]')) {
+    const name = button.dataset.overviewAction;
+    const available = name.startsWith('searxng-') ? search.running :
+      name.startsWith('voice-') ? overviewServiceState.voice :
+      name.startsWith('open-webui-') ? overviewServiceState.open_webui : running;
+    button.disabled = locked || !available;
+  }
   for (const form of chatToolForms) {
     const {tool, input, reset, settings, field} = chatFormSettings(form);
     const editable = input.dataset.saved !== undefined;
@@ -1308,9 +1316,11 @@ async function refresh(forceModels = false) {
       get('/api/status'), get('/api/operation'),
       shouldLoadModels ? get('/api/models') : null,
       suggestionsLoaded ? null : get('/api/suggestions'),
-      shouldLoadRag ? get('/api/rag/state') : null
+      shouldLoadRag ? get('/api/rag/state') : null,
+      activeWorkspace === 'overview' ? get('/api/service-controls') : null
     ]);
-    const [state, currentOperation, modelList, examples, rag] = results.map(result => result.value);
+    const [state, currentOperation, modelList, examples, rag, serviceControls] = results.map(result => result.value);
+    if (serviceControls) overviewServiceState = serviceControls;
     if (state) status(state);
     if (currentOperation) operation(currentOperation);
     if (!state && !currentOperation) throw new Error('Status unavailable');
@@ -1341,6 +1351,7 @@ function showIntegrationFeedback(name, profile, message, failed = false) {
   feedback.hidden = false;
 }
 function operationFeedback(name, data) {
+  if (data.fromOverview) return $('#overview-service-feedback');
   if (name === 'chat-prompt' || name === 'chat-tool-name') return document.getElementById('chat-' + data.tool + '-prompt-feedback');
   if (['start', 'stop', 'restart'].includes(name)) return $('#service-feedback');
   if (name === 'searxng-refresh-runtime') return $('#search-maintenance-feedback');
@@ -1433,6 +1444,8 @@ async function action(name, data = {}) {
     'chat-tool-name':'Saving function name',
     'check-cuda':'Checking CUDA and Docker', install:'Installing server image', model:'Preparing model',
     start:'Starting llama.cpp', stop:'Stopping llama.cpp', restart:'Restarting llama.cpp',
+    'voice-restart':'Restarting voice services', 'voice-stop':'Stopping voice services',
+    'open-webui-restart':'Restarting Open WebUI', 'open-webui-stop':'Stopping Open WebUI',
     'opencode-context-sync':'Syncing context to OpenCode',
     context:'Saving context window', 'context-apply':'Saving context and restarting llama.cpp',
     'web-search-install':'Installing Web Search', 'web-search-repair':'Repairing Web Search',
@@ -1855,5 +1868,13 @@ async function scanDiagnostics() {
   }
 }
 $('#refresh-diagnostics').onclick = scanDiagnostics;
+for (const button of $$('[data-overview-action]')) {
+  button.onclick = () => {
+    const name = button.dataset.overviewAction;
+    if (busy || actionPending) return;
+    if (name.startsWith('voice-') || name === 'stop') document.dispatchEvent(new Event('voice-services-changing'));
+    action(name, {fromOverview: true});
+  };
+}
 watchActivity();
 refresh(true);loadOpenCodeProfiles();setInterval(()=>refresh(false),4000);
