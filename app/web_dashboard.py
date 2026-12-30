@@ -37,6 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 from urllib.parse import ParseResult, parse_qs, unquote, urlencode, urljoin, urlparse
 
 from llama_manager import Manager, ROOT
@@ -86,6 +87,7 @@ PAGE = r'''<!doctype html>
       <p id="nav-tools">Optional tools</p>
       <a href="#web-search-panel" data-view="search">Web Search</a>
       <a href="#rag-panel" data-view="rag">Local RAG</a>
+      <a href="#voice-panel" data-view="voice">Voice Assistant</a>
     </div>
     <div class="nav-group" role="group" aria-labelledby="nav-integrations">
       <p id="nav-integrations">Integrations</p>
@@ -208,6 +210,14 @@ PAGE = r'''<!doctype html>
     <div class="actions"><a class="button" href="#context-window-panel">Change the context window</a></div>
   </section>
 </article>
+<section class="card page-target" id="voice-panel" data-workspace="voice" aria-labelledby="voice-heading">
+  <div class="section-head"><div><h2 id="voice-heading">Voice Assistant</h2></div><span class="status-chip neutral" id="voice-readiness"><span class="status-dot"></span><span class="status-copy">Disabled</span></span></div>
+  <p class="muted">Talk continuously with the selected llama.cpp model. Audio is transcribed locally by Whisper and spoken locally by Fish Speech.</p>
+  <div class="actions"><button type="button" class="primary" id="voice-enable">Enable voice services</button><button type="button" id="voice-disable" hidden>Disable voice services</button><button type="button" id="voice-start" disabled>Start listening</button><button type="button" id="voice-stop" disabled>Stop session</button></div>
+  <label class="voice-setting">Speech language <select id="voice-language"><option value="auto">Auto detect</option><option value="en">English</option><option value="nl">Dutch</option></select></label>
+  <p id="voice-status" role="status" class="action-feedback">Voice services are optional and off by default.</p>
+  <div id="voice-transcript" class="voice-transcript" aria-live="polite"></div>
+</section>
 <section class="card page-target" id="llama-chat-panel" data-workspace="chat" aria-labelledby="llama-chat-heading">
   <div class="section-head"><div><h2 id="llama-chat-heading">Start a conversation</h2></div><span id="llama-chat-readiness" class="status-chip neutral"><span class="status-dot"></span><span class="status-copy">Checking</span></span></div>
   <p class="section-intro" id="llama-chat-guidance">Open the browser chat, choose a model, and send a message.</p>
@@ -544,6 +554,7 @@ PAGE = r'''<!doctype html>
 _ASSETS = Path(__file__).with_name("web_assets")
 PAGE = PAGE.replace("/* DASHBOARD_STYLES */", (_ASSETS / "dashboard.css").read_text(encoding="utf-8"))
 PAGE = PAGE.replace("/* DASHBOARD_SCRIPT */", (_ASSETS / "dashboard.js").read_text(encoding="utf-8"))
+PAGE = PAGE.replace("</script></body></html>", "\n" + (_ASSETS / "voice.js").read_text(encoding="utf-8") + "\n</script></body></html>")
 
 CLEANUP_PHRASES = {
     "delete-model": "DELETE MODEL",
@@ -1537,6 +1548,16 @@ def choose_network_login(manager: Manager) -> NetworkLogin | None:
         return NetworkLogin(username, password)
 
 
+def _msgpack_tts(text: str) -> bytes:
+    def string(value: str) -> bytes:
+        raw = value.encode("utf-8"); size = len(raw)
+        if size < 32: return bytes([0xA0 | size]) + raw
+        if size < 256: return b"\xd9" + bytes([size]) + raw
+        return b"\xda" + size.to_bytes(2, "big") + raw
+    # Fish Speech's local /v1/tts endpoint consumes a MessagePack map.
+    return b"\x82" + string("text") + string(text) + string("format") + string("wav")
+
+
 class Handler(BaseHTTPRequestHandler):
     dashboard: Dashboard
     network_login: NetworkLogin | None = None
@@ -1635,6 +1656,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"profiles": reports, "warning": warning})
             return
         if path == "/api/status": self.send_json(self.dashboard.snapshot()); return
+        if path == "/api/voice/status":
+            env = self.dashboard.manager.env()
+            enabled = env.get("VOICE_ENABLED", "false").lower() in ("true", "1", "yes", "on")
+            self.send_json({"enabled": enabled, "stt_port": env.get("VOICE_STT_PORT", "9000"), "tts_port": env.get("VOICE_TTS_PORT", "8081")}); return
         if path == "/api/llama-chat/tools": self.send_json(self.dashboard.llama_chat_tools_report()); return
         if path == "/api/context-window": self.send_json(self.dashboard.context_report()); return
         if path == "/api/context-profile":
@@ -2070,6 +2095,67 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/logs/clear":
             self.dashboard.clear_activity()
             self.send_json({"ok": True}); return
+        if path == "/api/voice/enable":
+            manager = self.dashboard.manager
+            container = manager.inspect()
+            if not (container or {}).get("State", {}).get("Running"):
+                self.send_json({"error": "Start llama.cpp with a selected model first, then enable voice services."}, 409); return
+            def enable_voice() -> bool:
+                manager.set_env({"VOICE_ENABLED": "true"})
+                return manager.start_service(restart=True, force=True)
+            started = self.dashboard.start_operation("Enabling local voice services", enable_voice)
+            if started is None: self.send_json({"error": "Another operation is already running."}, 409)
+            else: self.send_json({"ok": True, "started": started})
+            return
+        if path == "/api/voice/disable":
+            manager = self.dashboard.manager
+            def disable_voice() -> bool:
+                manager.docker("stop", "--time", "10", "llama-cpp-whisper-stt", quiet=True)
+                manager.docker("stop", "--time", "10", "llama-cpp-fish-tts", quiet=True)
+                manager.set_env({"VOICE_ENABLED": "false"})
+                return True
+            started = self.dashboard.start_operation("Disabling local voice services", disable_voice)
+            if started is None: self.send_json({"error": "Another operation is already running."}, 409)
+            else: self.send_json({"ok": True, "started": started})
+            return
+        if path == "/api/voice/transcribe":
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length < 1 or length > 25 * 1024 * 1024:
+                self.send_json({"error": "Audio must be between 1 byte and 25 MB."}, 413); return
+            audio_body = self.rfile.read(length)
+            port = self.dashboard.manager.env().get("VOICE_STT_PORT", "9000")
+            req = Request(f"http://127.0.0.1:{port}/v1/audio/transcriptions", data=audio_body, method="POST",
+                          headers={"Content-Type": self.headers.get("Content-Type", "application/octet-stream")})
+            try:
+                with urlopen(req, timeout=180) as response: self.send_json(json.loads(response.read()))
+            except Exception as exc: self.send_json({"error": f"Local Whisper transcription failed: {exc}"}, 502)
+            return
+        if path == "/api/voice/chat":
+            data = self.body(); messages = data.get("messages")
+            if not isinstance(messages, list) or not messages: self.send_json({"error": "Conversation is empty."}, 400); return
+            env = self.dashboard.manager.env(); port = env.get("LLAMA_PORT", "8080")
+            payload = json.dumps({"messages": messages, "stream": False}).encode()
+            headers = {"Content-Type": "application/json"}
+            key = self.dashboard.manager.server_api_key()
+            if key: headers["Authorization"] = f"Bearer {key}"
+            try:
+                with urlopen(Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=payload, headers=headers), timeout=300) as response:
+                    result = json.loads(response.read())
+                self.send_json({"text": result["choices"][0]["message"].get("content", "")})
+            except Exception as exc: self.send_json({"error": f"llama.cpp chat request failed: {exc}"}, 502)
+            return
+        if path == "/api/voice/speak":
+            data = self.body(); text = data.get("text", "")
+            if not isinstance(text, str) or not text.strip() or len(text) > 12000:
+                self.send_json({"error": "Speech text must contain 1 to 12,000 characters."}, 400); return
+            port = self.dashboard.manager.env().get("VOICE_TTS_PORT", "8081")
+            packed = _msgpack_tts(text)
+            try:
+                req = Request(f"http://127.0.0.1:{port}/v1/tts", data=packed, headers={"Content-Type": "application/msgpack"})
+                with urlopen(req, timeout=240) as response: audio = response.read()
+                self.send_response(200); self.send_header("Content-Type", "audio/wav"); self.send_header("Content-Length", str(len(audio))); self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(audio)
+            except Exception as exc: self.send_json({"error": f"Fish Speech synthesis failed: {exc}"}, 502)
+            return
         if path in ("/api/integration-diagnostics", "/api/integration-config-location"):
             if not self._diagnostics_local():
                 self.send_json({"error": "Open the manager in a browser on the host computer to use profile diagnostics."}, 403)

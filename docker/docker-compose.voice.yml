@@ -1,4 +1,25 @@
 services:
+  whisper-stt:
+    image: fedirz/faster-whisper-server:latest-cuda
+    container_name: llama-cpp-whisper-stt
+    profiles: [voice]
+    restart: unless-stopped
+    gpus: all
+    environment:
+      WHISPER__MODEL: ${VOICE_STT_MODEL:-Systran/faster-whisper-small}
+      WHISPER__INFERENCE_DEVICE: ${VOICE_STT_DEVICE:-cuda}
+      WHISPER__DEVICE: ${VOICE_STT_DEVICE:-cuda}
+      WHISPER__COMPUTE_TYPE: ${VOICE_STT_COMPUTE_TYPE:-int8_float16}
+    volumes:
+      - ../.data/voice/whisper-cache:/root/.cache/huggingface
+    ports:
+      - "127.0.0.1:${VOICE_STT_PORT:-9000}:8000"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
   fish-tts:
     image: fishaudio/fish-speech:server-cuda
     container_name: llama-cpp-fish-tts
@@ -15,3 +36,9 @@ services:
       - ../.data/voice/fish-references:/app/references
     ports:
       - "${VOICE_TTS_BIND:-127.0.0.1}:${VOICE_TTS_PORT:-8081}:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/v1/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s

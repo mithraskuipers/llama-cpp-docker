@@ -122,13 +122,13 @@ curl "http://localhost:${PORT}/v1/chat/completions" \
 - After an interruption, use **Continue a download** in the browser or **View downloads → Resume** in the terminal interface. Closing the browser tab lets the manager keep working. If the manager or Docker stops, Resume uses any partial files still on disk.
 - `docker compose -f docker/docker-compose.yml down` stops the CPU service without deleting model files under `models/`. Include both compose files as above for CUDA. `--rmi local` also removes the built image.
 
-## Optional Fish Speech TTS service
+## Optional Voice Assistant
 
-The project can start the Fish Speech S2-Pro API server alongside llama.cpp. It is disabled by default and does not replace the selected GGUF model. Enable it by setting `VOICE_TTS_ENABLED=true` in `.env`, then start or restart the service from the manager. The Compose overlay uses Fish Audio's `fishaudio/fish-speech:server-cuda` image and binds its API to localhost on port `8081` by default; it is not exposed to the LAN by default.
+Open **Voice Assistant** in the browser manager. Start llama.cpp with a selected model, then choose **Enable voice services**. The manager starts local faster-whisper STT and Fish Speech S2-Pro TTS; both use the Docker NVIDIA GPU. The first startup downloads the Whisper model automatically. Fish Speech weights require accepting their terms and placing the S2-Pro files, including `codec.pth`, in `.data/voice/fish-checkpoints/s2-pro/` before enabling voice. S2-Pro's documented GPU memory requirement is 24 GB. Voice stays off by default and can also be disabled with `VOICE_ENABLED=false` in `.env`.
 
-Before enabling it, accept the model terms and download the S2-Pro checkpoint from Fish Audio into `.data/voice/fish-checkpoints/s2-pro/`, including `codec.pth`. Model files are not downloaded automatically. The official install guide lists 24 GB GPU memory as the S2-Pro requirement; GPU runtime support must already work in Docker. Fish Speech's model weights have separate licensing terms, so review those terms for your use before downloading or redistributing them. To turn the service off, set `VOICE_TTS_ENABLED=false` and restart llama.cpp through the manager.
+Choose English, Dutch, or automatic language detection, then start a voice session. The browser requests microphone access only after you start; local VAD segments utterances and applies browser echo cancellation/noise suppression. Speech is transcribed locally, sent through the existing llama.cpp chat API using its currently loaded model, and spoken by Fish Speech. You can interrupt playback by speaking; stop the session to release the microphone. The STT and TTS ports bind to localhost by default. Models and checkpoints persist under `.data/voice/`.
 
-This adds the TTS service only. It does not yet add microphone capture, speech recognition, a voice-session controller, or voice controls to llama.cpp's upstream chat page.
+Fish Speech weights have separate licensing terms from the code. Review the current model license before use or redistribution. Voice services are not exposed to the LAN by default. Microphone support requires a secure browser context (localhost or HTTPS) and permission.
 
 ## GPU/model notes
 
